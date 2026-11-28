@@ -1,4 +1,30 @@
 # JMC APP DEVELOPMENT — V2: Master SOP and context transfer
+
+## Current handoff — P1.DOC-01, 28 November 2026
+
+Phase 0 completed on 27 November 2026 per the project handoff. The local Phase 0 documentation closeout is `c4ca887`, which matched the local `origin/main` tracking ref at consolidation. The `d82e9b8` references below describe the earlier CP-014 snapshot. CP-015 is referenced in the handoff, but its text was not found in the available local records. Its contents remain unknown.
+
+Phase 1 is ongoing. The extracted baseline records CP-016 and CP-019 decisions, BD-001–BD-020 and DD-001. The app is a guest-first marketplace and learning platform. Guests can browse prices, curriculum and designated free lessons without signing in. Purchase requires authentication, existing students use their JMC Study Hub credentials, and learning access follows course-specific enrolment. The three access states are guest, registered and enrolled.
+
+The design and functional engineering tracks run in parallel using shared module, screen and state IDs. Design starts with a Figma foundation and clickable prototype. DD-001 uses UI-REF-001 as the primary homepage reference, with selected elements from other mockups. Ranjan Sir retains final design authority. Functional engineering investigates backend contracts independently. Plan replacement WordPress integration plugins for student accounts and mobile courses, preserving production data and legacy plugin operation. Prefer native WordPress and Tutor LMS APIs and hooks, and verify gaps before designing custom endpoints.
+
+The public Google Play Store launch target is **25 December 2026**. Push notifications and bidirectional website/app learning progress synchronization are mandatory. Mock Test PRO is deferred. Tutor LMS quiz implementation is conditional on verified feasibility, and the Tests tab remains visible with a Coming Soon state if test functionality is unavailable. Launch scope approval, payment compliance, Play Console readiness and critical integration verification remain open.
+
+### Phase 1 baseline documents
+
+- [Resource inventory](01-requirements/RESOURCE_INVENTORY.md)
+- [Business decisions and governance requirements](01-requirements/BUSINESS_DECISIONS.md)
+- [Requirements specification](01-requirements/REQUIREMENTS_SPECIFICATION.md)
+- [Sitemap and screen inventory](01-requirements/SITEMAP_AND_SCREEN_INVENTORY.md)
+- [UX flows and design register](01-requirements/UX_FLOWS_AND_DESIGN_REGISTER.md)
+- [Dependencies and launch risks](01-requirements/DEPENDENCIES_AND_LAUNCH_RISKS.md)
+
+Start the Figma foundation and connect the guest-to-purchase and enrolled learning journeys while Backend Engineering verifies the critical integrations. Keep the Figma flows conceptual where technical contracts are open.
+
+---
+
+## Historical CP-014 record
+
 Checkpoint CP-014 | 27 November 2026
 
 ## Objective and responsibilities

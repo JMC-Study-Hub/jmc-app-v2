@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_config.dart';
 import 'course.dart';
+import 'course_details_page.dart';
 import 'repository.dart';
 
 class CataloguePage extends StatefulWidget {
@@ -132,9 +133,17 @@ class _CataloguePageState extends State<CataloguePage> {
                               : 'No matching courses.',
                         );
                       }
+                      final course = matches[index];
                       return _CourseTile(
-                        course: matches[index],
+                        course: course,
                         placeholdersOnly: _controlled,
+                        onTap: () {
+                          Navigator.of(context).push<void>(
+                            MaterialPageRoute<void>(
+                              builder: (_) => CourseDetailsPage(course: course),
+                            ),
+                          );
+                        },
                       );
                     },
                   );
@@ -212,10 +221,15 @@ class _CataloguePageState extends State<CataloguePage> {
 }
 
 class _CourseTile extends StatelessWidget {
-  const _CourseTile({required this.course, required this.placeholdersOnly});
+  const _CourseTile({
+    required this.course,
+    required this.placeholdersOnly,
+    required this.onTap,
+  });
 
   final Course course;
   final bool placeholdersOnly;
+  final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
@@ -223,6 +237,7 @@ class _CourseTile extends StatelessWidget {
     const fallback = Center(child: Icon(Icons.image_not_supported_outlined));
     return Card(
       child: ListTile(
+        onTap: onTap,
         leading: SizedBox(
           width: 56,
           height: 48,

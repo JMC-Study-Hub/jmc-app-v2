@@ -7,6 +7,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
+import 'package:jmc_app_v2/features/catalogue/course_details_page.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
 
@@ -72,20 +73,38 @@ void main() {
     expect(find.byType(Image), findsNothing);
     expect(find.byIcon(Icons.image_not_supported_outlined), findsWidgets);
     expect(find.byType(RefreshIndicator), findsNothing);
+    final course = catalogue.courses.first;
+    await tester.tap(find.text(course.title));
+    await tester.pumpAndSettle();
+    expect(
+      tester.widget<CourseDetailsPage>(find.byType(CourseDetailsPage)).course,
+      same(course),
+    );
+    expect(find.text(course.categories.single.name), findsOneWidget);
+    expect(
+      find.text(course.tags.map((term) => term.name).join(', ')),
+      findsOneWidget,
+    );
+    expect(find.byType(Image), findsNothing);
+    expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
+    expect(requests, 1);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.byType(RefreshIndicator), findsNothing);
     await tester.drag(find.byType(ListView), const Offset(0, 350));
     await tester.pumpAndSettle();
     expect(requests, 1);
 
-      for (final state in [
-        AppLifecycleState.inactive,
-        AppLifecycleState.hidden,
-        AppLifecycleState.paused,
-        AppLifecycleState.hidden,
-        AppLifecycleState.inactive,
-        AppLifecycleState.resumed,
-      ]) {
-        tester.binding.handleAppLifecycleStateChanged(state);
-      }
+    for (final state in [
+      AppLifecycleState.inactive,
+      AppLifecycleState.hidden,
+      AppLifecycleState.paused,
+      AppLifecycleState.hidden,
+      AppLifecycleState.inactive,
+      AppLifecycleState.resumed,
+    ]) {
+      tester.binding.handleAppLifecycleStateChanged(state);
+    }
     await tester.pumpAndSettle();
     expect(requests, 1);
     await tester.pumpWidget(const SizedBox.shrink());

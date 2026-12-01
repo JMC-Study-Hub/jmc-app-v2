@@ -11,6 +11,8 @@ import 'package:jmc_app_v2/features/catalogue/course_details_page.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
 
+import 'fixtures/course_metadata_preview.dart' as preview;
+
 Map<String, Object?> readResponse() =>
     jsonDecode(
           File(
@@ -59,6 +61,9 @@ void main() {
     final app = JmcApp(
       repository: repository,
       source: CatalogueSource.controlledLive,
+      syntheticDetailsByCourseId: {
+        catalogue.courses.first.id: preview.syntheticDetailsByCourseId[1]!,
+      },
     );
     await tester.pumpWidget(app);
     await tester.pumpAndSettle();
@@ -87,6 +92,7 @@ void main() {
     );
     expect(find.byType(Image), findsNothing);
     expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
+    expect(find.text('Synthetic fixture metadata'), findsNothing);
     expect(requests, 1);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();

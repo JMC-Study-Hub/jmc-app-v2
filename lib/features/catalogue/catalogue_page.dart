@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_config.dart';
 import 'course.dart';
+import 'course_details_metadata.dart';
 import 'course_details_page.dart';
 import 'repository.dart';
 
@@ -12,10 +13,12 @@ class CataloguePage extends StatefulWidget {
     super.key,
     required this.repository,
     required this.source,
+    this.syntheticDetailsByCourseId = const {},
   });
 
   final CourseRepository repository;
   final CatalogueSource source;
+  final Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId;
 
   @override
   State<CataloguePage> createState() => _CataloguePageState();
@@ -140,7 +143,13 @@ class _CataloguePageState extends State<CataloguePage> {
                         onTap: () {
                           Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
-                              builder: (_) => CourseDetailsPage(course: course),
+                              builder: (_) => CourseDetailsPage(
+                                course: course,
+                                syntheticMetadata: _controlled
+                                    ? null
+                                    : widget.syntheticDetailsByCourseId[course
+                                          .id],
+                              ),
                             ),
                           );
                         },

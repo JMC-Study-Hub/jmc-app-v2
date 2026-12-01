@@ -8,10 +8,12 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_page.dart';
+import 'package:jmc_app_v2/features/catalogue/course_details_metadata.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
 
 import 'catalogue_test.dart' show response;
+import 'fixtures/course_metadata_preview.dart' as preview;
 
 class ControlledRepository implements CourseRepository {
   final requests = <Completer<CourseCatalogue>>[];
@@ -24,10 +26,17 @@ class ControlledRepository implements CourseRepository {
   }
 }
 
-Future<void> openCatalogue(WidgetTester tester, CourseRepository repository) =>
-    tester.pumpWidget(
-      JmcApp(repository: repository, source: CatalogueSource.fixture),
-    );
+Future<void> openCatalogue(
+  WidgetTester tester,
+  CourseRepository repository, {
+  Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId = const {},
+}) => tester.pumpWidget(
+  JmcApp(
+    repository: repository,
+    source: CatalogueSource.fixture,
+    syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+  ),
+);
 
 void main() {
   testWidgets(
@@ -113,7 +122,11 @@ void main() {
     (tester) async {
       final repository = ControlledRepository();
       final catalogue = await const FixtureCourseRepository().fetch();
-      await openCatalogue(tester, repository);
+      await openCatalogue(
+        tester,
+        repository,
+        syntheticDetailsByCourseId: preview.syntheticDetailsByCourseId,
+      );
       repository.requests.single.complete(catalogue);
       await tester.pumpAndSettle();
 
@@ -130,6 +143,8 @@ void main() {
       expect(details.course.id, 2);
       expect(find.text('Introduction to Biology'), findsOneWidget);
       expect(find.text('Science'), findsOneWidget);
+      expect(find.text('Synthetic fixture metadata'), findsNothing);
+      expect(find.text('Duration'), findsNothing);
       expect(repository.requests, hasLength(1));
 
       await tester.tap(find.byType(BackButton));
@@ -174,13 +189,96 @@ void main() {
     expect(find.text('No categories available.'), findsOneWidget);
     expect(find.text('No tags available.'), findsOneWidget);
     expect(
-      find.text(
-        'Description, curriculum, and other course details are unavailable in the catalogue.',
-      ),
+      find.text('Description and curriculum are unavailable in the catalogue.'),
       findsOneWidget,
     );
     expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
     expect(find.byType(Image), findsNothing);
     expect(repository.requests, hasLength(1));
   });
+
+  testWidgets('renders labelled synthetic metadata without another fetch', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final repository = ControlledRepository();
+    await openCatalogue(
+      tester,
+      repository,
+      syntheticDetailsByCourseId: preview.syntheticDetailsByCourseId,
+    );
+    repository.requests.single.complete(
+      await const FixtureCourseRepository().fetch(),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Algebra & Functions'));
+    await tester.pumpAndSettle();
+
+    for (final label in [
+      'Algebra & Functions',
+      'Mathematics',
+      'Synthetic fixture metadata',
+      'Duration',
+      '2 hours',
+      'Course level',
+      'Beginner',
+      'Benefits',
+      'Practice solving equations',
+      'Recognize common function patterns',
+      'Requirements',
+      'Basic arithmetic',
+      'Target audience',
+      'Learners new to algebra',
+    ]) {
+      expect(find.text(label), findsOneWidget);
+    }
+    expect(find.byType(Image), findsNothing);
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(repository.requests, hasLength(1));
+  });
+
+  testWidgets(
+    'hides empty and malformed fixture inputs and keeps valid items',
+    (tester) async {
+      final repository = ControlledRepository();
+      await openCatalogue(
+        tester,
+        repository,
+        syntheticDetailsByCourseId: {
+          1: preview.syntheticCourseMetadata(
+            duration: 42,
+            level: '  ',
+            benefits: <Object?>[
+              '',
+              false,
+              ' Useful practice ',
+              'Useful practice',
+            ],
+            requirements: 'wrong shape',
+            targetAudience: <Object?>[null, ' '],
+          ),
+        },
+      );
+      repository.requests.single.complete(
+        await const FixtureCourseRepository().fetch(),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Algebra & Functions'));
+      await tester.pumpAndSettle();
+
+      expect(find.text('Synthetic fixture metadata'), findsOneWidget);
+      expect(find.text('Useful practice'), findsOneWidget);
+      for (final label in [
+        'Duration',
+        'Course level',
+        'Requirements',
+        'Target audience',
+      ]) {
+        expect(find.text(label), findsNothing);
+      }
+      expect(repository.requests, hasLength(1));
+    },
+  );
 }

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import 'app_config.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/course_details_metadata.dart';
 import 'features/catalogue/repository.dart';
 import 'shared/json_client.dart';
 
@@ -33,10 +34,16 @@ void main() {
 }
 
 class JmcApp extends StatelessWidget {
-  const JmcApp({super.key, required this.repository, required this.source});
+  const JmcApp({
+    super.key,
+    required this.repository,
+    required this.source,
+    this.syntheticDetailsByCourseId = const {},
+  });
 
   final CourseRepository repository;
   final CatalogueSource source;
+  final Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId;
 
   @override
   Widget build(BuildContext context) {
@@ -55,7 +62,11 @@ class JmcApp extends StatelessWidget {
         ),
         scaffoldBackgroundColor: paleLemon,
       ),
-      home: CataloguePage(repository: repository, source: source),
+      home: CataloguePage(
+        repository: repository,
+        source: source,
+        syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+      ),
     );
   }
 }

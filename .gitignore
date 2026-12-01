@@ -4,8 +4,6 @@
 .dart_tool/
 .packages
 build/
-# If you're building an application, you may want to check-in your pubspec.lock
-pubspec.lock
 
 # Directory created by dartdoc
 # If you don't generate documentation locally you can remove this line.
@@ -27,3 +25,30 @@ doc/api/
 
 .flutter-plugins
 .flutter-plugins-dependencies
+
+# Local database dumps and sensitive staging configuration
+*.sql
+*.sql.*
+*.dump
+*.dump.*
+*.sqlite*
+*.db
+*.db-*
+*.bak
+secrets/
+credentials/
+*credentials.json
+*.pem
+*.key
+*.p12
+*.pfx
+/docs/00-environment/STAGING_ENVIRONMENT.md
+/docs/02-backend/BACKEND_ENVIRONMENT_INVENTORY.md
+
+# Local IDE and Flutter output
+.idea/
+*.iml
+.pub-cache/
+.pub/
+coverage/
+.widget_preview/

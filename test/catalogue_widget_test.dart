@@ -1,0 +1,109 @@
+import 'dart:async';
+import 'dart:io';
+
+// Keep the SDK's Material library while it remains available in this toolchain.
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:jmc_app_v2/app_config.dart';
+import 'package:jmc_app_v2/features/catalogue/course.dart';
+import 'package:jmc_app_v2/features/catalogue/repository.dart';
+import 'package:jmc_app_v2/main.dart';
+
+import 'catalogue_test.dart' show response;
+
+class ControlledRepository implements CourseRepository {
+  final requests = <Completer<CourseCatalogue>>[];
+
+  @override
+  Future<CourseCatalogue> fetch() {
+    final request = Completer<CourseCatalogue>();
+    requests.add(request);
+    return request.future;
+  }
+}
+
+Future<void> openCatalogue(WidgetTester tester, CourseRepository repository) =>
+    tester.pumpWidget(
+      JmcApp(repository: repository, source: CatalogueSource.fixture),
+    );
+
+void main() {
+  testWidgets(
+    'shows loading, then titles, categories and missing-image fallbacks',
+    (tester) async {
+      final repository = ControlledRepository();
+      await openCatalogue(tester, repository);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+
+      repository.requests.single.complete(
+        await const FixtureCourseRepository().fetch(),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Fixture data'), findsOneWidget);
+      expect(find.text('Algebra & Functions'), findsOneWidget);
+      expect(find.text('Introduction to Biology'), findsOneWidget);
+      expect(find.text('Mathematics'), findsWidgets);
+      expect(find.byIcon(Icons.image_not_supported_outlined), findsNWidgets(2));
+    },
+  );
+
+  testWidgets('shows an empty catalogue and refreshes by pulling down', (
+    tester,
+  ) async {
+    final repository = ControlledRepository();
+    await openCatalogue(tester, repository);
+    repository.requests.single.complete(CourseCatalogue.fromJson(response([])));
+    await tester.pumpAndSettle();
+    expect(find.text('No courses available.'), findsOneWidget);
+
+    await tester.drag(find.byType(ListView), const Offset(0, 400));
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(repository.requests, hasLength(2));
+    repository.requests.last.complete(
+      await const FixtureCourseRepository().fetch(),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Introduction to Biology'), findsOneWidget);
+  });
+
+  testWidgets('shows a network error and retries on demand', (tester) async {
+    final repository = ControlledRepository();
+    await openCatalogue(tester, repository);
+    repository.requests.single.completeError(const SocketException('Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Could not load courses.'), findsOneWidget);
+    expect(repository.requests, hasLength(1));
+
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(repository.requests, hasLength(2));
+    repository.requests.last.complete(
+      await const FixtureCourseRepository().fetch(),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Algebra & Functions'), findsOneWidget);
+  });
+
+  testWidgets('combines the local title search and category selection', (
+    tester,
+  ) async {
+    final repository = ControlledRepository();
+    await openCatalogue(tester, repository);
+    repository.requests.single.complete(
+      await const FixtureCourseRepository().fetch(),
+    );
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField), 'algebra');
+    await tester.pumpAndSettle();
+    expect(find.text('Algebra & Functions'), findsOneWidget);
+    expect(find.text('Introduction to Biology'), findsNothing);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Science'));
+    await tester.pumpAndSettle();
+    expect(find.text('No matching courses.'), findsOneWidget);
+    expect(repository.requests, hasLength(1));
+  });
+}

@@ -1,6 +1,8 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:jmc_app_v2/app_config.dart';
+import 'package:jmc_app_v2/features/catalogue/course_curriculum.dart';
+import 'package:jmc_app_v2/features/catalogue/course_curriculum_fixture.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_metadata.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
@@ -43,5 +45,9 @@ void main() => runApp(
     repository: const FixtureCourseRepository(),
     source: CatalogueSource.fixture,
     syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+    syntheticCurriculum: syntheticCurriculumByCourseId,
+    curriculumViewer: CurriculumViewer.values.byName(
+      const String.fromEnvironment('CURRICULUM_VIEWER', defaultValue: 'guest'),
+    ),
   ),
 );

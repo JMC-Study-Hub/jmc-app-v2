@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
+import 'package:jmc_app_v2/features/catalogue/course_curriculum.dart';
+import 'package:jmc_app_v2/features/catalogue/course_curriculum_fixture.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_page.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_metadata.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
@@ -30,11 +32,14 @@ Future<void> openCatalogue(
   WidgetTester tester,
   CourseRepository repository, {
   Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId = const {},
+  CurriculumViewer curriculumViewer = CurriculumViewer.guest,
 }) => tester.pumpWidget(
   JmcApp(
     repository: repository,
     source: CatalogueSource.fixture,
     syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+    syntheticCurriculum: syntheticCurriculumByCourseId,
+    curriculumViewer: curriculumViewer,
   ),
 );
 
@@ -130,21 +135,17 @@ void main() {
       repository.requests.single.complete(catalogue);
       await tester.pumpAndSettle();
 
-      await tester.enterText(find.byType(TextFormField), 'biology');
-      await tester.tap(find.widgetWithText(ChoiceChip, 'Science'));
+      await tester.enterText(find.byType(TextFormField), 'algebra');
+      await tester.tap(find.widgetWithText(ChoiceChip, 'Mathematics'));
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Introduction to Biology'));
+      await tester.tap(find.text('Algebra & Functions'));
       await tester.pumpAndSettle();
 
       final details = tester.widget<CourseDetailsPage>(
         find.byType(CourseDetailsPage),
       );
-      expect(details.course, same(catalogue.courses.last));
-      expect(details.course.id, 2);
-      expect(find.text('Introduction to Biology'), findsOneWidget);
-      expect(find.text('Science'), findsOneWidget);
-      expect(find.text('Synthetic fixture metadata'), findsNothing);
-      expect(find.text('Duration'), findsNothing);
+      expect(details.course, same(catalogue.courses.first));
+      expect(details.curriculum, isNotEmpty);
       expect(repository.requests, hasLength(1));
 
       await tester.tap(find.byType(BackButton));
@@ -152,16 +153,16 @@ void main() {
       expect(find.byType(CourseDetailsPage), findsNothing);
       expect(
         tester.widget<EditableText>(find.byType(EditableText)).controller.text,
-        'biology',
+        'algebra',
       );
       expect(
         tester
-            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Science'))
+            .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'Mathematics'))
             .selected,
         isTrue,
       );
-      expect(find.text('Introduction to Biology'), findsOneWidget);
-      expect(find.text('Algebra & Functions'), findsNothing);
+      expect(find.text('Algebra & Functions'), findsOneWidget);
+      expect(find.text('Introduction to Biology'), findsNothing);
       expect(repository.requests, hasLength(1));
     },
   );
@@ -178,24 +179,95 @@ void main() {
             'ID': 9,
             'post_title': 'Course with no metadata',
             'post_name': 'no-metadata',
+            'thumbnail_url': 'https://example.invalid/course.png',
           },
         ]),
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.byType(Image), findsNothing);
     await tester.tap(find.text('Course with no metadata'));
     await tester.pumpAndSettle();
 
     expect(find.text('No categories available.'), findsOneWidget);
     expect(find.text('No tags available.'), findsOneWidget);
     expect(
-      find.text('Description and curriculum are unavailable in the catalogue.'),
+      find.text('Curriculum unavailable for this course.'),
       findsOneWidget,
     );
     expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
     expect(find.byType(Image), findsNothing);
     expect(repository.requests, hasLength(1));
   });
+
+  for (final viewer in CurriculumViewer.values) {
+    testWidgets(
+      'shows the ordered outline with no lesson actions for ${viewer.name}',
+      (tester) async {
+        await tester.binding.setSurfaceSize(const Size(400, 900));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        final repository = ControlledRepository();
+        await openCatalogue(tester, repository, curriculumViewer: viewer);
+        repository.requests.single.complete(
+          await const FixtureCourseRepository().fetch(),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Algebra & Functions'));
+        await tester.pumpAndSettle();
+
+        expect(
+          find.text('Synthetic fixture · ${viewer.label}'),
+          findsOneWidget,
+        );
+        expect(
+          find.text('Lesson access requires verified permissions.'),
+          findsOneWidget,
+        );
+        final labels = [
+          'Equations',
+          '1. Reading an equation',
+          '2. Solving one-step equations',
+          'Functions',
+          '3. Recognizing function patterns',
+        ];
+        for (var i = 1; i < labels.length; i++) {
+          expect(
+            tester.getTopLeft(find.text(labels[i])).dy,
+            greaterThan(tester.getTopLeft(find.text(labels[i - 1])).dy),
+          );
+        }
+        expect(
+          find.text('Synthetic preview candidate · Public access unverified'),
+          findsOneWidget,
+        );
+        expect(find.text('Restricted · Access unverified'), findsOneWidget);
+        expect(find.text('Unavailable'), findsOneWidget);
+        expect(find.byIcon(Icons.lock_outline), findsNWidgets(2));
+        expect(find.byIcon(Icons.remove_circle_outline), findsOneWidget);
+
+        final details = find.byType(CourseDetailsPage);
+        for (final row
+            in find
+                .descendant(of: details, matching: find.byType(ListTile))
+                .evaluate()
+                .toList()) {
+          final tile = row.widget as ListTile;
+          expect(tile.onTap, isNull);
+          expect(tile.onLongPress, isNull);
+          await tester.ensureVisible(find.byWidget(tile));
+          await tester.tap(find.byWidget(tile));
+          await tester.pumpAndSettle();
+          expect(details, findsOneWidget);
+          expect(find.byType(Dialog), findsNothing);
+        }
+        expect(find.byType(Image), findsNothing);
+        await tester.tap(find.byType(BackButton));
+        await tester.pumpAndSettle();
+        expect(find.text('Course catalogue'), findsOneWidget);
+        expect(repository.requests, hasLength(1));
+      },
+    );
+  }
 
   testWidgets('renders labelled synthetic metadata without another fetch', (
     tester,

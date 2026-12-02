@@ -7,6 +7,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
+import 'package:jmc_app_v2/features/catalogue/course_curriculum.dart';
+import 'package:jmc_app_v2/features/catalogue/course_curriculum_fixture.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_page.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
@@ -64,6 +66,10 @@ void main() {
       syntheticDetailsByCourseId: {
         catalogue.courses.first.id: preview.syntheticDetailsByCourseId[1]!,
       },
+      syntheticCurriculum: {
+        catalogue.courses.first.id: syntheticCurriculumByCourseId[1]!,
+      },
+      curriculumViewer: CurriculumViewer.enrolled,
     );
     await tester.pumpWidget(app);
     await tester.pumpAndSettle();
@@ -93,6 +99,11 @@ void main() {
     expect(find.byType(Image), findsNothing);
     expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
     expect(find.text('Synthetic fixture metadata'), findsNothing);
+    expect(
+      find.text('Curriculum unavailable for this course.'),
+      findsOneWidget,
+    );
+    expect(find.text('1. Reading an equation'), findsNothing);
     expect(requests, 1);
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();

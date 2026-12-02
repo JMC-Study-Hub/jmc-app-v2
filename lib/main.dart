@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'app_config.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/course_curriculum.dart';
+import 'features/catalogue/course_curriculum_fixture.dart';
 import 'features/catalogue/course_details_metadata.dart';
 import 'features/catalogue/repository.dart';
 import 'shared/json_client.dart';
@@ -30,7 +32,15 @@ void main() {
       },
     ),
   };
-  runApp(JmcApp(repository: repository, source: config.catalogueSource));
+  runApp(
+    JmcApp(
+      repository: repository,
+      source: config.catalogueSource,
+      syntheticCurriculum: config.catalogueSource == CatalogueSource.fixture
+          ? syntheticCurriculumByCourseId
+          : const {},
+    ),
+  );
 }
 
 class JmcApp extends StatelessWidget {
@@ -39,11 +49,15 @@ class JmcApp extends StatelessWidget {
     required this.repository,
     required this.source,
     this.syntheticDetailsByCourseId = const {},
+    this.syntheticCurriculum = const {},
+    this.curriculumViewer = CurriculumViewer.guest,
   });
 
   final CourseRepository repository;
   final CatalogueSource source;
   final Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId;
+  final Map<int, List<FixtureTopic>> syntheticCurriculum;
+  final CurriculumViewer curriculumViewer;
 
   @override
   Widget build(BuildContext context) {
@@ -66,6 +80,8 @@ class JmcApp extends StatelessWidget {
         repository: repository,
         source: source,
         syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+        syntheticCurriculum: syntheticCurriculum,
+        curriculumViewer: curriculumViewer,
       ),
     );
   }

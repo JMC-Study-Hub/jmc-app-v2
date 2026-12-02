@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_config.dart';
 import 'course.dart';
+import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
 import 'course_details_page.dart';
 import 'repository.dart';
@@ -14,11 +15,15 @@ class CataloguePage extends StatefulWidget {
     required this.repository,
     required this.source,
     this.syntheticDetailsByCourseId = const {},
+    this.syntheticCurriculum = const {},
+    this.curriculumViewer = CurriculumViewer.guest,
   });
 
   final CourseRepository repository;
   final CatalogueSource source;
   final Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId;
+  final Map<int, List<FixtureTopic>> syntheticCurriculum;
+  final CurriculumViewer curriculumViewer;
 
   @override
   State<CataloguePage> createState() => _CataloguePageState();
@@ -139,12 +144,16 @@ class _CataloguePageState extends State<CataloguePage> {
                       final course = matches[index];
                       return _CourseTile(
                         course: course,
-                        placeholdersOnly: _controlled,
                         onTap: () {
                           Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
                               builder: (_) => CourseDetailsPage(
                                 course: course,
+                                curriculum: _controlled
+                                    ? const []
+                                    : widget.syntheticCurriculum[course.id] ??
+                                          const [],
+                                curriculumViewer: widget.curriculumViewer,
                                 syntheticMetadata: _controlled
                                     ? null
                                     : widget.syntheticDetailsByCourseId[course
@@ -230,34 +239,20 @@ class _CataloguePageState extends State<CataloguePage> {
 }
 
 class _CourseTile extends StatelessWidget {
-  const _CourseTile({
-    required this.course,
-    required this.placeholdersOnly,
-    required this.onTap,
-  });
+  const _CourseTile({required this.course, required this.onTap});
 
   final Course course;
-  final bool placeholdersOnly;
   final VoidCallback onTap;
 
   @override
   Widget build(BuildContext context) {
-    final thumbnail = course.thumbnailUrl;
-    const fallback = Center(child: Icon(Icons.image_not_supported_outlined));
     return Card(
       child: ListTile(
         onTap: onTap,
-        leading: SizedBox(
+        leading: const SizedBox(
           width: 56,
           height: 48,
-          child: placeholdersOnly || thumbnail == null
-              ? fallback
-              : Image.network(
-                  thumbnail.toString(),
-                  fit: BoxFit.cover,
-                  excludeFromSemantics: true,
-                  errorBuilder: (_, _, _) => fallback,
-                ),
+          child: Center(child: Icon(Icons.image_not_supported_outlined)),
         ),
         title: Text(course.title),
         subtitle: course.categories.isEmpty

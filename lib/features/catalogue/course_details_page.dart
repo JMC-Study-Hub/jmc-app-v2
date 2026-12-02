@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import 'course.dart';
+import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
 
 class CourseDetailsPage extends StatelessWidget {
@@ -9,10 +10,14 @@ class CourseDetailsPage extends StatelessWidget {
     super.key,
     required this.course,
     this.syntheticMetadata,
+    this.curriculum = const [],
+    this.curriculumViewer = CurriculumViewer.guest,
   });
 
   final Course course;
   final CourseDetailsMetadata? syntheticMetadata;
+  final List<FixtureTopic> curriculum;
+  final CurriculumViewer curriculumViewer;
 
   @override
   Widget build(BuildContext context) {
@@ -76,9 +81,16 @@ class CourseDetailsPage extends StatelessWidget {
               ],
             ],
             const SizedBox(height: 16),
-            const Text(
-              'Description and curriculum are unavailable in the catalogue.',
-            ),
+            const Text('Description is unavailable in the catalogue.'),
+            const SizedBox(height: 16),
+            Text('Curriculum', style: theme.textTheme.titleMedium),
+            if (curriculum.isEmpty)
+              const Text('Curriculum unavailable for this course.')
+            else ...[
+              Text('Synthetic fixture · ${curriculumViewer.label}'),
+              const Text('Lesson access requires verified permissions.'),
+              for (final topic in curriculum) _TopicOutline(topic: topic),
+            ],
           ],
         ),
       ),
@@ -89,4 +101,36 @@ class CourseDetailsPage extends StatelessWidget {
       .map((term) => term.name.trim())
       .where((name) => name.isNotEmpty)
       .toList();
+}
+
+class _TopicOutline extends StatelessWidget {
+  const _TopicOutline({required this.topic});
+
+  final FixtureTopic topic;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final lessons = [...topic.lessons]
+      ..sort((first, second) => first.sequence.compareTo(second.sequence));
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SizedBox(height: 12),
+        Text(topic.title, style: theme.textTheme.titleSmall),
+        for (final lesson in lessons)
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(
+              lesson.state == FixtureLessonState.unavailable
+                  ? Icons.remove_circle_outline
+                  : Icons.lock_outline,
+              color: theme.colorScheme.primary,
+            ),
+            title: Text('${lesson.sequence}. ${lesson.title}'),
+            subtitle: Text(lesson.state.label),
+          ),
+      ],
+    );
+  }
 }

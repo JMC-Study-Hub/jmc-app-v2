@@ -10,6 +10,7 @@ import 'features/catalogue/course_curriculum.dart';
 import 'features/catalogue/course_curriculum_fixture.dart';
 import 'features/catalogue/course_details_metadata.dart';
 import 'features/catalogue/repository.dart';
+import 'features/learner/learner_presentation.dart';
 import 'navigation_shell.dart';
 import 'shared/json_client.dart';
 
@@ -58,6 +59,7 @@ class JmcApp extends StatelessWidget {
     this.syntheticCurriculum = const {},
     this.curriculumViewer = CurriculumViewer.guest,
     this.contractFixtures = const {},
+    this.learnerPresentation = LearnerPresentation.guest,
   });
 
   final CourseRepository repository;
@@ -66,6 +68,7 @@ class JmcApp extends StatelessWidget {
   final Map<int, List<FixtureTopic>> syntheticCurriculum;
   final CurriculumViewer curriculumViewer;
   final Map<int, CourseContractFixture> contractFixtures;
+  final LearnerPresentation learnerPresentation;
 
   @override
   Widget build(BuildContext context) {
@@ -94,7 +97,10 @@ class JmcApp extends StatelessWidget {
       ),
       home: source == CatalogueSource.controlledLive
           ? catalogue
-          : NavigationShell(catalogue: catalogue),
+          : NavigationShell(
+              catalogue: catalogue,
+              learnerPresentation: learnerPresentation,
+            ),
     );
   }
 }

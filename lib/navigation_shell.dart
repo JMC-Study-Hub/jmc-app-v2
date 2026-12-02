@@ -1,6 +1,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'features/auth/auth_presentation.dart';
+import 'features/learner/learner_presentation.dart';
+
 enum _Destination {
   home('Home', Icons.home_outlined),
   courses('Courses', Icons.menu_book_outlined),
@@ -15,9 +18,14 @@ enum _Destination {
 }
 
 class NavigationShell extends StatefulWidget {
-  const NavigationShell({super.key, required this.catalogue});
+  const NavigationShell({
+    super.key,
+    required this.catalogue,
+    this.learnerPresentation = LearnerPresentation.guest,
+  });
 
   final Widget catalogue;
+  final LearnerPresentation learnerPresentation;
 
   @override
   State<NavigationShell> createState() => _NavigationShellState();
@@ -34,6 +42,12 @@ class _NavigationShellState extends State<NavigationShell> {
       _selected = destination;
       if (destination == _Destination.courses) _openedCourses = true;
     });
+  }
+
+  void _openAuth(Widget page) {
+    Navigator.of(
+      context,
+    ).push<void>(MaterialPageRoute<void>(builder: (_) => page));
   }
 
   @override
@@ -60,16 +74,20 @@ class _NavigationShellState extends State<NavigationShell> {
                   title: 'Tests',
                   child: Text('Coming Soon'),
                 ),
-                _Destination.myLearning => const _LandingPage(
+                _Destination.myLearning => _LandingPage(
                   title: 'My Learning',
-                  child: Text(
-                    'Sign in to view your courses. Sign-in is coming soon.',
+                  child: MyLearningContent(
+                    presentation: widget.learnerPresentation,
+                    onBrowseCourses: () => _select(_Destination.courses),
+                    onSignIn: () => _openAuth(const LoginPage()),
                   ),
                 ),
-                _Destination.account => const _LandingPage(
+                _Destination.account => _LandingPage(
                   title: 'Account',
-                  child: Text(
-                    'Guest account. Account features are coming soon.',
+                  child: AccountContent(
+                    presentation: widget.learnerPresentation,
+                    onSignIn: () => _openAuth(const LoginPage()),
+                    onRegister: () => _openAuth(const RegistrationPage()),
                   ),
                 ),
               },

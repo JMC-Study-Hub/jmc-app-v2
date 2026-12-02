@@ -4,10 +4,13 @@ import 'package:flutter/material.dart';
 
 import 'app_config.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/course_contract_fixtures.dart';
+import 'features/catalogue/course_contract_presentation.dart';
 import 'features/catalogue/course_curriculum.dart';
 import 'features/catalogue/course_curriculum_fixture.dart';
 import 'features/catalogue/course_details_metadata.dart';
 import 'features/catalogue/repository.dart';
+import 'navigation_shell.dart';
 import 'shared/json_client.dart';
 
 void main() {
@@ -36,6 +39,9 @@ void main() {
     JmcApp(
       repository: repository,
       source: config.catalogueSource,
+      contractFixtures: config.catalogueSource == CatalogueSource.fixture
+          ? courseContractFixtures
+          : const {},
       syntheticCurriculum: config.catalogueSource == CatalogueSource.fixture
           ? syntheticCurriculumByCourseId
           : const {},
@@ -51,6 +57,7 @@ class JmcApp extends StatelessWidget {
     this.syntheticDetailsByCourseId = const {},
     this.syntheticCurriculum = const {},
     this.curriculumViewer = CurriculumViewer.guest,
+    this.contractFixtures = const {},
   });
 
   final CourseRepository repository;
@@ -58,12 +65,21 @@ class JmcApp extends StatelessWidget {
   final Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId;
   final Map<int, List<FixtureTopic>> syntheticCurriculum;
   final CurriculumViewer curriculumViewer;
+  final Map<int, CourseContractFixture> contractFixtures;
 
   @override
   Widget build(BuildContext context) {
     const navy = Color(0xFF142D47);
     const yellow = Color(0xFFF2D94E);
     const paleLemon = Color(0xFFFFFDEB);
+    final catalogue = CataloguePage(
+      repository: repository,
+      source: source,
+      syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+      syntheticCurriculum: syntheticCurriculum,
+      curriculumViewer: curriculumViewer,
+      contractFixtures: contractFixtures,
+    );
     return MaterialApp(
       title: 'JMC Study Hub',
       theme: ThemeData(
@@ -76,13 +92,9 @@ class JmcApp extends StatelessWidget {
         ),
         scaffoldBackgroundColor: paleLemon,
       ),
-      home: CataloguePage(
-        repository: repository,
-        source: source,
-        syntheticDetailsByCourseId: syntheticDetailsByCourseId,
-        syntheticCurriculum: syntheticCurriculum,
-        curriculumViewer: curriculumViewer,
-      ),
+      home: source == CatalogueSource.controlledLive
+          ? catalogue
+          : NavigationShell(catalogue: catalogue),
     );
   }
 }

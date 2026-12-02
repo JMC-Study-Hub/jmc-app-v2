@@ -33,15 +33,19 @@ Future<void> openCatalogue(
   CourseRepository repository, {
   Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId = const {},
   CurriculumViewer curriculumViewer = CurriculumViewer.guest,
-}) => tester.pumpWidget(
-  JmcApp(
-    repository: repository,
-    source: CatalogueSource.fixture,
-    syntheticDetailsByCourseId: syntheticDetailsByCourseId,
-    syntheticCurriculum: syntheticCurriculumByCourseId,
-    curriculumViewer: curriculumViewer,
-  ),
-);
+}) async {
+  await tester.pumpWidget(
+    JmcApp(
+      repository: repository,
+      source: CatalogueSource.fixture,
+      syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+      syntheticCurriculum: syntheticCurriculumByCourseId,
+      curriculumViewer: curriculumViewer,
+    ),
+  );
+  await tester.tap(find.text('Browse courses'));
+  await tester.pump();
+}
 
 void main() {
   testWidgets(

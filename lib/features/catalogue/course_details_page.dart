@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import 'course.dart';
+import 'course_contract_presentation.dart';
 import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
 
@@ -12,18 +13,23 @@ class CourseDetailsPage extends StatelessWidget {
     this.syntheticMetadata,
     this.curriculum = const [],
     this.curriculumViewer = CurriculumViewer.guest,
+    this.contract,
   });
 
   final Course course;
   final CourseDetailsMetadata? syntheticMetadata;
   final List<FixtureTopic> curriculum;
   final CurriculumViewer curriculumViewer;
+  final CourseContractPresentation? contract;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final categories = _labels(course.categories);
-    final tags = _labels(course.tags);
+    final details = contract?.details;
+    final outline = contract?.outline;
+    final publicDetails = details?.data;
+    final categories = publicDetails?.categories ?? _labels(course.categories);
+    final tags = publicDetails?.tags ?? _labels(course.tags);
     final metadata = syntheticMetadata;
     final sections = [
       if (metadata?.duration case final String duration)
@@ -57,7 +63,18 @@ class CourseDetailsPage extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 16),
-            Text(course.title, style: theme.textTheme.headlineSmall),
+            if (details != null) ...[
+              Text(
+                'Synthetic contract fixtures',
+                style: theme.textTheme.labelLarge,
+              ),
+              if (details.data == null)
+                Text(_fixtureMessage('Course details', details.state)),
+            ],
+            Text(
+              publicDetails?.title ?? course.title,
+              style: theme.textTheme.headlineSmall,
+            ),
             const SizedBox(height: 16),
             Text('Categories', style: theme.textTheme.titleMedium),
             Text(
@@ -81,15 +98,27 @@ class CourseDetailsPage extends StatelessWidget {
               ],
             ],
             const SizedBox(height: 16),
-            const Text('Description is unavailable in the catalogue.'),
+            Text(
+              publicDetails?.description ??
+                  'Description is unavailable in the catalogue.',
+            ),
+            if (publicDetails != null &&
+                publicDetails.advertisedPreviews.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              Text('Advertised previews', style: theme.textTheme.titleMedium),
+              const Text('Preview access is unverified.'),
+              for (final title in publicDetails.advertisedPreviews) Text(title),
+            ],
             const SizedBox(height: 16),
             Text('Curriculum', style: theme.textTheme.titleMedium),
-            if (curriculum.isEmpty)
+            if (outline != null)
+              ..._publicOutline(outline)
+            else if (curriculum.isEmpty)
               const Text('Curriculum unavailable for this course.')
             else ...[
               Text('Synthetic fixture · ${curriculumViewer.label}'),
               const Text('Lesson access requires verified permissions.'),
-              for (final topic in curriculum) _TopicOutline(topic: topic),
+              for (final topic in curriculum) _legacyTopic(topic, theme),
             ],
           ],
         ),
@@ -103,33 +132,77 @@ class CourseDetailsPage extends StatelessWidget {
       .toList();
 }
 
-class _TopicOutline extends StatelessWidget {
-  const _TopicOutline({required this.topic});
+String _fixtureMessage(String section, CourseFixtureState state) =>
+    switch (state) {
+      CourseFixtureState.missing => '$section fixture is missing.',
+      CourseFixtureState.invalid => '$section fixture could not be verified.',
+      CourseFixtureState.unavailable => '$section fixture is unavailable.',
+      CourseFixtureState.ready => '$section fixture is available.',
+    };
 
-  final FixtureTopic topic;
+List<Widget> _publicOutline(
+  FixtureSection<List<OutlineTopicPresentation>> outline,
+) {
+  final topics = outline.data;
+  if (topics == null) {
+    return [Text(_fixtureMessage('Public outline', outline.state))];
+  }
+  if (topics.isEmpty) return [const Text('No topics in the public outline.')];
+  return [
+    const Text('Public outline · Access unverified'),
+    for (final topic in topics)
+      _TopicOutline(
+        title: topic.title,
+        rows: [
+          if (topic.items.isEmpty) const Text('No items in this topic.'),
+          for (final item in topic.items)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(item.title),
+              subtitle: Text(item.kind),
+            ),
+        ],
+      ),
+  ];
+}
+
+Widget _legacyTopic(FixtureTopic topic, ThemeData theme) {
+  final lessons = [...topic.lessons]
+    ..sort((first, second) => first.sequence.compareTo(second.sequence));
+  return _TopicOutline(
+    title: topic.title,
+    rows: [
+      for (final lesson in lessons)
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            lesson.state == FixtureLessonState.unavailable
+                ? Icons.remove_circle_outline
+                : Icons.lock_outline,
+            color: theme.colorScheme.primary,
+          ),
+          title: Text('${lesson.sequence}. ${lesson.title}'),
+          subtitle: Text(lesson.state.label),
+        ),
+    ],
+  );
+}
+
+class _TopicOutline extends StatelessWidget {
+  const _TopicOutline({required this.title, required this.rows});
+
+  final String title;
+  final List<Widget> rows;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final lessons = [...topic.lessons]
-      ..sort((first, second) => first.sequence.compareTo(second.sequence));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         const SizedBox(height: 12),
-        Text(topic.title, style: theme.textTheme.titleSmall),
-        for (final lesson in lessons)
-          ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: Icon(
-              lesson.state == FixtureLessonState.unavailable
-                  ? Icons.remove_circle_outline
-                  : Icons.lock_outline,
-              color: theme.colorScheme.primary,
-            ),
-            title: Text('${lesson.sequence}. ${lesson.title}'),
-            subtitle: Text(lesson.state.label),
-          ),
+        Text(title, style: theme.textTheme.titleSmall),
+        ...rows,
       ],
     );
   }

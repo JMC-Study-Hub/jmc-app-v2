@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 
 import '../../app_config.dart';
 import 'course.dart';
+import 'course_contract_presentation.dart';
 import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
 import 'course_details_page.dart';
@@ -17,6 +18,7 @@ class CataloguePage extends StatefulWidget {
     this.syntheticDetailsByCourseId = const {},
     this.syntheticCurriculum = const {},
     this.curriculumViewer = CurriculumViewer.guest,
+    this.contractFixtures = const {},
   });
 
   final CourseRepository repository;
@@ -24,6 +26,7 @@ class CataloguePage extends StatefulWidget {
   final Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId;
   final Map<int, List<FixtureTopic>> syntheticCurriculum;
   final CurriculumViewer curriculumViewer;
+  final Map<int, CourseContractFixture> contractFixtures;
 
   @override
   State<CataloguePage> createState() => _CataloguePageState();
@@ -145,10 +148,19 @@ class _CataloguePageState extends State<CataloguePage> {
                       return _CourseTile(
                         course: course,
                         onTap: () {
+                          final fixture = _controlled
+                              ? null
+                              : widget.contractFixtures[course.id];
+                          final presentation =
+                              fixture != null &&
+                                  fixture.catalogueSlug == course.slug
+                              ? CourseContractPresentation(fixture)
+                              : null;
                           Navigator.of(context).push<void>(
                             MaterialPageRoute<void>(
                               builder: (_) => CourseDetailsPage(
                                 course: course,
+                                contract: presentation,
                                 curriculum: _controlled
                                     ? const []
                                     : widget.syntheticCurriculum[course.id] ??

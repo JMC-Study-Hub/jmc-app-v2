@@ -75,6 +75,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(requests, 0);
     expect(find.text('LIVE CATALOGUE — CONTROLLED TEST'), findsOneWidget);
+    expect(find.byType(NavigationBar), findsNothing);
+    expect(find.text('Browse courses'), findsNothing);
 
     final send = find.text('Send one catalogue request');
     await tester.tap(send);

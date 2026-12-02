@@ -19,6 +19,7 @@ enum CatalogueIssue {
   cooldown,
   storage,
   clock,
+  halted,
 }
 
 class DynamicCatalogueRepository extends ChangeNotifier
@@ -48,6 +49,7 @@ class DynamicCatalogueRepository extends ChangeNotifier
   final Duration Function()? _elapsed;
   Future<void>? _operation;
   Future<void>? _startup;
+  Future<void>? _restoration;
   bool _transportPending = false;
   bool _disposed = false;
   int? _lastObservedTime;
@@ -58,12 +60,14 @@ class DynamicCatalogueRepository extends ChangeNotifier
   bool _loading = true;
   CatalogueIssue? _issue;
   DateTime? _retryAt;
+  bool _halted = false;
 
   CourseCatalogue? get catalogue => _catalogue;
   bool get loading => _loading;
   bool get fromCache => _fromCache;
   CatalogueIssue? get issue => _issue;
   DateTime? get retryAt => _retryAt;
+  bool get halted => _halted;
 
   Duration? get cacheAge {
     final savedAt = _savedAt;
@@ -74,11 +78,18 @@ class DynamicCatalogueRepository extends ChangeNotifier
 
   bool get stale => _catalogue != null && (cacheAge ?? freshness) >= freshness;
 
+  Future<void> restore() => _restoration ??= _restoreCache().whenComplete(() {
+    if (_operation == null) _loading = false;
+    _emit();
+  });
+
   Future<void> start() => _startup ??= _run(manual: false, initialize: true);
 
   Future<void> refresh() =>
       _operation ??
-      (_startup == null ? start() : _run(manual: true, initialize: false));
+      (_startup == null
+          ? (_startup = _run(manual: true, initialize: true))
+          : _run(manual: true, initialize: false));
 
   @override
   Future<CourseCatalogue> fetch() async {
@@ -94,9 +105,8 @@ class DynamicCatalogueRepository extends ChangeNotifier
       _emit();
       try {
         if (initialize) {
-          await _restoreCache();
-          _emit();
-          if (_catalogue != null && !stale) return;
+          await restore();
+          if (!manual && _catalogue != null && !stale) return;
         }
         if (_transportPending) {
           _issue = CatalogueIssue.offline;
@@ -129,9 +139,12 @@ class DynamicCatalogueRepository extends ChangeNotifier
       if (raw == null) return;
       final cache = _object(jsonDecode(raw));
       final savedAt = _timestamp(cache['saved_at']);
-      parseControlledCatalogue(cache['response']);
+      _validateRecords(
+        parseControlledCatalogue(cache['response'], allowMissingSlug: true),
+      );
       final parsed = parseControlledCatalogue(
         _publicResponse(_object(cache['response'])),
+        allowMissingSlug: true,
       );
       _savedAt = DateTime.fromMillisecondsSinceEpoch(savedAt, isUtc: true);
       _catalogue = parsed;
@@ -158,7 +171,9 @@ class DynamicCatalogueRepository extends ChangeNotifier
       throw const FormatException('Invalid catalogue milestone counter');
     }
     if (!firstUse) {
-      if (ledger.length != 4 ||
+      final hasHalt = ledger.containsKey('halted');
+      if (ledger.length != (hasHalt ? 5 : 4) ||
+          (hasHalt && ledger['halted'] is! bool) ||
           !ledger.containsKey('blocked_until') ||
           ledger['pending'] != false ||
           storedAttempts is! List ||
@@ -178,6 +193,12 @@ class DynamicCatalogueRepository extends ChangeNotifier
     final blockedUntil = ledger['blocked_until'] == null
         ? null
         : _timestamp(ledger['blocked_until']);
+    if (ledger['halted'] == true) {
+      _halted = true;
+      _issue = CatalogueIssue.halted;
+      if (blockedUntil != null) _block(CatalogueIssue.halted, blockedUntil);
+      return;
+    }
     final now = _clock().millisecondsSinceEpoch;
     if (now < 0 ||
         !_clockIsStable(now) ||
@@ -222,7 +243,8 @@ class DynamicCatalogueRepository extends ChangeNotifier
     attempts.add(now);
     final nextTotal = total + 1;
     await _saveLedger(attempts, nextTotal, pending: true);
-    final Object? response;
+    final CourseCatalogue parsed;
+    final Map<String, Object?> publicResponse;
     int? nextBlockedUntil;
     var finalizeNow = true;
     _transportPending = true;
@@ -230,19 +252,29 @@ class DynamicCatalogueRepository extends ChangeNotifier
       () => _transport(AppConfig.productionCatalogueUri),
     ).whenComplete(() => _transportPending = false);
     try {
-      response = await transport.timeout(timeout);
+      final response = _object(await transport.timeout(timeout));
+      _validateResponse(response);
+      publicResponse = _publicResponse(response);
+      parsed = parseControlledCatalogue(publicResponse, allowMissingSlug: true);
     } on JsonHttpException catch (error) {
+      _halted = _stopStatus(error.status);
       if (error.status == HttpStatus.tooManyRequests) {
         nextBlockedUntil = _responseRetryDeadline(error, now);
         _block(CatalogueIssue.rateLimited, nextBlockedUntil);
       } else {
         _issue = CatalogueIssue.server;
+        if (error.status == HttpStatus.serviceUnavailable &&
+            error.retryAfter != null) {
+          nextBlockedUntil = _responseRetryDeadline(error, now);
+          _block(CatalogueIssue.server, nextBlockedUntil);
+        }
       }
       return;
     } on HttpException {
       _issue = CatalogueIssue.server;
       return;
     } on FormatException {
+      _halted = true;
       _issue = CatalogueIssue.invalidResponse;
       return;
     } on TimeoutException {
@@ -259,20 +291,15 @@ class DynamicCatalogueRepository extends ChangeNotifier
       // If this write fails, the pending reservation remains durable and
       // prevents another session from losing an unknown Retry-After deadline.
       if (finalizeNow) {
-        await _saveLedger(attempts, nextTotal, blockedUntil: nextBlockedUntil);
+        await _saveLedger(
+          attempts,
+          nextTotal,
+          blockedUntil: nextBlockedUntil,
+          halted: _halted,
+        );
       }
     }
 
-    final CourseCatalogue parsed;
-    final Map<String, Object?> publicResponse;
-    try {
-      parseControlledCatalogue(response);
-      publicResponse = _publicResponse(_object(response));
-      parsed = parseControlledCatalogue(publicResponse);
-    } on FormatException {
-      _issue = CatalogueIssue.invalidResponse;
-      return;
-    }
     final completedAt = _clock().millisecondsSinceEpoch;
     if (completedAt < now || !_clockIsStable(completedAt)) {
       _issue = CatalogueIssue.clock;
@@ -293,9 +320,16 @@ class DynamicCatalogueRepository extends ChangeNotifier
     int total, {
     bool pending = false,
     int? blockedUntil,
+    bool halted = false,
   }) => _storage.write(
     CatalogueStorageEntry.budget,
-    _ledgerJson(attempts, total, pending: pending, blockedUntil: blockedUntil),
+    _ledgerJson(
+      attempts,
+      total,
+      pending: pending,
+      blockedUntil: blockedUntil,
+      halted: halted,
+    ),
   );
 
   String _ledgerJson(
@@ -303,11 +337,13 @@ class DynamicCatalogueRepository extends ChangeNotifier
     int total, {
     required bool pending,
     int? blockedUntil,
+    bool halted = false,
   }) => jsonEncode({
     'attempts': attempts,
     'milestone_attempts': total,
     'pending': pending,
     'blocked_until': blockedUntil,
+    'halted': halted,
   });
 
   Future<void> _settleTimedOut(
@@ -317,12 +353,18 @@ class DynamicCatalogueRepository extends ChangeNotifier
     int startedAt,
   ) async {
     int? blockedUntil;
+    var halted = false;
     try {
       await transport;
     } on JsonHttpException catch (error) {
-      if (error.status == HttpStatus.tooManyRequests) {
+      halted = _stopStatus(error.status);
+      if (error.status == HttpStatus.tooManyRequests ||
+          (error.status == HttpStatus.serviceUnavailable &&
+              error.retryAfter != null)) {
         blockedUntil = _responseRetryDeadline(error, startedAt);
       }
+    } on FormatException {
+      halted = true;
     } on Exception {
       // The attempt is already counted. No late body is accepted.
     }
@@ -333,11 +375,44 @@ class DynamicCatalogueRepository extends ChangeNotifier
         final marker = await _storage.read(CatalogueStorageEntry.initialized);
         if (marker == _initializationMarker &&
             current == _ledgerJson(attempts, total, pending: true)) {
-          await _saveLedger(attempts, total, blockedUntil: blockedUntil);
+          await _saveLedger(
+            attempts,
+            total,
+            blockedUntil: blockedUntil,
+            halted: halted,
+          );
+          _halted = halted;
+          if (halted) _emit();
         }
       });
     } on Exception {
       // Leave the pending reservation in place if it cannot be settled.
+    }
+  }
+
+  static bool _stopStatus(int status) =>
+      (status >= 300 && status < 400) ||
+      const {401, 403, 429, 503}.contains(status);
+
+  static void _validateResponse(Map<String, Object?> response) {
+    if (response['message'] is! String) {
+      throw const FormatException('Invalid catalogue message');
+    }
+    _validateRecords(
+      parseControlledCatalogue(response, allowMissingSlug: true),
+    );
+  }
+
+  static void _validateRecords(CourseCatalogue catalogue) {
+    final ids = catalogue.courses.map((course) => course.id).toSet();
+    final count = catalogue.courses.length;
+    if (ids.any((id) => id <= 0) ||
+        ids.length != count ||
+        catalogue.totalCourses < count ||
+        (count == 0 &&
+            (catalogue.totalCourses != 0 || catalogue.totalPages > 1)) ||
+        (count > 0 && catalogue.totalPages == 0)) {
+      throw const FormatException('Inconsistent catalogue records');
     }
   }
 

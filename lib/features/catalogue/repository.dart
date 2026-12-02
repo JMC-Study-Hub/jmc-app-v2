@@ -30,7 +30,10 @@ class ControlledCatalogueRepository implements CourseRepository {
   Future<CourseCatalogue> fetch() => _execution ??= Future.microtask(_request);
 }
 
-CourseCatalogue parseControlledCatalogue(Object? raw) {
+CourseCatalogue parseControlledCatalogue(
+  Object? raw, {
+  bool allowMissingSlug = false,
+}) {
   final envelope = _reviewedObject(raw, const {'code', 'message', 'data'});
   _reviewedScalar(envelope['message']);
   final data = _reviewedObject(envelope['data'], const {
@@ -38,7 +41,10 @@ CourseCatalogue parseControlledCatalogue(Object? raw) {
     'total_course',
     'total_page',
   });
-  final catalogue = CourseCatalogue.fromJson(raw);
+  final catalogue = CourseCatalogue.fromJson(
+    raw,
+    allowMissingSlug: allowMissingSlug,
+  );
   for (final rawPost in data['posts'] as List<Object?>) {
     final post = _reviewedObject(rawPost, const {
       'ID',

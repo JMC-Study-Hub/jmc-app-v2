@@ -34,10 +34,12 @@ class CourseTerm {
 }
 
 class Course {
-  Course.fromJson(Map<String, Object?> json)
+  Course.fromJson(Map<String, Object?> json, {bool allowMissingSlug = false})
     : id = _required<int>(json['ID'], 'ID'),
       title = _decodeLabel(_required<String>(json['post_title'], 'post_title')),
-      slug = _required<String>(json['post_name'], 'post_name'),
+      slug = allowMissingSlug && !json.containsKey('post_name')
+          ? ''
+          : _required<String>(json['post_name'], 'post_name'),
       thumbnailUrl = _thumbnail(json['thumbnail_url']),
       price = _number(json['price']),
       salePrice = _number(json['sale_price']),
@@ -80,7 +82,7 @@ class Course {
 }
 
 class CourseCatalogue {
-  CourseCatalogue.fromJson(Object? json) {
+  CourseCatalogue.fromJson(Object? json, {bool allowMissingSlug = false}) {
     if (json is! Map<String, Object?> || json['code'] != 'tutor_read_course') {
       throw const FormatException('Unexpected catalogue response');
     }
@@ -89,6 +91,7 @@ class CourseCatalogue {
       _required<List<Object?>>(data['posts'], 'data.posts').map(
         (post) => Course.fromJson(
           _required<Map<String, Object?>>(post, 'data.posts entry'),
+          allowMissingSlug: allowMissingSlug,
         ),
       ),
     );

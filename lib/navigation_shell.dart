@@ -54,11 +54,12 @@ class _NavigationShellState extends State<NavigationShell> {
   @override
   void initState() {
     super.initState();
-    widget.dynamicCatalogue?.start();
+    widget.dynamicCatalogue?.restore();
   }
 
   void _select(_Destination destination) {
     if (destination == _selected) return;
+    if (destination == _Destination.courses) widget.dynamicCatalogue?.start();
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _selected = destination;
@@ -113,7 +114,10 @@ class _NavigationShellState extends State<NavigationShell> {
           : dynamicCatalogue.catalogue,
       catalogueStatus: dynamicCatalogue == null
           ? null
-          : DynamicCatalogueStatus(repository: dynamicCatalogue),
+          : DynamicCatalogueStatus(
+              repository: dynamicCatalogue,
+              showRefresh: false,
+            ),
       onNotifications: () => _openPage(
         NotificationPage(presentation: widget.notificationPresentation),
       ),

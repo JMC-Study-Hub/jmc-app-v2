@@ -4,9 +4,14 @@ import 'package:flutter/material.dart';
 import 'dynamic_catalogue_repository.dart';
 
 class DynamicCatalogueStatus extends StatelessWidget {
-  const DynamicCatalogueStatus({super.key, required this.repository});
+  const DynamicCatalogueStatus({
+    super.key,
+    required this.repository,
+    this.showRefresh = true,
+  });
 
   final DynamicCatalogueRepository repository;
+  final bool showRefresh;
 
   @override
   Widget build(BuildContext context) {
@@ -22,6 +27,7 @@ class DynamicCatalogueStatus extends StatelessWidget {
       CatalogueIssue.storage => 'Catalogue request storage is unavailable.',
       CatalogueIssue.clock =>
         'Catalogue requests are paused because the device clock changed.',
+      CatalogueIssue.halted => null,
       null => null,
     };
     final retryAt = repository.retryAt;
@@ -46,11 +52,21 @@ class DynamicCatalogueStatus extends StatelessWidget {
           const Text(
             'Partial catalogue. Search and categories cover the first page only.',
           ),
-        if (retryAt != null) Text('Retry after ${retryAt.toLocal()}'),
-        TextButton(
-          onPressed: repository.loading ? null : repository.refresh,
-          child: const Text('Refresh catalogue'),
-        ),
+        if (repository.halted)
+          const Text('Catalogue requests stopped. Await operator review.'),
+        if (retryAt != null)
+          Text(
+            repository.halted
+                ? 'Server backoff until ${retryAt.toLocal()}'
+                : 'Retry after ${retryAt.toLocal()}',
+          ),
+        if (showRefresh)
+          TextButton(
+            onPressed: repository.loading || repository.halted
+                ? null
+                : repository.refresh,
+            child: const Text('Refresh catalogue'),
+          ),
       ],
     );
   }

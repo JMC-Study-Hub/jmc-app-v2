@@ -34,6 +34,7 @@ Map<String, Object?> _response({
   Map<String, Object?> extraFields = const {},
 }) => {
   'code': 'tutor_read_course',
+  'message': 'Synthetic catalogue fixture',
   'data': {
     'posts': [
       if (title != null)
@@ -202,13 +203,14 @@ void main() {
       scenario.advance(wait - const Duration(milliseconds: 1));
       final restarted = scenario.repository();
       await restarted.start();
-      expect(restarted.issue, CatalogueIssue.rateLimited);
+      expect(restarted.issue, CatalogueIssue.halted);
+      expect(restarted.retryAt, repository.retryAt);
       expect(scenario.requests, 1);
       scenario.advance(const Duration(milliseconds: 1));
       scenario.respond = () async => _response();
       await restarted.refresh();
-      expect(scenario.requests, 2);
-      expect(restarted.issue, isNull);
+      expect(scenario.requests, 1);
+      expect(restarted.halted, isTrue);
     });
   }
 
@@ -256,28 +258,48 @@ void main() {
   test(
     'a malformed or server response preserves successful cached data',
     () async {
-      final scenario = _Scenario();
-      final repository = scenario.repository();
-      await repository.start();
-      final original = scenario.storage.entries[CatalogueStorageEntry.response];
-      scenario.advance(const Duration(minutes: 1));
-      scenario.respond = () async => {'success': true};
-      await repository.refresh();
-      expect(repository.issue, CatalogueIssue.invalidResponse);
-      scenario.advance(const Duration(minutes: 1));
-      scenario.respond = () async =>
-          throw JsonHttpException(503, uri: AppConfig.productionCatalogueUri);
-      await repository.refresh();
-      expect(repository.issue, CatalogueIssue.server);
-      expect(
-        repository.catalogue?.courses.single.title,
-        'Sample remote catalogue',
-      );
-      expect(
-        scenario.storage.entries[CatalogueStorageEntry.response],
-        original,
-      );
-      expect(scenario.requests, 3);
+      for (final status in [200, 503]) {
+        final scenario = _Scenario();
+        final repository = scenario.repository();
+        await repository.start();
+        final original =
+            scenario.storage.entries[CatalogueStorageEntry.response];
+        scenario.advance(const Duration(minutes: 1));
+        scenario.respond = () async {
+          if (status == 200) return {'success': true};
+          throw JsonHttpException(
+            status,
+            uri: AppConfig.productionCatalogueUri,
+            retryAfter: '240',
+          );
+        };
+        await repository.refresh();
+        expect(
+          repository.issue,
+          status == 200
+              ? CatalogueIssue.invalidResponse
+              : CatalogueIssue.server,
+        );
+        if (status == 503) {
+          expect(
+            repository.retryAt,
+            scenario.now.add(const Duration(minutes: 4)),
+          );
+        }
+        expect(
+          repository.catalogue?.courses.single.title,
+          'Sample remote catalogue',
+        );
+        expect(
+          scenario.storage.entries[CatalogueStorageEntry.response],
+          original,
+        );
+        scenario.advance(const Duration(minutes: 15));
+        final restarted = scenario.repository();
+        await restarted.start();
+        expect(restarted.halted, isTrue);
+        expect(scenario.requests, 2);
+      }
     },
   );
 
@@ -340,10 +362,6 @@ void main() {
   test(
     'unexpected sensitive fields and invalid types never replace the snapshot',
     () async {
-      final scenario = _Scenario();
-      final repository = scenario.repository();
-      await repository.start();
-      final original = scenario.storage.entries[CatalogueStorageEntry.response];
       for (final fields in <Map<String, Object?>>[
         {'lesson_content': 'Synthetic protected body'},
         {
@@ -356,15 +374,23 @@ void main() {
         {'thumbnail_url': 42},
         {'post_title': 42},
       ]) {
+        final scenario = _Scenario();
+        final repository = scenario.repository();
+        await repository.start();
+        final original =
+            scenario.storage.entries[CatalogueStorageEntry.response];
         scenario.advance(const Duration(minutes: 1));
         scenario.respond = () async => _response(extraFields: fields);
         await repository.refresh();
         expect(repository.issue, CatalogueIssue.invalidResponse);
+        expect(repository.halted, isTrue);
         expect(repository.catalogue?.courses.single.author, isEmpty);
         expect(
           scenario.storage.entries[CatalogueStorageEntry.response],
           original,
         );
+        await scenario.repository().refresh();
+        expect(scenario.requests, 2);
       }
     },
   );
@@ -448,8 +474,14 @@ void main() {
       JmcApp(repository: repository, source: CatalogueSource.controlledDynamic),
     );
     await tester.pumpAndSettle();
+    expect(scenario.requests, 0);
+    expect(find.text('Sample remote catalogue'), findsNothing);
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Courses'));
+    await tester.pumpAndSettle();
     expect(find.text('Sample remote catalogue'), findsOneWidget);
     expect(find.text('Algebra & Functions'), findsNothing);
+    await tester.tap(find.widgetWithText(NavigationDestination, 'Home'));
+    await tester.pumpAndSettle();
     expect(find.text('Current catalogue'), findsOneWidget);
     const partial =
         'Partial catalogue. Search and categories cover the first page only.';
@@ -468,6 +500,48 @@ void main() {
           .selected,
       isTrue,
     );
+  });
+
+  test('redirect and access denial stop requests across restarts', () async {
+    for (final status in [302, 401, 403]) {
+      final scenario = _Scenario();
+      scenario.respond = () async => throw JsonHttpException(
+        status,
+        uri: AppConfig.productionCatalogueUri,
+      );
+      await scenario.repository().start();
+      final restarted = scenario.repository();
+      await restarted.refresh();
+      expect(restarted.halted, isTrue);
+      expect(scenario.requests, 1);
+    }
+  });
+
+  test('dynamic validation checks envelope, unique IDs and counts', () async {
+    for (final fault in ['message', 'duplicate', 'ID', 'counts', 'slug']) {
+      final scenario = _Scenario();
+      final response = _response();
+      final data = response['data'] as Map<String, Object?>;
+      final posts = data['posts'] as List<Map<String, Object?>>;
+      switch (fault) {
+        case 'message':
+          response.remove('message');
+        case 'duplicate':
+          posts.add(Map.of(posts.single));
+          data['total_course'] = 2;
+        case 'ID':
+          posts.single['ID'] = 0;
+        case 'counts':
+          data['total_course'] = 0;
+        case 'slug':
+          posts.single.remove('post_name');
+      }
+      scenario.respond = () async => response;
+      final repository = scenario.repository();
+      await repository.start();
+      expect(repository.halted, fault != 'slug', reason: fault);
+      expect(repository.catalogue != null, fault == 'slug', reason: fault);
+    }
   });
 
   test('either first-page count signal survives cache restoration', () async {

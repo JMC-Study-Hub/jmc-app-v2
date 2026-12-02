@@ -8,6 +8,8 @@ import 'course_contract_presentation.dart';
 import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
 import 'course_details_page.dart';
+import 'dynamic_catalogue_repository.dart';
+import 'dynamic_catalogue_status.dart';
 import 'repository.dart';
 
 class CataloguePage extends StatefulWidget {
@@ -32,8 +34,8 @@ class CataloguePage extends StatefulWidget {
   CataloguePageState createState() => CataloguePageState();
 
   void openDetails(BuildContext context, Course course) {
-    final controlled = source == CatalogueSource.controlledLive;
-    final fixture = controlled ? null : contractFixtures[course.id];
+    final fixtureMode = source == CatalogueSource.fixture;
+    final fixture = fixtureMode ? contractFixtures[course.id] : null;
     final presentation = fixture != null && fixture.catalogueSlug == course.slug
         ? CourseContractPresentation(fixture)
         : null;
@@ -42,13 +44,13 @@ class CataloguePage extends StatefulWidget {
         builder: (_) => CourseDetailsPage(
           course: course,
           contract: presentation,
-          curriculum: controlled
-              ? const []
-              : syntheticCurriculum[course.id] ?? const [],
+          curriculum: fixtureMode
+              ? syntheticCurriculum[course.id] ?? const []
+              : const [],
           curriculumViewer: curriculumViewer,
-          syntheticMetadata: controlled
-              ? null
-              : syntheticDetailsByCourseId[course.id],
+          syntheticMetadata: fixtureMode
+              ? syntheticDetailsByCourseId[course.id]
+              : null,
         ),
       ),
     );
@@ -65,7 +67,9 @@ class CataloguePageState extends State<CataloguePage> {
   @override
   void initState() {
     super.initState();
-    if (!_controlled) _catalogue = widget.repository.fetch();
+    if (widget.source == CatalogueSource.fixture) {
+      _catalogue = widget.repository.fetch();
+    }
   }
 
   @override
@@ -103,6 +107,33 @@ class CataloguePageState extends State<CataloguePage> {
 
   @override
   Widget build(BuildContext context) {
+    if (widget.source == CatalogueSource.controlledDynamic) {
+      final repository = widget.repository as DynamicCatalogueRepository;
+      return Scaffold(
+        appBar: AppBar(title: const Text('Course catalogue')),
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: repository,
+            builder: (context, _) {
+              final catalogue = repository.catalogue;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 16),
+                    child: DynamicCatalogueStatus(repository: repository),
+                  ),
+                  if (catalogue != null)
+                    Expanded(
+                      child: _results(catalogue, refresh: repository.refresh),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      );
+    }
     return Scaffold(
       appBar: AppBar(title: const Text('Course catalogue')),
       body: SafeArea(
@@ -159,90 +190,9 @@ class CataloguePageState extends State<CataloguePage> {
                     ]);
                   }
 
-                  final catalogue = snapshot.requireData;
-                  final courses = catalogue.courses;
-                  final categories = catalogue.categoryNames;
-                  final category = categories.contains(_category)
-                      ? _category
-                      : null;
-                  final matches = filterCourses(
-                    courses,
-                    query: _search.text,
-                    category: category,
-                  );
-                  final results = ListView.builder(
-                    physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(16),
-                    itemCount: matches.isEmpty ? 1 : matches.length,
-                    itemBuilder: (context, index) {
-                      if (matches.isEmpty) {
-                        return Text(
-                          courses.isEmpty
-                              ? 'No courses available.'
-                              : 'No matching courses.',
-                        );
-                      }
-                      final course = matches[index];
-                      return _CourseTile(
-                        course: course,
-                        onTap: () => widget.openDetails(context, course),
-                      );
-                    },
-                  );
-
-                  return Column(
-                    children: [
-                      Padding(
-                        padding: const EdgeInsets.symmetric(horizontal: 16),
-                        child: TextFormField(
-                          controller: _search,
-                          focusNode: _searchFocus,
-                          decoration: const InputDecoration(
-                            labelText: 'Search loaded courses',
-                            prefixIcon: Icon(Icons.search),
-                            border: OutlineInputBorder(),
-                          ),
-                          onChanged: (_) => setState(() {}),
-                        ),
-                      ),
-                      if (categories.isNotEmpty)
-                        SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 8,
-                          ),
-                          child: Row(
-                            children: [
-                              ChoiceChip(
-                                label: const Text('All categories'),
-                                selected: category == null,
-                                onSelected: (_) =>
-                                    setState(() => _category = null),
-                              ),
-                              for (final name in categories)
-                                Padding(
-                                  padding: const EdgeInsets.only(left: 8),
-                                  child: ChoiceChip(
-                                    label: Text(name),
-                                    selected: category == name,
-                                    onSelected: (selected) => setState(
-                                      () => _category = selected ? name : null,
-                                    ),
-                                  ),
-                                ),
-                            ],
-                          ),
-                        ),
-                      Expanded(
-                        child: _controlled
-                            ? results
-                            : RefreshIndicator(
-                                onRefresh: _refresh,
-                                child: results,
-                              ),
-                      ),
-                    ],
+                  return _results(
+                    snapshot.requireData,
+                    refresh: _controlled ? null : _refresh,
                   );
                 },
               ),
@@ -250,6 +200,88 @@ class CataloguePageState extends State<CataloguePage> {
           ],
         ),
       ),
+    );
+  }
+
+  Widget _results(
+    CourseCatalogue catalogue, {
+    Future<void> Function()? refresh,
+  }) {
+    final courses = catalogue.courses;
+    final categories = catalogue.categoryNames;
+    final category = categories.contains(_category) ? _category : null;
+    final matches = filterCourses(
+      courses,
+      query: _search.text,
+      category: category,
+    );
+    final results = ListView.builder(
+      physics: const AlwaysScrollableScrollPhysics(),
+      padding: const EdgeInsets.all(16),
+      itemCount: matches.isEmpty ? 1 : matches.length,
+      itemBuilder: (context, index) {
+        if (matches.isEmpty) {
+          return Text(
+            courses.isEmpty
+                ? catalogue.isPartial
+                      ? 'No courses returned on the first page.'
+                      : 'No courses available.'
+                : 'No matching courses.',
+          );
+        }
+        final course = matches[index];
+        return _CourseTile(
+          course: course,
+          onTap: () => widget.openDetails(context, course),
+        );
+      },
+    );
+
+    return Column(
+      children: [
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: TextFormField(
+            controller: _search,
+            focusNode: _searchFocus,
+            decoration: const InputDecoration(
+              labelText: 'Search loaded courses',
+              prefixIcon: Icon(Icons.search),
+              border: OutlineInputBorder(),
+            ),
+            onChanged: (_) => setState(() {}),
+          ),
+        ),
+        if (categories.isNotEmpty)
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            child: Row(
+              children: [
+                ChoiceChip(
+                  label: const Text('All categories'),
+                  selected: category == null,
+                  onSelected: (_) => setState(() => _category = null),
+                ),
+                for (final name in categories)
+                  Padding(
+                    padding: const EdgeInsets.only(left: 8),
+                    child: ChoiceChip(
+                      label: Text(name),
+                      selected: category == name,
+                      onSelected: (selected) =>
+                          setState(() => _category = selected ? name : null),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        Expanded(
+          child: refresh == null
+              ? results
+              : RefreshIndicator(onRefresh: refresh, child: results),
+        ),
+      ],
     );
   }
 

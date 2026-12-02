@@ -52,7 +52,11 @@ CourseCatalogue parseControlledCatalogue(Object? raw) {
       'course_category',
       'course_tag',
     });
-    for (final field in ['thumbnail_url', 'price', 'sale_price']) {
+    final thumbnail = post['thumbnail_url'];
+    if (thumbnail != null && thumbnail != false && thumbnail is! String) {
+      throw const FormatException('Unexpected catalogue thumbnail type');
+    }
+    for (final field in ['price', 'sale_price']) {
       _reviewedScalar(post[field]);
     }
     for (final (field, keys) in [
@@ -62,6 +66,12 @@ CourseCatalogue parseControlledCatalogue(Object? raw) {
       final value = post[field];
       if (value == null || value == false) continue;
       final object = _reviewedObject(value, keys);
+      if (field == 'post_author' &&
+          ((object.containsKey('ID') && object['ID'] is! int) ||
+              (object.containsKey('display_name') &&
+                  object['display_name'] is! String))) {
+        throw const FormatException('Unexpected catalogue author type');
+      }
       if (object.values.any((value) => value is! String && value is! num)) {
         throw const FormatException('Unexpected catalogue metadata');
       }

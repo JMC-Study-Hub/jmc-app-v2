@@ -1,5 +1,28 @@
 package com.jmcstudyhub.jmc_app_v2
 
 import io.flutter.embedding.android.FlutterActivity
+import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.plugin.common.MethodChannel
+import java.io.File
 
-class MainActivity : FlutterActivity()
+class MainActivity : FlutterActivity() {
+    override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
+        super.configureFlutterEngine(flutterEngine)
+        val markers = getSharedPreferences("mc-cp-003-catalogue", MODE_PRIVATE)
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/catalogue_storage")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "directory" -> result.success(
+                        File(noBackupFilesDir, "mc-cp-003-catalogue").absolutePath
+                    )
+                    "readInitializationMarker" -> result.success(
+                        markers.getString("initialized", null)
+                    )
+                    "writeInitializationMarker" -> result.success(
+                        markers.edit().putString("initialized", call.arguments as String).commit()
+                    )
+                    else -> result.notImplemented()
+                }
+            }
+    }
+}

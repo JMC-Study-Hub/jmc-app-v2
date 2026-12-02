@@ -3,6 +3,8 @@ import 'package:flutter/material.dart';
 
 import 'features/auth/auth_presentation.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/dynamic_catalogue_repository.dart';
+import 'features/catalogue/dynamic_catalogue_status.dart';
 import 'features/catalogue/repository.dart';
 import 'features/courses_contract/course_fixture_adapter.dart';
 import 'features/home/home_page.dart';
@@ -31,12 +33,14 @@ class NavigationShell extends StatefulWidget {
     this.learnerPresentation = LearnerPresentation.guest,
     this.notificationPresentation = NotificationPresentation.empty,
     this.curriculumFixtures = enrolledCurriculumFixtures,
+    this.dynamicCatalogue,
   });
 
   final CataloguePage Function(Key key) buildCatalogue;
   final LearnerPresentation learnerPresentation;
   final NotificationPresentation notificationPresentation;
   final Map<int, CoursesFixtureResponse> curriculumFixtures;
+  final DynamicCatalogueRepository? dynamicCatalogue;
 
   @override
   State<NavigationShell> createState() => _NavigationShellState();
@@ -46,6 +50,12 @@ class _NavigationShellState extends State<NavigationShell> {
   _Destination _selected = _Destination.home;
   bool _openedCourses = false;
   final _catalogueKey = GlobalKey<CataloguePageState>();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.dynamicCatalogue?.start();
+  }
 
   void _select(_Destination destination) {
     if (destination == _selected) return;
@@ -95,6 +105,26 @@ class _NavigationShellState extends State<NavigationShell> {
   Widget build(BuildContext context) {
     final colors = Theme.of(context).colorScheme;
     final catalogue = widget.buildCatalogue(_catalogueKey);
+    final dynamicCatalogue = widget.dynamicCatalogue;
+    Widget home() => HomePage(
+      presentation: widget.learnerPresentation,
+      catalogue: dynamicCatalogue == null
+          ? FixtureCourseRepository.snapshot
+          : dynamicCatalogue.catalogue,
+      catalogueStatus: dynamicCatalogue == null
+          ? null
+          : DynamicCatalogueStatus(repository: dynamicCatalogue),
+      onNotifications: () => _openPage(
+        NotificationPage(presentation: widget.notificationPresentation),
+      ),
+      onBrowse: () => _select(_Destination.courses),
+      onSearch: () => _openCourses((page) => page.focusSearch()),
+      onCategory: (category) =>
+          _openCourses((page) => page.showCategory(category)),
+      onLearning: () => _select(_Destination.myLearning),
+      onTests: () => _select(_Destination.tests),
+      onCourse: (course) => catalogue.openDetails(context, course),
+    );
     return Scaffold(
       body: IndexedStack(
         index: _selected.index,
@@ -103,22 +133,13 @@ class _NavigationShellState extends State<NavigationShell> {
             ExcludeFocus(
               excluding: destination != _selected,
               child: switch (destination) {
-                _Destination.home => HomePage(
-                  presentation: widget.learnerPresentation,
-                  catalogue: FixtureCourseRepository.snapshot,
-                  onNotifications: () => _openPage(
-                    NotificationPage(
-                      presentation: widget.notificationPresentation,
-                    ),
-                  ),
-                  onBrowse: () => _select(_Destination.courses),
-                  onSearch: () => _openCourses((page) => page.focusSearch()),
-                  onCategory: (category) =>
-                      _openCourses((page) => page.showCategory(category)),
-                  onLearning: () => _select(_Destination.myLearning),
-                  onTests: () => _select(_Destination.tests),
-                  onCourse: (course) => catalogue.openDetails(context, course),
-                ),
+                _Destination.home =>
+                  dynamicCatalogue == null
+                      ? home()
+                      : ListenableBuilder(
+                          listenable: dynamicCatalogue,
+                          builder: (_, _) => home(),
+                        ),
                 _Destination.courses =>
                   _openedCourses ? catalogue : const SizedBox.shrink(),
                 _Destination.tests => const _LandingPage(

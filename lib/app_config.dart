@@ -1,4 +1,4 @@
-enum CatalogueSource { fixture, controlledLive }
+enum CatalogueSource { fixture, controlledLive, controlledDynamic }
 
 class AppConfig {
   const AppConfig(this.catalogueSource);
@@ -11,6 +11,9 @@ class AppConfig {
     return switch (source) {
       'fixture' => const AppConfig(CatalogueSource.fixture),
       'controlled_live' => const AppConfig(CatalogueSource.controlledLive),
+      'controlled_dynamic' => const AppConfig(
+        CatalogueSource.controlledDynamic,
+      ),
       _ => throw ArgumentError.value(source, 'CATALOGUE_SOURCE'),
     };
   }

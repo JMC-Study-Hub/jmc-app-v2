@@ -9,6 +9,7 @@ class HomePage extends StatelessWidget {
     super.key,
     required this.presentation,
     required this.catalogue,
+    this.catalogueStatus,
     required this.onNotifications,
     required this.onBrowse,
     required this.onSearch,
@@ -19,7 +20,8 @@ class HomePage extends StatelessWidget {
   });
 
   final LearnerPresentation presentation;
-  final CourseCatalogue catalogue;
+  final CourseCatalogue? catalogue;
+  final Widget? catalogueStatus;
   final VoidCallback onNotifications;
   final VoidCallback onBrowse;
   final VoidCallback onSearch;
@@ -31,7 +33,8 @@ class HomePage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final categories = catalogue.categoryNames;
+    final categories = catalogue?.categoryNames ?? const <String>[];
+    final courses = catalogue?.courses;
     return Scaffold(
       appBar: AppBar(title: const Text('Home')),
       body: SafeArea(
@@ -61,6 +64,7 @@ class HomePage extends StatelessWidget {
                 'Welcome back. Explore courses and sample learning progress.',
             }),
             const SizedBox(height: 12),
+            ?catalogueStatus,
             OutlinedButton.icon(
               onPressed: onSearch,
               icon: const Icon(Icons.search),
@@ -90,7 +94,7 @@ class HomePage extends StatelessWidget {
             _HomeSection(
               title: 'Explore by category',
               children: [
-                const Text('Catalogue fixtures'),
+                if (catalogueStatus == null) const Text('Catalogue fixtures'),
                 Wrap(
                   spacing: 8,
                   children: [
@@ -149,8 +153,14 @@ class HomePage extends StatelessWidget {
             _HomeSection(
               title: 'Discover New Courses',
               children: [
-                const Text('Catalogue fixtures'),
-                for (final course in catalogue.courses.take(3))
+                if (catalogueStatus == null) const Text('Catalogue fixtures'),
+                if (courses != null && courses.isEmpty)
+                  Text(
+                    catalogue!.isPartial
+                        ? 'No courses returned on the first page.'
+                        : 'No courses available.',
+                  ),
+                for (final course in courses?.take(3) ?? const <Course>[])
                   Card(
                     child: ListTile(
                       title: Text(course.title),

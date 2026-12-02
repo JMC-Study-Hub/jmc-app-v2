@@ -4,6 +4,8 @@ import 'package:flutter/material.dart';
 
 import 'app_config.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/catalogue_storage.dart';
+import 'features/catalogue/dynamic_catalogue_repository.dart';
 import 'features/catalogue/course_contract_fixtures.dart';
 import 'features/catalogue/course_contract_presentation.dart';
 import 'features/catalogue/course_curriculum.dart';
@@ -21,6 +23,10 @@ void main() {
   final config = AppConfig.fromEnvironment();
   final repository = switch (config.catalogueSource) {
     CatalogueSource.fixture => const FixtureCourseRepository(),
+    CatalogueSource.controlledDynamic => DynamicCatalogueRepository(
+      storage: FileCatalogueStorage.android(),
+      transport: JsonClient().get,
+    ),
     CatalogueSource.controlledLive => ControlledCatalogueRepository.production(
       const JsonClient(),
       onResponse: (status, elapsed) => debugPrint(
@@ -110,6 +116,9 @@ class JmcApp extends StatelessWidget {
               learnerPresentation: learnerPresentation,
               notificationPresentation: notificationPresentation,
               curriculumFixtures: curriculumFixtures,
+              dynamicCatalogue: source == CatalogueSource.controlledDynamic
+                  ? repository as DynamicCatalogueRepository
+                  : null,
             ),
     );
   }

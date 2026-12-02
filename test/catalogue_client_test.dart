@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -6,6 +7,69 @@ import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
 
 void main() {
+  test('request timeout closes the underlying connection', () async {
+    final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(server.close);
+    final accepted = Completer<Socket>();
+    final disconnected = Completer<void>();
+    server.listen((socket) {
+      accepted.complete(socket);
+      socket.listen(
+        (_) {},
+        onDone: () => disconnected.complete(),
+        onError: (Object _) => disconnected.complete(),
+        cancelOnError: true,
+      );
+    });
+
+    final uri = Uri.http('${server.address.address}:${server.port}', '/');
+    final result = expectLater(
+      const JsonClient().get(uri),
+      throwsA(isA<TimeoutException>()),
+    );
+    final peer = await accepted.future.timeout(const Duration(seconds: 5));
+    addTearDown(peer.destroy);
+    await result;
+    await disconnected.future.timeout(const Duration(seconds: 5));
+  });
+
+  test(
+    'bounds declared and streamed catalogue responses before JSON parsing',
+    () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => server.close(force: true));
+      final limit = JsonClient.maxResponseBytes;
+      server.listen((request) async {
+        final response = request.response;
+        final mode = request.uri.path;
+        if (mode == '/declared') {
+          response.contentLength = limit + 1;
+        }
+        final size = mode == '/exact' ? limit : limit + 1;
+        response.write('"${'a' * (size - 2)}"');
+        await response.close();
+      });
+      Uri endpoint(String path) =>
+          Uri.http('${server.address.address}:${server.port}', path);
+      expect(
+        (await const JsonClient().get(endpoint('/exact')) as String).length,
+        limit - 2,
+      );
+      for (final path in ['/declared', '/streamed']) {
+        await expectLater(
+          const JsonClient().get(endpoint(path)),
+          throwsA(
+            isA<FormatException>().having(
+              (error) => error.message,
+              'message',
+              'Catalogue response exceeds size limit',
+            ),
+          ),
+        );
+      }
+    },
+  );
+
   test('configuration defaults to fixture and pins the production page', () {
     expect(
       AppConfig.fromEnvironment().catalogueSource,
@@ -78,5 +142,29 @@ void main() {
       );
     }
     expect(paths, ['/redirect', '/unavailable']);
+  });
+
+  test('surfaces HTTP 429 and Retry-After after one request', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    var requests = 0;
+    server.listen((request) async {
+      requests++;
+      request.response.statusCode = HttpStatus.tooManyRequests;
+      request.response.headers.set(HttpHeaders.retryAfterHeader, '120');
+      await request.response.close();
+    });
+
+    await expectLater(
+      const JsonClient().get(
+        Uri.http('${server.address.address}:${server.port}', '/'),
+      ),
+      throwsA(
+        isA<JsonHttpException>()
+            .having((error) => error.status, 'status', 429)
+            .having((error) => error.retryAfter, 'Retry-After', '120'),
+      ),
+    );
+    expect(requests, 1);
   });
 }

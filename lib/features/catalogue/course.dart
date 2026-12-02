@@ -100,6 +100,8 @@ class CourseCatalogue {
   late final int totalCourses;
   late final int totalPages;
 
+  bool get isPartial => totalPages > 1 || totalCourses > courses.length;
+
   List<String> get categoryNames => {
     for (final course in courses)
       for (final term in course.categories) term.name,

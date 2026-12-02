@@ -1,12 +1,16 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'account_support_page.dart';
+
 /// Offline display scenarios. These do not carry identity or permissions.
 enum LearnerPresentation { guest, registered, enrolled }
 
-const _syntheticCourses = [
-  (title: 'Sample learning course A', progressPercent: 25),
-  (title: 'Sample learning course B', progressPercent: 60),
+typedef SyntheticLearnerCourse = ({int id, String title, int progressPercent});
+
+const syntheticLearnerCourses = <SyntheticLearnerCourse>[
+  (id: 901, title: 'Sample learning course A', progressPercent: 25),
+  (id: 902, title: 'Sample learning course B', progressPercent: 60),
 ];
 
 class MyLearningContent extends StatelessWidget {
@@ -15,11 +19,13 @@ class MyLearningContent extends StatelessWidget {
     required this.presentation,
     required this.onBrowseCourses,
     required this.onSignIn,
+    required this.onCurriculumPreview,
   });
 
   final LearnerPresentation presentation;
   final VoidCallback onBrowseCourses;
   final VoidCallback onSignIn;
+  final ValueChanged<SyntheticLearnerCourse> onCurriculumPreview;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -40,15 +46,24 @@ class MyLearningContent extends StatelessWidget {
       LearnerPresentation.enrolled => [
         const Text('Synthetic learning data'),
         const Text('Continue Learning is unavailable in this preview.'),
-        for (final course in _syntheticCourses)
+        for (final course in syntheticLearnerCourses)
           Card(
-            child: ListTile(
-              title: Text(course.title),
-              subtitle: Text('Sample progress ${course.progressPercent}%'),
-              trailing: const TextButton(
-                onPressed: null,
-                child: Text('Continue Learning'),
-              ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                ListTile(
+                  title: Text(course.title),
+                  subtitle: Text('Sample progress ${course.progressPercent}%'),
+                  trailing: const TextButton(
+                    onPressed: null,
+                    child: Text('Continue Learning'),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => onCurriculumPreview(course),
+                  child: const Text('Curriculum preview (development fixture)'),
+                ),
+              ],
             ),
           ),
       ],
@@ -62,11 +77,13 @@ class AccountContent extends StatelessWidget {
     required this.presentation,
     required this.onSignIn,
     required this.onRegister,
+    required this.onOpenDestination,
   });
 
   final LearnerPresentation presentation;
   final VoidCallback onSignIn;
   final VoidCallback onRegister;
+  final ValueChanged<AccountDestination> onOpenDestination;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -90,13 +107,15 @@ class AccountContent extends StatelessWidget {
               ? 'Synthetic account · Registered scenario'
               : 'Synthetic account · Enrolled scenario',
         ),
-        for (final label in ['Profile', 'Settings', 'Support'])
-          ListTile(
-            enabled: false,
-            title: Text(label),
-            subtitle: const Text('Unavailable'),
-          ),
       ],
+      for (final destination in AccountDestination.values)
+        if (!destination.requiresLearner ||
+            presentation != LearnerPresentation.guest)
+          ListTile(
+            title: Text(destination.title),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => onOpenDestination(destination),
+          ),
     ],
   );
 }

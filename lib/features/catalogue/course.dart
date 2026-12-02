@@ -100,6 +100,11 @@ class CourseCatalogue {
   late final int totalCourses;
   late final int totalPages;
 
+  List<String> get categoryNames => {
+    for (final course in courses)
+      for (final term in course.categories) term.name,
+  }.toList()..sort();
+
   static int _count(Map<String, Object?> data, String field) {
     final count = _required<int>(data[field], 'data.$field');
     if (count < 0)

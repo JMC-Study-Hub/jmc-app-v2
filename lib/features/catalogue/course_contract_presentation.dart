@@ -1,5 +1,4 @@
-import 'package:html/parser.dart' as html;
-
+import '../../shared/plain_fixture_text.dart';
 import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_responses.dart';
 
@@ -37,7 +36,7 @@ class CourseContractPresentation {
           title: data.title,
           categories: _labels(data.categories),
           tags: _labels(data.tags),
-          description: _plainDescription(data.descriptionHtml),
+          description: plainFixtureText(data.descriptionHtml),
           advertisedPreviews: List.unmodifiable(
             data.previews.map((preview) => preview.title),
           ),
@@ -94,23 +93,3 @@ FixtureSection<P> _read<T, P>(
 List<String> _labels(List<CourseTerm> terms) => List.unmodifiable(
   terms.map((term) => term.name.trim()).where((name) => name.isNotEmpty),
 );
-
-/// The fixture uses paragraph HTML. Only simple text markup is supported.
-String? _plainDescription(String source) {
-  final fragment = html.parseFragment(source);
-  const supported = {'p', 'em', 'strong', 'b', 'i'};
-  if (fragment
-      .querySelectorAll('*')
-      .any(
-        (element) =>
-            !supported.contains(element.localName) ||
-            element.attributes.isNotEmpty,
-      )) {
-    return null;
-  }
-  final text = fragment.nodes
-      .map((node) => node.text?.trim() ?? '')
-      .where((part) => part.isNotEmpty)
-      .join('\n\n');
-  return text.isEmpty ? null : text;
-}

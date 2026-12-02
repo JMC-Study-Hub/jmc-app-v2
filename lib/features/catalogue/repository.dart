@@ -95,7 +95,9 @@ class FixtureCourseRepository implements CourseRepository {
   const FixtureCourseRepository();
 
   @override
-  Future<CourseCatalogue> fetch() async => CourseCatalogue.fromJson({
+  Future<CourseCatalogue> fetch() async => snapshot;
+
+  static final snapshot = CourseCatalogue.fromJson({
     'code': 'tutor_read_course',
     'data': {
       'total_course': 2,

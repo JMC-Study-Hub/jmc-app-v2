@@ -10,7 +10,10 @@ import 'features/catalogue/course_curriculum.dart';
 import 'features/catalogue/course_curriculum_fixture.dart';
 import 'features/catalogue/course_details_metadata.dart';
 import 'features/catalogue/repository.dart';
+import 'features/courses_contract/course_fixture_adapter.dart';
+import 'features/learner/enrolled_curriculum_page.dart';
 import 'features/learner/learner_presentation.dart';
+import 'features/notifications/notification_page.dart';
 import 'navigation_shell.dart';
 import 'shared/json_client.dart';
 
@@ -60,6 +63,8 @@ class JmcApp extends StatelessWidget {
     this.curriculumViewer = CurriculumViewer.guest,
     this.contractFixtures = const {},
     this.learnerPresentation = LearnerPresentation.guest,
+    this.notificationPresentation = NotificationPresentation.empty,
+    this.curriculumFixtures = enrolledCurriculumFixtures,
   });
 
   final CourseRepository repository;
@@ -69,13 +74,16 @@ class JmcApp extends StatelessWidget {
   final CurriculumViewer curriculumViewer;
   final Map<int, CourseContractFixture> contractFixtures;
   final LearnerPresentation learnerPresentation;
+  final NotificationPresentation notificationPresentation;
+  final Map<int, CoursesFixtureResponse> curriculumFixtures;
 
   @override
   Widget build(BuildContext context) {
     const navy = Color(0xFF142D47);
     const yellow = Color(0xFFF2D94E);
     const paleLemon = Color(0xFFFFFDEB);
-    final catalogue = CataloguePage(
+    CataloguePage catalogue([Key? key]) => CataloguePage(
+      key: key,
       repository: repository,
       source: source,
       syntheticDetailsByCourseId: syntheticDetailsByCourseId,
@@ -96,10 +104,12 @@ class JmcApp extends StatelessWidget {
         scaffoldBackgroundColor: paleLemon,
       ),
       home: source == CatalogueSource.controlledLive
-          ? catalogue
+          ? catalogue()
           : NavigationShell(
-              catalogue: catalogue,
+              buildCatalogue: catalogue,
               learnerPresentation: learnerPresentation,
+              notificationPresentation: notificationPresentation,
+              curriculumFixtures: curriculumFixtures,
             ),
     );
   }

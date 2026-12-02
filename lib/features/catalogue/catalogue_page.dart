@@ -29,12 +29,36 @@ class CataloguePage extends StatefulWidget {
   final Map<int, CourseContractFixture> contractFixtures;
 
   @override
-  State<CataloguePage> createState() => _CataloguePageState();
+  CataloguePageState createState() => CataloguePageState();
+
+  void openDetails(BuildContext context, Course course) {
+    final controlled = source == CatalogueSource.controlledLive;
+    final fixture = controlled ? null : contractFixtures[course.id];
+    final presentation = fixture != null && fixture.catalogueSlug == course.slug
+        ? CourseContractPresentation(fixture)
+        : null;
+    Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(
+        builder: (_) => CourseDetailsPage(
+          course: course,
+          contract: presentation,
+          curriculum: controlled
+              ? const []
+              : syntheticCurriculum[course.id] ?? const [],
+          curriculumViewer: curriculumViewer,
+          syntheticMetadata: controlled
+              ? null
+              : syntheticDetailsByCourseId[course.id],
+        ),
+      ),
+    );
+  }
 }
 
-class _CataloguePageState extends State<CataloguePage> {
+class CataloguePageState extends State<CataloguePage> {
   Future<CourseCatalogue>? _catalogue;
-  String _query = '';
+  final _search = TextEditingController();
+  final _searchFocus = FocusNode();
   String? _category;
   bool get _controlled => widget.source == CatalogueSource.controlledLive;
 
@@ -42,6 +66,22 @@ class _CataloguePageState extends State<CataloguePage> {
   void initState() {
     super.initState();
     if (!_controlled) _catalogue = widget.repository.fetch();
+  }
+
+  @override
+  void dispose() {
+    _search.dispose();
+    _searchFocus.dispose();
+    super.dispose();
+  }
+
+  void focusSearch() => _searchFocus.requestFocus();
+
+  void showCategory(String category) {
+    setState(() {
+      _search.clear();
+      _category = category;
+    });
   }
 
   void _sendOnce() {
@@ -119,17 +159,15 @@ class _CataloguePageState extends State<CataloguePage> {
                     ]);
                   }
 
-                  final courses = snapshot.requireData.courses;
-                  final categories = {
-                    for (final course in courses)
-                      for (final term in course.categories) term.name,
-                  }.toList()..sort();
+                  final catalogue = snapshot.requireData;
+                  final courses = catalogue.courses;
+                  final categories = catalogue.categoryNames;
                   final category = categories.contains(_category)
                       ? _category
                       : null;
                   final matches = filterCourses(
                     courses,
-                    query: _query,
+                    query: _search.text,
                     category: category,
                   );
                   final results = ListView.builder(
@@ -147,33 +185,7 @@ class _CataloguePageState extends State<CataloguePage> {
                       final course = matches[index];
                       return _CourseTile(
                         course: course,
-                        onTap: () {
-                          final fixture = _controlled
-                              ? null
-                              : widget.contractFixtures[course.id];
-                          final presentation =
-                              fixture != null &&
-                                  fixture.catalogueSlug == course.slug
-                              ? CourseContractPresentation(fixture)
-                              : null;
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute<void>(
-                              builder: (_) => CourseDetailsPage(
-                                course: course,
-                                contract: presentation,
-                                curriculum: _controlled
-                                    ? const []
-                                    : widget.syntheticCurriculum[course.id] ??
-                                          const [],
-                                curriculumViewer: widget.curriculumViewer,
-                                syntheticMetadata: _controlled
-                                    ? null
-                                    : widget.syntheticDetailsByCourseId[course
-                                          .id],
-                              ),
-                            ),
-                          );
-                        },
+                        onTap: () => widget.openDetails(context, course),
                       );
                     },
                   );
@@ -183,13 +195,14 @@ class _CataloguePageState extends State<CataloguePage> {
                       Padding(
                         padding: const EdgeInsets.symmetric(horizontal: 16),
                         child: TextFormField(
-                          initialValue: _query,
+                          controller: _search,
+                          focusNode: _searchFocus,
                           decoration: const InputDecoration(
                             labelText: 'Search loaded courses',
                             prefixIcon: Icon(Icons.search),
                             border: OutlineInputBorder(),
                           ),
-                          onChanged: (query) => setState(() => _query = query),
+                          onChanged: (_) => setState(() {}),
                         ),
                       ),
                       if (categories.isNotEmpty)

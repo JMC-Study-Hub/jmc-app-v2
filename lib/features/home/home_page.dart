@@ -8,6 +8,7 @@ class HomePage extends StatelessWidget {
   const HomePage({
     super.key,
     required this.presentation,
+    this.welcomeName,
     required this.catalogue,
     this.catalogueStatus,
     required this.onNotifications,
@@ -20,6 +21,7 @@ class HomePage extends StatelessWidget {
   });
 
   final LearnerPresentation presentation;
+  final String? welcomeName;
   final CourseCatalogue? catalogue;
   final Widget? catalogueStatus;
   final VoidCallback onNotifications;
@@ -56,13 +58,18 @@ class HomePage extends StatelessWidget {
                 ),
               ],
             ),
-            Text(switch (presentation) {
-              LearnerPresentation.guest => 'Welcome. Explore as a guest.',
-              LearnerPresentation.registered =>
-                'Welcome back. Explore the course catalogue.',
-              LearnerPresentation.enrolled =>
-                'Welcome back. Explore courses and sample learning progress.',
-            }),
+            Text(
+              welcomeName != null
+                  ? 'Welcome back, $welcomeName.'
+                  : switch (presentation) {
+                      LearnerPresentation.guest =>
+                        'Welcome. Explore as a guest.',
+                      LearnerPresentation.registered =>
+                        'Welcome back. Explore the course catalogue.',
+                      LearnerPresentation.enrolled =>
+                        'Welcome back. Explore courses and sample learning progress.',
+                    },
+            ),
             const SizedBox(height: 12),
             ?catalogueStatus,
             OutlinedButton.icon(

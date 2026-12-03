@@ -38,6 +38,15 @@ class CoursesFixtureAdapter {
 
   final CoursesFixtureResponse response;
 
+  /// Reads a documented error for an operation without a local success DTO.
+  CoursesFailure<Never> failure() =>
+      _parse<Never>(
+            (_) => throw const FormatException(
+              'Expected a Courses error response',
+            ),
+          )
+          as CoursesFailure<Never>;
+
   CoursesResult<CourseDetailsResponse> details({required int courseId}) =>
       _parse(
         (data) => (

@@ -1,8 +1,10 @@
 // Keep the SDK's Material library while it remains available in this toolchain.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 import 'app_config.dart';
+import 'features/auth/auth_presentation.dart' show AuthFixtureScenario;
 import 'features/catalogue/catalogue_page.dart';
 import 'features/catalogue/catalogue_storage.dart';
 import 'features/catalogue/dynamic_catalogue_repository.dart';
@@ -49,6 +51,9 @@ void main() {
     JmcApp(
       repository: repository,
       source: config.catalogueSource,
+      authFixtureScenario: kDebugMode
+          ? AuthFixtureScenario.fromEnvironment()
+          : null,
       contractFixtures: config.catalogueSource == CatalogueSource.fixture
           ? courseContractFixtures
           : const {},
@@ -71,6 +76,7 @@ class JmcApp extends StatelessWidget {
     this.learnerPresentation = LearnerPresentation.guest,
     this.notificationPresentation = NotificationPresentation.empty,
     this.curriculumFixtures = enrolledCurriculumFixtures,
+    this.authFixtureScenario,
   });
 
   final CourseRepository repository;
@@ -82,6 +88,7 @@ class JmcApp extends StatelessWidget {
   final LearnerPresentation learnerPresentation;
   final NotificationPresentation notificationPresentation;
   final Map<int, CoursesFixtureResponse> curriculumFixtures;
+  final AuthFixtureScenario? authFixtureScenario;
 
   @override
   Widget build(BuildContext context) {
@@ -116,6 +123,10 @@ class JmcApp extends StatelessWidget {
               learnerPresentation: learnerPresentation,
               notificationPresentation: notificationPresentation,
               curriculumFixtures: curriculumFixtures,
+              authFixtureScenario:
+                  kDebugMode && source == CatalogueSource.fixture
+                  ? authFixtureScenario
+                  : null,
               dynamicCatalogue: source == CatalogueSource.controlledDynamic
                   ? repository as DynamicCatalogueRepository
                   : null,

@@ -1,6 +1,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import 'features/accounts_contract/accounts_endpoints.dart';
+import 'features/accounts_contract/accounts_responses.dart';
+import 'features/accounts_session/fixture_session_controller.dart';
 import 'features/auth/auth_presentation.dart';
 import 'features/catalogue/catalogue_page.dart';
 import 'features/catalogue/dynamic_catalogue_repository.dart';
@@ -34,6 +37,7 @@ class NavigationShell extends StatefulWidget {
     this.notificationPresentation = NotificationPresentation.empty,
     this.curriculumFixtures = enrolledCurriculumFixtures,
     this.dynamicCatalogue,
+    this.authFixtureScenario,
   });
 
   final CataloguePage Function(Key key) buildCatalogue;
@@ -41,6 +45,7 @@ class NavigationShell extends StatefulWidget {
   final NotificationPresentation notificationPresentation;
   final Map<int, CoursesFixtureResponse> curriculumFixtures;
   final DynamicCatalogueRepository? dynamicCatalogue;
+  final AuthFixtureScenario? authFixtureScenario;
 
   @override
   State<NavigationShell> createState() => _NavigationShellState();
@@ -50,11 +55,22 @@ class _NavigationShellState extends State<NavigationShell> {
   _Destination _selected = _Destination.home;
   bool _openedCourses = false;
   final _catalogueKey = GlobalKey<CataloguePageState>();
+  FixtureAuthFlow? _authFixture;
+  int _signOutAttempt = 0;
+  String? _signOutNotice;
 
   @override
   void initState() {
     super.initState();
     widget.dynamicCatalogue?.restore();
+    final scenario = widget.authFixtureScenario;
+    if (scenario != null) _authFixture = FixtureAuthFlow(scenario);
+  }
+
+  @override
+  void dispose() {
+    _authFixture?.dispose();
+    super.dispose();
   }
 
   void _select(_Destination destination) {
@@ -73,7 +89,62 @@ class _NavigationShellState extends State<NavigationShell> {
     ).push<void>(MaterialPageRoute<void>(builder: (_) => page));
   }
 
+  void _returnFromLogin() => Navigator.of(context).pop();
+
+  void _openLogin() {
+    _signOutAttempt++;
+    _signOutNotice = null;
+    _openPage(LoginPage(fixture: _authFixture, onContinue: _returnFromLogin));
+  }
+
+  void _openRegistration() {
+    _signOutAttempt++;
+    _signOutNotice = null;
+    _openPage(
+      RegistrationPage(
+        fixture: _authFixture,
+        onLoginContinue: _returnFromLogin,
+      ),
+    );
+  }
+
+  Future<void> _signOut(bool all) async {
+    final session = _authFixture?.session;
+    if (session == null || session.accountScope == null) return;
+    final attempt = ++_signOutAttempt;
+    setState(() => _signOutNotice = null);
+    final result = await session.signOut(all: all);
+    if (!mounted ||
+        attempt != _signOutAttempt ||
+        session.presentation.status != FixtureSessionStatus.guest) {
+      return;
+    }
+    final remoteConfirmed =
+        result is AccountsSuccess<LogoutResponse> && result.data.revoked;
+    setState(() {
+      _signOutNotice = remoteConfirmed
+          ? all
+                ? 'Signed out locally. Fixture revocation confirmed for all sessions.'
+                : 'Signed out locally. Fixture revocation confirmed for this session.'
+          : 'Signed out locally. Fixture revocation could not be confirmed.';
+    });
+  }
+
   void _openAccountDestination(AccountDestination destination) {
+    final session = _authFixture?.session;
+    if (destination.requiresLearner && session != null) {
+      final scope = session.accountScope;
+      if (scope == null) return;
+      _openPage(
+        AccountSupportPage(
+          destination: destination,
+          session: session,
+          accountScope: scope,
+          onSignOut: _signOut,
+        ),
+      );
+      return;
+    }
     if (destination.requiresLearner &&
         widget.learnerPresentation == LearnerPresentation.guest) {
       return;
@@ -104,11 +175,35 @@ class _NavigationShellState extends State<NavigationShell> {
 
   @override
   Widget build(BuildContext context) {
+    final session = _authFixture?.session;
+    return session == null
+        ? _buildShell(context, null)
+        : ListenableBuilder(
+            listenable: session,
+            builder: (context, _) => _buildShell(context, session.presentation),
+          );
+  }
+
+  Widget _buildShell(
+    BuildContext context,
+    FixtureSessionPresentation? session,
+  ) {
     final colors = Theme.of(context).colorScheme;
     final catalogue = widget.buildCatalogue(_catalogueKey);
     final dynamicCatalogue = widget.dynamicCatalogue;
+    final identity = session?.identity;
+    final accountPresentation = session == null
+        ? widget.learnerPresentation
+        : identity == null
+        ? LearnerPresentation.guest
+        : LearnerPresentation.registered;
+    final learningPresentation =
+        widget.learnerPresentation == LearnerPresentation.enrolled
+        ? LearnerPresentation.enrolled
+        : accountPresentation;
     Widget home() => HomePage(
-      presentation: widget.learnerPresentation,
+      presentation: learningPresentation,
+      welcomeName: identity?.displayName,
       catalogue: dynamicCatalogue == null
           ? FixtureCourseRepository.snapshot
           : dynamicCatalogue.catalogue,
@@ -153,18 +248,22 @@ class _NavigationShellState extends State<NavigationShell> {
                 _Destination.myLearning => _LandingPage(
                   title: 'My Learning',
                   child: MyLearningContent(
-                    presentation: widget.learnerPresentation,
+                    presentation: learningPresentation,
+                    simulationEnabled: session != null,
                     onBrowseCourses: () => _select(_Destination.courses),
-                    onSignIn: () => _openPage(const LoginPage()),
+                    onSignIn: _openLogin,
                     onCurriculumPreview: _openCurriculumPreview,
                   ),
                 ),
                 _Destination.account => _LandingPage(
                   title: 'Account',
                   child: AccountContent(
-                    presentation: widget.learnerPresentation,
-                    onSignIn: () => _openPage(const LoginPage()),
-                    onRegister: () => _openPage(const RegistrationPage()),
+                    presentation: accountPresentation,
+                    fixtureSession: session,
+                    signOutNotice: _signOutNotice,
+                    onSignOut: _signOut,
+                    onSignIn: _openLogin,
+                    onRegister: _openRegistration,
                     onOpenDestination: _openAccountDestination,
                   ),
                 ),

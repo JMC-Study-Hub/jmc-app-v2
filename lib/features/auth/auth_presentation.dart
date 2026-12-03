@@ -1,11 +1,29 @@
+import 'dart:async';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../accounts_contract/accounts_endpoints.dart';
+import '../accounts_contract/accounts_requests.dart';
+import '../accounts_contract/accounts_responses.dart';
+import '../accounts_repository/accounts_repository.dart';
+import '../accounts_repository/fixture_accounts_repository.dart';
+import '../accounts_session/fixture_session_controller.dart';
+
+part 'fixture_auth_pages.dart';
+
 class LoginPage extends StatelessWidget {
-  const LoginPage({super.key});
+  const LoginPage({super.key, this.fixture, this.onContinue});
+
+  final FixtureAuthFlow? fixture;
+  final VoidCallback? onContinue;
 
   @override
-  Widget build(BuildContext context) => _AuthPage(
+  Widget build(BuildContext context) => fixture == null
+      ? _ordinaryLogin(context)
+      : _FixtureLogin(fixture: fixture!, onContinue: onContinue);
+
+  Widget _ordinaryLogin(BuildContext context) => _AuthPage(
     title: 'Login',
     children: [
       const Text('Use your existing JMC Study Hub account to sign in.'),
@@ -33,12 +51,27 @@ class LoginPage extends StatelessWidget {
 }
 
 class RegistrationPage extends StatelessWidget {
-  const RegistrationPage({super.key, this.fromLogin = false});
+  const RegistrationPage({
+    super.key,
+    this.fromLogin = false,
+    this.fixture,
+    this.onLoginContinue,
+  });
 
   final bool fromLogin;
+  final FixtureAuthFlow? fixture;
+  final VoidCallback? onLoginContinue;
 
   @override
-  Widget build(BuildContext context) => _AuthPage(
+  Widget build(BuildContext context) => fixture == null
+      ? _ordinaryRegistration(context)
+      : _FixtureRegistration(
+          fixture: fixture!,
+          fromLogin: fromLogin,
+          onLoginContinue: onLoginContinue,
+        );
+
+  Widget _ordinaryRegistration(BuildContext context) => _AuthPage(
     title: 'Registration',
     children: [
       const Text(
@@ -64,10 +97,15 @@ class RegistrationPage extends StatelessWidget {
 }
 
 class PasswordRecoveryPage extends StatelessWidget {
-  const PasswordRecoveryPage({super.key});
+  const PasswordRecoveryPage({super.key, this.fixture});
+
+  final FixtureAuthFlow? fixture;
 
   @override
-  Widget build(BuildContext context) => const _AuthPage(
+  Widget build(BuildContext context) =>
+      fixture == null ? _ordinaryRecovery : _FixtureRecovery(fixture: fixture!);
+
+  static const _ordinaryRecovery = _AuthPage(
     title: 'Password recovery',
     children: [
       Text('Password recovery helps you regain access to an existing account.'),

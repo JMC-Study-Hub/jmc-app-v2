@@ -1,5 +1,39 @@
 # Project status
 
+## FL-CP-007 Accounts contract foundation, 3 December 2026
+
+The offline Dart contracts follow Accounts 0.5.0-rc.1 and its source-defined handoff. Every route below uses the prefix `/wp-json/jmc-mobile/v1`. Bearer requirements are contract metadata for a future Accounts transport.
+
+Tasks 33–37 cover the typed contract, in-memory Accounts repository and session lifecycle, simulated authentication screens, and session-aware Home, Account, Profile, Settings and My Learning. Guest and the fixture catalogue are the defaults. Authentication simulation requires a debug build and explicit selection with the fixture catalogue. Simulated identity carries no enrollment or entitlement. Local sign-out clears identity independently of simulated remote revocation.
+
+Automated evidence across the tasks was 152/152, 166/166, 186/186, 208/208 and 233/233 respectively. Milestone verification passed Flutter analysis and all 233 tests. The project owner reported 27/27 checks on the POCO M7 offline demonstration. That device run was not repeated during consolidation. MC-CP-003 remains closed at 2 of 10 production dispatches consumed.
+
+| Method and path | Request body | Bearer | Success |
+|---|---|---|---|
+| GET /app/bootstrap | Omitted | No | 200, configuration and nullable website URLs |
+| GET /auth/login/options | Omitted | No | 200, consent fields and version |
+| POST /auth/login | Identifier and password, conditional consent | No | 200, session pair and minimal user |
+| GET /auth/registration/options | Omitted | No | 200, consent fields and version, native registration flag and nullable registration URL |
+| POST /auth/register | Names, email, username, password and confirmation, conditional consent | No | 201, verification required |
+| POST /auth/verification/resend | Identifier and password | No | 200, generic acceptance |
+| POST /auth/password/forgot | Identifier | No | 200, generic acceptance |
+| POST /auth/refresh | Refresh token | No | 200, session pair and minimal user |
+| GET /auth/me | Omitted | Yes | 200, minimal user |
+| POST /auth/logout | Omitted | Yes | 200, revocation result |
+| POST /auth/logout-all | Omitted | Yes | 200, revocation result |
+| POST /auth/google/challenge | Omitted | No | 200, nonce and expiry |
+| POST /auth/google | ID token and nonce, conditional consent | No | 200, session pair and minimal user |
+| POST /auth/google/link | ID token, nonce and password | Yes | 200, link result |
+| GET /account/profile | Omitted | Yes | 200, self-profile |
+| PATCH /account/profile | At least one of first name, last name or display name | Yes | 200, updated self-profile |
+| POST /account/password | Previous password, new password and confirmation | Yes | 200, password changed and reauthentication required |
+
+The source comparison in the handoff confirms that Courses 0.3.1-dev.1 and 0.3.2-dev.1 keep the same successful response DTOs, route registrations and `Accounts::actor(WP_REST_Request)` signature. The newer version adds stricter path-only request validation, native drip initialization checks and conservative paid entitlement checks for refunds and totals.
+
+The milestone includes Courses negative-path fixtures for unexpected query and body input, missing Content Drip dependencies, authoritative content locks, refund and order-total denials, and negative entitlement lookups. These fixtures exercise client response handling. Joint runtime acceptance remains open.
+
+Runtime verification depends on candidate-specific authorization, an isolated LocalWP environment, licensed Tutor dependencies, and native registration, mail, recovery, session and Google checks. Hosted bearer and OAuth flows, joint Courses entitlement enforcement, and final refund policy remain unresolved. SCR-09 remains inline within Registration pending standalone design approval. Account deletion remains unavailable under PD-04, and the final homepage redesign is deferred.
+
 ## Current status — P1.DOC-01, 28 November 2026
 
 | Milestone | Status |

@@ -4,6 +4,18 @@ plugins {
     id("dev.flutter.flutter-gradle-plugin")
 }
 
+val flutterTarget = providers.gradleProperty("target").orNull?.replace('\\', '/')
+val remoteDemoTarget = flutterTarget == "lib/main_remote_demo.dart" ||
+    flutterTarget?.endsWith("/lib/main_remote_demo.dart") == true
+val localDevelopmentTarget = flutterTarget == "lib/main_local_courses.dart" ||
+    flutterTarget?.endsWith("/lib/main_local_courses.dart") == true
+val authenticatedTarget = flutterTarget == "lib/main_authenticated.dart" ||
+    flutterTarget?.endsWith("/lib/main_authenticated.dart") == true
+
+fun demoSigningValue(name: String): String =
+    providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
+        ?: throw GradleException("The remote demo requires approved signing configuration ($name).")
+
 android {
     namespace = "com.jmcstudyhub.jmc_app_v2"
     compileSdk = flutter.compileSdkVersion
@@ -16,7 +28,11 @@ android {
 
     defaultConfig {
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
-        applicationId = "com.jmcstudyhub.jmc_app_v2"
+        applicationId = if (authenticatedTarget) {
+            "com.jmcstudyhub.jmc_app_v2.authenticated"
+        } else {
+            "com.jmcstudyhub.jmc_app_v2"
+        }
         // You can update the following values to match your application needs.
         // For more information, see: https://flutter.dev/to/review-gradle-config.
         minSdk = flutter.minSdkVersion
@@ -29,11 +45,21 @@ android {
         versionName = flutter.versionName
     }
 
+    if (remoteDemoTarget) {
+        signingConfigs.create("remoteDemo") {
+            storeFile = file(demoSigningValue("JMC_DEMO_KEYSTORE"))
+            storePassword = demoSigningValue("JMC_DEMO_STORE_PASSWORD")
+            keyAlias = demoSigningValue("JMC_DEMO_KEY_ALIAS")
+            keyPassword = demoSigningValue("JMC_DEMO_KEY_PASSWORD")
+        }
+    }
+
     buildTypes {
+        debug {
+            if (localDevelopmentTarget) applicationIdSuffix = ".local"
+        }
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName(if (remoteDemoTarget) "remoteDemo" else "debug")
         }
     }
 }

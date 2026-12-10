@@ -42,6 +42,7 @@ credentials/
 *.key
 *.p12
 *.pfx
+/android/app/src/debug/assets/flutter_assets/jmc-dev-local-public.der
 /docs/00-environment/STAGING_ENVIRONMENT.md
 /docs/02-backend/BACKEND_ENVIRONMENT_INVENTORY.md
 

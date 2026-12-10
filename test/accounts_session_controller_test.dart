@@ -285,6 +285,25 @@ void main() {
     },
   );
 
+  test(
+    'A delayed refresh cannot replay with an already-expired rotated token',
+    () async {
+      await harness.login();
+      harness.advance(900);
+      final gate = _Gate();
+      probe.holdReply[AccountsEndpoints.refresh] = gate;
+      final pending = controller.currentUser();
+      await gate.arrived.future;
+      harness.advance(900);
+      gate.release.complete();
+      expect(await pending, isNull);
+      expect(controller.presentation.status, FixtureSessionStatus.expired);
+      expect(controller.presentation.identity, isNull);
+      expect(probe.count(AccountsEndpoints.me), 1);
+      expect(probe.count(AccountsEndpoints.refresh), 1);
+    },
+  );
+
   test('An expired replay never refreshes or replays again', () async {
     await harness.login();
     harness.advance(900);

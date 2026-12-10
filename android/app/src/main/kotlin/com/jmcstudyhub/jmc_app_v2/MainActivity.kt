@@ -8,12 +8,19 @@ import java.io.File
 class MainActivity : FlutterActivity() {
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.platformViewsController.registry.registerViewFactory(
+            "jmc/secure_vimeo",
+            SecureVimeoViewFactory(this, flutterEngine.dartExecutor.binaryMessenger)
+        )
         val markers = getSharedPreferences("mc-cp-003-catalogue", MODE_PRIVATE)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/catalogue_storage")
             .setMethodCallHandler { call, result ->
                 when (call.method) {
                     "directory" -> result.success(
                         File(noBackupFilesDir, "mc-cp-003-catalogue").absolutePath
+                    )
+                    "guestDirectory" -> result.success(
+                        File(noBackupFilesDir, "connected-guest-catalogue").absolutePath
                     )
                     "readInitializationMarker" -> result.success(
                         markers.getString("initialized", null)

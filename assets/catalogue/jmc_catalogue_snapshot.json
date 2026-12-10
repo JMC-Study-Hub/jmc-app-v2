@@ -1,0 +1,460 @@
+{
+  "code": "tutor_read_course",
+  "data": {
+    "total_course": 12,
+    "total_page": 1,
+    "posts": [
+      {
+        "ID": 173275,
+        "post_title": "UGC NET Mass Communication & Journalism Full Course in (Hindi)",
+        "post_name": "ugc-net-mass-communication-journalism-hindi",
+        "course_category": [
+          {
+            "term_id": 288817,
+            "name": "Exam Preparation",
+            "slug": "exam-preparation"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288787,
+            "name": "Journalism",
+            "slug": "journalism"
+          },
+          {
+            "term_id": 284278,
+            "name": "Mass Communication",
+            "slug": "mass-communication"
+          },
+          {
+            "term_id": 288790,
+            "name": "Paper 2",
+            "slug": "paper-2"
+          },
+          {
+            "term_id": 288786,
+            "name": "UGC NET",
+            "slug": "ugc-net"
+          },
+          {
+            "term_id": 288789,
+            "name": "UGC NET Journalism",
+            "slug": "ugc-net-journalism"
+          },
+          {
+            "term_id": 288788,
+            "name": "UGC NET Mass Communication",
+            "slug": "ugc-net-mass-communication-2"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/Mass-Communication-Journalism-Course-Thumbnail-Medium.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 183055,
+        "post_title": "UGC NET Mass Communication & Journalism Full Course (English Version)",
+        "post_name": "ugc-net-mass-communication-journalism-full-course-in-english",
+        "course_category": [
+          {
+            "term_id": 288817,
+            "name": "Exam Preparation",
+            "slug": "exam-preparation"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288787,
+            "name": "Journalism",
+            "slug": "journalism"
+          },
+          {
+            "term_id": 284278,
+            "name": "Mass Communication",
+            "slug": "mass-communication"
+          },
+          {
+            "term_id": 288790,
+            "name": "Paper 2",
+            "slug": "paper-2"
+          },
+          {
+            "term_id": 288786,
+            "name": "UGC NET",
+            "slug": "ugc-net"
+          },
+          {
+            "term_id": 288789,
+            "name": "UGC NET Journalism",
+            "slug": "ugc-net-journalism"
+          },
+          {
+            "term_id": 288788,
+            "name": "UGC NET Mass Communication",
+            "slug": "ugc-net-mass-communication-2"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/09/UGC-NET-Full-Course_English_Mass-Comm-and-Journalism.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 183924,
+        "post_title": "UGC NET Mass Communication & Journalism | Crash Course | Bilingual",
+        "post_name": "ugc-net-mass-communication-journalism-crash-course-hindi",
+        "course_category": [
+          {
+            "term_id": 288817,
+            "name": "Exam Preparation",
+            "slug": "exam-preparation"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288793,
+            "name": "Bilingual",
+            "slug": "bilingual"
+          },
+          {
+            "term_id": 288792,
+            "name": "Crash Course",
+            "slug": "crash-course"
+          },
+          {
+            "term_id": 288787,
+            "name": "Journalism",
+            "slug": "journalism"
+          },
+          {
+            "term_id": 284278,
+            "name": "Mass Communication",
+            "slug": "mass-communication"
+          },
+          {
+            "term_id": 288786,
+            "name": "UGC NET",
+            "slug": "ugc-net"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/UGC-NET-Mass-Communication-Crash-Course.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 178430,
+        "post_title": "Start to Publish | Step-by-Step Guide to Research Publishing | Bilingual",
+        "post_name": "start-to-publish-step-by-step-guide-to-publish-in-top-journals",
+        "course_category": [
+          {
+            "term_id": 288819,
+            "name": "Research",
+            "slug": "research"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288803,
+            "name": "Journal Publication",
+            "slug": "journal-publication"
+          },
+          {
+            "term_id": 288802,
+            "name": "Research Publishing",
+            "slug": "research-publishing"
+          },
+          {
+            "term_id": 288801,
+            "name": "Scopus",
+            "slug": "scopus"
+          },
+          {
+            "term_id": 288800,
+            "name": "Web of Science",
+            "slug": "web-of-science"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/JMC-Study-Hub_-Start-to-Publish.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 184929,
+        "post_title": "Online Brand Management | Full Course | Hindi",
+        "post_name": "online-brand-management-full-course-hindi",
+        "course_category": [
+          {
+            "term_id": 288818,
+            "name": "JMC",
+            "slug": "jmc"
+          }
+        ],
+        "course_tag": [],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/Full-Course_Online-Brand-Management_Hindi.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 184360,
+        "post_title": "Online Brand Management | Full Course | English",
+        "post_name": "online-brand-management-full-course-english",
+        "course_category": [
+          {
+            "term_id": 288818,
+            "name": "JMC",
+            "slug": "jmc"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288812,
+            "name": "Brand Management",
+            "slug": "brand-management"
+          },
+          {
+            "term_id": 288814,
+            "name": "Digital Strategy",
+            "slug": "digital-strategy"
+          },
+          {
+            "term_id": 288816,
+            "name": "Marketing",
+            "slug": "marketing"
+          },
+          {
+            "term_id": 288815,
+            "name": "Media Planning",
+            "slug": "media-planning"
+          },
+          {
+            "term_id": 288813,
+            "name": "Online Reputation",
+            "slug": "online-reputation"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/Full-Course_Online-Brand-Management_English.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 183786,
+        "post_title": "Media Theories & Research Methods | Full Course | Bilingual",
+        "post_name": "media-theories-research-methods-full-course-bilingual",
+        "course_category": [
+          {
+            "term_id": 288819,
+            "name": "Research",
+            "slug": "research"
+          }
+        ],
+        "course_tag": [],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/Media-Theories-Research-Methods.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 177660,
+        "post_title": "HeyGen AI: Avatars, Voice & Video Automation Mastery | Bilingual",
+        "post_name": "heygen",
+        "course_category": [
+          {
+            "term_id": 288820,
+            "name": "AI &amp; Creativity",
+            "slug": "ai-creativity"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288806,
+            "name": "AI Avatars",
+            "slug": "ai-avatars"
+          },
+          {
+            "term_id": 288805,
+            "name": "AI Video Creation",
+            "slug": "ai-video-creation"
+          },
+          {
+            "term_id": 288793,
+            "name": "Bilingual",
+            "slug": "bilingual"
+          },
+          {
+            "term_id": 288807,
+            "name": "Content Creation",
+            "slug": "content-creation"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/HeyGen-AI-Avatar-Automation-Mastery.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 174438,
+        "post_title": "CUET UG Mass Media & Mass Communication | Full Course | Bilingual",
+        "post_name": "cuet-ug",
+        "course_category": [
+          {
+            "term_id": 288817,
+            "name": "Exam Preparation",
+            "slug": "exam-preparation"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288793,
+            "name": "Bilingual",
+            "slug": "bilingual"
+          },
+          {
+            "term_id": 288794,
+            "name": "CUET UG",
+            "slug": "cuet-ug"
+          },
+          {
+            "term_id": 288795,
+            "name": "Full Course",
+            "slug": "full-course"
+          },
+          {
+            "term_id": 284278,
+            "name": "Mass Communication",
+            "slug": "mass-communication"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/CUET-UG-Mass-Media-Course-Cover.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 185500,
+        "post_title": "CUET PG Mass Communication and Journalism English",
+        "post_name": "cuet-pg-mass-communication-and-journalism-english",
+        "course_category": [
+          {
+            "term_id": 288817,
+            "name": "Exam Preparation",
+            "slug": "exam-preparation"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288821,
+            "name": "CUET PG Aspirants",
+            "slug": "cuet-pg-aspirants"
+          },
+          {
+            "term_id": 288825,
+            "name": "Graduates &amp; PG Aspirants",
+            "slug": "graduates-pg-aspirants"
+          },
+          {
+            "term_id": 288824,
+            "name": "Mass Communication Learners",
+            "slug": "mass-communication-learners"
+          },
+          {
+            "term_id": 288823,
+            "name": "UG Final-Year Students",
+            "slug": "ug-final-year-students"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/CUET-PG-Mass-Communication-Course-Banner-Medium.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 186259,
+        "post_title": "CUET PG Mass Communication and Journalism (Hindi)",
+        "post_name": "cuet-pg-mass-communication-and-journalism-hindi",
+        "course_category": [
+          {
+            "term_id": 288817,
+            "name": "Exam Preparation",
+            "slug": "exam-preparation"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288826,
+            "name": "CUET PG",
+            "slug": "cuet-pg"
+          },
+          {
+            "term_id": 288821,
+            "name": "CUET PG Aspirants",
+            "slug": "cuet-pg-aspirants"
+          },
+          {
+            "term_id": 288827,
+            "name": "Entrance Preparation",
+            "slug": "entrance-preparation"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/Hindi-Journalism-Course-Banner-Medium.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      },
+      {
+        "ID": 185351,
+        "post_title": "Canva Design Mastery: 50+ Creative Projects | Full Course",
+        "post_name": "canva",
+        "course_category": [
+          {
+            "term_id": 288820,
+            "name": "AI &amp; Creativity",
+            "slug": "ai-creativity"
+          }
+        ],
+        "course_tag": [
+          {
+            "term_id": 288828,
+            "name": "Canva",
+            "slug": "canva"
+          },
+          {
+            "term_id": 288829,
+            "name": "Canva Design",
+            "slug": "canva-design"
+          },
+          {
+            "term_id": 288830,
+            "name": "Creative Projects",
+            "slug": "creative-projects"
+          },
+          {
+            "term_id": 288762,
+            "name": "Graphic Design",
+            "slug": "graphic-design"
+          }
+        ],
+        "thumbnail_url": "https://jmcstudyhub.com/wp-content/uploads/2026/10/Canva-Design-Mastery-Course-Thumbnail-Medium.webp",
+        "ratings": {
+          "rating_count": 0,
+          "rating_avg": 0
+        }
+      }
+    ]
+  }
+}

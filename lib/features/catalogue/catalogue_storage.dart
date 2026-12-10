@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/services.dart';
 
-enum CatalogueStorageEntry { response, budget, initialized }
+enum CatalogueStorageEntry { response, budget, initialized, requestHistory }
 
 abstract interface class CatalogueStorage {
   Future<String?> read(CatalogueStorageEntry entry);
@@ -20,14 +20,22 @@ class FileCatalogueStorage implements CatalogueStorage {
     : _directory = _androidDirectory,
       _markerChannel = _androidChannel;
 
+  FileCatalogueStorage.guestDemo()
+    : _directory = guestDirectory,
+      _markerChannel = null;
+
   static const _androidChannel = MethodChannel('jmc/catalogue_storage');
 
   final Future<Directory> Function() _directory;
   final MethodChannel? _markerChannel;
   static final _activeDirectories = <String>{};
 
-  static Future<Directory> _androidDirectory() async {
-    final path = await _androidChannel.invokeMethod<String>('directory');
+  static Future<Directory> _androidDirectory() => _directoryFor('directory');
+
+  static Future<Directory> guestDirectory() => _directoryFor('guestDirectory');
+
+  static Future<Directory> _directoryFor(String method) async {
+    final path = await _androidChannel.invokeMethod<String>(method);
     if (path == null || path.isEmpty) {
       throw const FileSystemException('Catalogue storage unavailable');
     }
@@ -71,7 +79,8 @@ class FileCatalogueStorage implements CatalogueStorage {
     if (entry == CatalogueStorageEntry.initialized && channel != null) {
       return channel.invokeMethod<String>('readInitializationMarker');
     }
-    final file = await _file(entry);
+    final directory = await _directory();
+    final file = File('${directory.path}/${entry.name}.json');
     try {
       return await file.readAsString();
     } on PathNotFoundException {

@@ -107,14 +107,38 @@ final class _LoginProbe implements AccountsRepository {
 
 void main() {
   testWidgets(
+    'sample account selector remains labelled and Back closes its menu',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 560));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      final semantics = tester.ensureSemantics();
+      try {
+        await _openLogin(tester, AuthFixtureScenario.demo);
+        expect(
+          find.bySemanticsLabel(RegExp('Sample account identifier')),
+          findsOneWidget,
+        );
+      } finally {
+        semantics.dispose();
+      }
+      await _tap(tester, 'Sample student');
+      expect(find.text('Unmatched sample identifier'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
+      expect(tester.testTextInput.isVisible, isFalse);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'Ordinary guest entry keeps authentication inert without opt-in',
     (tester) async {
       await _launch(tester);
       await _tap(tester, 'Sign in');
-      expect(
-        find.text('Authentication is unavailable in this development fixture.'),
-        findsOneWidget,
-      );
+      expect(find.text('Sign-in is currently unavailable.'), findsOneWidget);
       expect(
         find.text('Development simulation. Use sample values only.'),
         findsNothing,
@@ -271,6 +295,11 @@ void main() {
         find.text('Verification required in this simulation.'),
         findsOneWidget,
       );
+      expect(find.text('Account verification'), findsOneWidget);
+      expect(
+        find.text('Sample email: pending@example.invalid'),
+        findsOneWidget,
+      );
       expect(
         find.textContaining(
           'Actual verification uses the link in the website email.',
@@ -283,6 +312,7 @@ void main() {
         findsOneWidget,
       );
       await _tap(tester, 'Back to Login');
+      expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
       expect(find.textContaining('Simulated sign-in complete'), findsNothing);
     },
   );
@@ -336,8 +366,45 @@ void main() {
         find.text('Verification required in this simulation.'),
         findsNothing,
       );
+      await _tap(tester, 'Simulate verification resend');
+      expect(
+        find.text('Simulated resend accepted. No email was sent.'),
+        findsOneWidget,
+      );
+      expect(find.text('Create account'), findsNothing);
     },
   );
+
+  testWidgets('Unavailable verification resend preserves return to login', (
+    tester,
+  ) async {
+    final flow = FixtureAuthFlow.withRepository(
+      FixtureAccountsRepository(
+        nativeRegistration: true,
+        faults: {
+          AccountsEndpoints.verificationResend:
+              const AccountsFixtureFault.offline(),
+        },
+      ),
+      clock: () => fixture.fixtureClock,
+    );
+    addTearDown(flow.dispose);
+    await tester.pumpWidget(MaterialApp(home: LoginPage(fixture: flow)));
+    await tester.pumpAndSettle();
+    await _tap(tester, 'Register');
+    await _tap(tester, 'Use matching sample password confirmation');
+    await _tap(tester, 'Create account');
+    await _tap(tester, 'Simulate verification resend');
+    expect(
+      find.text(
+        'Verification resend is unavailable in this simulation. Try again later.',
+      ),
+      findsOneWidget,
+    );
+    expect(flow.session.presentation.identity, isNull);
+    await _tap(tester, 'Back to Login');
+    expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
+  });
 
   for (final (scenario, message) in [
     (

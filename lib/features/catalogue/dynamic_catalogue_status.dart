@@ -47,7 +47,7 @@ class DynamicCatalogueStatus extends StatelessWidget {
                 ? 'Cached catalogue'
                 : 'Current catalogue',
           ),
-        if (issue != null) Text(issue),
+        if (issue != null) Semantics(liveRegion: true, child: Text(issue)),
         if (catalogue?.isPartial == true)
           const Text(
             'Partial catalogue. Search and categories cover the first page only.',

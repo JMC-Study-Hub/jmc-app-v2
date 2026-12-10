@@ -9,6 +9,7 @@ import 'package:jmc_app_v2/features/auth/auth_presentation.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/learner/account_support_page.dart';
 import 'package:jmc_app_v2/features/learner/learner_presentation.dart';
+import 'package:jmc_app_v2/features/learner/order_history_page.dart';
 import 'package:jmc_app_v2/main.dart';
 
 Future<void> _select(WidgetTester tester, String tab) async {
@@ -39,14 +40,59 @@ Future<void> _login(WidgetTester tester, {bool updatedPassword = false}) async {
 Widget _app({
   AuthFixtureScenario? scenario = AuthFixtureScenario.demo,
   LearnerPresentation learning = LearnerPresentation.guest,
+  OrderHistoryPresentation orders = OrderHistoryPresentation.populated,
 }) => JmcApp(
   repository: const FixtureCourseRepository(),
   source: CatalogueSource.fixture,
   learnerPresentation: learning,
   authFixtureScenario: scenario,
+  orderHistoryPresentation: orders,
 );
 
 void main() {
+  testWidgets('signed-in sample account can inspect read-only order details', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_app());
+    await _select(tester, 'Account');
+    expect(find.text('Order History'), findsNothing);
+    await _login(tester);
+    await _tap(tester, 'Order History');
+    for (final (course, status) in [
+      ('Study Planning Fundamentals', 'Confirmed'),
+      ('Working with Number Patterns', 'Pending'),
+      ('Reading Charts and Tables', 'Failed'),
+      ('Introduction to Revision', 'Refunded'),
+    ]) {
+      expect(find.textContaining(status), findsOneWidget);
+      await _tap(tester, course);
+      expect(find.widgetWithText(AppBar, 'Order Details'), findsOneWidget);
+      expect(find.text(status), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.byType(OutlinedButton), findsNothing);
+      await _back(tester);
+    }
+  });
+
+  for (final (orders, message) in [
+    (OrderHistoryPresentation.empty, 'No orders in this fixture.'),
+    (
+      OrderHistoryPresentation.unavailable,
+      'Order history is unavailable in this fixture.',
+    ),
+  ]) {
+    testWidgets('order history presents the ${orders.name} fixture', (
+      tester,
+    ) async {
+      await tester.pumpWidget(_app(orders: orders));
+      await _select(tester, 'Account');
+      await _login(tester);
+      await _tap(tester, 'Order History');
+      expect(find.text(message), findsOneWidget);
+      expect(find.byType(Card), findsNothing);
+    });
+  }
+
   testWidgets('Default and opted-in cold starts both remain guest', (
     tester,
   ) async {
@@ -103,6 +149,12 @@ void main() {
       await _select(tester, 'Account');
       await _login(tester);
       await _tap(tester, 'Account Settings');
+      expect(find.text('Signed in for this app session.'), findsOneWidget);
+      expect(
+        find.text('Off in device accessibility settings.'),
+        findsOneWidget,
+      );
+      expect(find.text('Notification delivery'), findsOneWidget);
       final delete = find.widgetWithText(OutlinedButton, 'Delete account');
       expect(tester.widget<OutlinedButton>(delete).onPressed, isNull);
       await _tap(tester, 'Sign out all sample sessions');

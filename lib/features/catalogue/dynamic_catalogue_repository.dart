@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import '../../app_config.dart';
 import '../../shared/json_client.dart';
 import 'catalogue_storage.dart';
+import 'catalogue_snapshot.dart';
 import 'course.dart';
 import 'repository.dart';
 
@@ -137,17 +138,9 @@ class DynamicCatalogueRepository extends ChangeNotifier
     try {
       final raw = await _storage.read(CatalogueStorageEntry.response);
       if (raw == null) return;
-      final cache = _object(jsonDecode(raw));
-      final savedAt = _timestamp(cache['saved_at']);
-      _validateRecords(
-        parseControlledCatalogue(cache['response'], allowMissingSlug: true),
-      );
-      final parsed = parseControlledCatalogue(
-        _publicResponse(_object(cache['response'])),
-        allowMissingSlug: true,
-      );
-      _savedAt = DateTime.fromMillisecondsSinceEpoch(savedAt, isUtc: true);
-      _catalogue = parsed;
+      final (catalogue, savedAt) = decodeStoredCatalogue(raw);
+      _savedAt = savedAt;
+      _catalogue = catalogue;
       _fromCache = true;
     } on Exception {
       // The request ledger is checked independently before any outbound call.
@@ -254,7 +247,7 @@ class DynamicCatalogueRepository extends ChangeNotifier
     try {
       final response = _object(await transport.timeout(timeout));
       _validateResponse(response);
-      publicResponse = _publicResponse(response);
+      publicResponse = publicCatalogueResponse(response);
       parsed = parseControlledCatalogue(publicResponse, allowMissingSlug: true);
     } on JsonHttpException catch (error) {
       _halted = _stopStatus(error.status);
@@ -398,22 +391,9 @@ class DynamicCatalogueRepository extends ChangeNotifier
     if (response['message'] is! String) {
       throw const FormatException('Invalid catalogue message');
     }
-    _validateRecords(
+    validateCatalogueRecords(
       parseControlledCatalogue(response, allowMissingSlug: true),
     );
-  }
-
-  static void _validateRecords(CourseCatalogue catalogue) {
-    final ids = catalogue.courses.map((course) => course.id).toSet();
-    final count = catalogue.courses.length;
-    if (ids.any((id) => id <= 0) ||
-        ids.length != count ||
-        catalogue.totalCourses < count ||
-        (count == 0 &&
-            (catalogue.totalCourses != 0 || catalogue.totalPages > 1)) ||
-        (count > 0 && catalogue.totalPages == 0)) {
-      throw const FormatException('Inconsistent catalogue records');
-    }
   }
 
   int _responseRetryDeadline(JsonHttpException error, int startedAt) {
@@ -441,31 +421,6 @@ class DynamicCatalogueRepository extends ChangeNotifier
   static Duration Function() _monotonicClock() {
     final stopwatch = Stopwatch()..start();
     return () => stopwatch.elapsed;
-  }
-
-  /// Retain only the public fields used by Home, filtering and Course Details.
-  static Map<String, Object?> _publicResponse(Map<String, Object?> raw) {
-    final data = _object(raw['data']);
-    return {
-      'code': raw['code'],
-      'data': {
-        'total_course': data['total_course'],
-        'total_page': data['total_page'],
-        'posts': [
-          for (final post in (data['posts'] as List).map(_object))
-            {
-              for (final key in const [
-                'ID',
-                'post_title',
-                'post_name',
-                'course_category',
-                'course_tag',
-              ])
-                if (post.containsKey(key)) key: post[key],
-            },
-        ],
-      },
-    };
   }
 
   static Map<String, Object?> _object(Object? value) {

@@ -1,10 +1,18 @@
 // ignore: deprecated_member_use
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
+import 'package:jmc_app_v2/features/accounts_contract/accounts_requests.dart';
+import 'package:jmc_app_v2/features/accounts_repository/fixture_accounts_repository.dart';
+import 'package:jmc_app_v2/features/accounts_session/fixture_session_controller.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/learner/video_lesson_preview.dart';
+import 'package:jmc_app_v2/features/learner/vimeo_playback.dart';
 import 'package:jmc_app_v2/main.dart';
+
+import 'fixtures/accounts_contract_fixtures.dart' as fixture;
 
 Future<void> _show(
   WidgetTester tester,
@@ -121,4 +129,79 @@ void main() {
     expect(find.text('Send one catalogue request'), findsOneWidget);
     expect(requests, 0);
   });
+
+  testWidgets(
+    'SCR-16 gates a grant, then disposes playback on session expiry',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      var now = fixture.fixtureClock;
+      final session = FixtureSessionController(
+        repository: FixtureAccountsRepository(clock: () => now),
+        clock: () => now,
+      );
+      addTearDown(session.dispose);
+      await session.login(
+        LoginRequest(
+          identifier: fixture.fixtureIdentifier,
+          password: fixture.fixturePassword,
+        ),
+      );
+      final grant = VimeoPlaybackGrant(
+        page: Uri.parse('https://embed.example.com/player'),
+        embeddingOrigin: Uri.parse('https://embed.example.com'),
+        videoId: '185351',
+        accountScope: session.accountScope!,
+        expiresAt: DateTime.now().add(const Duration(hours: 1)),
+        resourceHosts: const {},
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final playerCalls = <String>[];
+      MethodChannel? player;
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          player = MethodChannel('jmc/vimeo_player/${call.arguments['id']}');
+          messenger.setMockMethodCallHandler(player!, (call) async {
+            playerCalls.add(call.method);
+            return null;
+          });
+          return 1;
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        if (player != null) messenger.setMockMethodCallHandler(player!, null);
+      });
+
+      Future<void> show(bool enabled) => tester.pumpWidget(
+        MaterialApp(
+          home: VideoLessonPreview.protected(
+            title: 'Protected lesson',
+            session: session,
+            grant: grant,
+            backendPlaybackEnabled: enabled,
+          ),
+        ),
+      );
+
+      await show(false);
+      expect(find.text('Video unavailable.'), findsOneWidget);
+      expect(find.byType(AndroidView), findsNothing);
+      expect(playerCalls, isEmpty);
+
+      await show(true);
+      await tester.pump();
+      expect(find.byType(AndroidView), findsOneWidget);
+      expect(playerCalls, ['start']);
+      now = now.add(session.remainingAccessTime!);
+      session.recheckClockExpiry();
+      await tester.pump();
+      expect(find.text('Video unavailable.'), findsOneWidget);
+      expect(find.byType(AndroidView), findsNothing);
+      expect(playerCalls, ['start', 'close']);
+    },
+  );
 }

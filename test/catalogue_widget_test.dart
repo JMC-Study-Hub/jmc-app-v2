@@ -14,7 +14,7 @@ import 'package:jmc_app_v2/features/catalogue/course_details_metadata.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
 
-import 'catalogue_test.dart' show response;
+import 'catalogue_test.dart' show post, response;
 import 'fixtures/course_metadata_preview.dart' as preview;
 
 class ControlledRepository implements CourseRepository {
@@ -48,6 +48,71 @@ Future<void> openCatalogue(
 }
 
 void main() {
+  testWidgets(
+    'compact catalogue scrolls with enlarged text and restores its offset',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(320, 500));
+      tester.platformDispatcher.textScaleFactorTestValue = 2;
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+      addTearDown(tester.view.resetViewInsets);
+      final repository = ControlledRepository();
+      await tester.pumpWidget(
+        JmcApp(repository: repository, source: CatalogueSource.fixture),
+      );
+      await tester.tap(find.widgetWithText(NavigationDestination, 'Courses'));
+      await tester.pump();
+      repository.requests.single.complete(
+        CourseCatalogue.fromJson(
+          response([
+            for (var index = 0; index < 20; index++)
+              {
+                ...post(),
+                'ID': index + 1,
+                'post_name': 'sample-$index',
+                'post_title': 'Sample course $index',
+              },
+          ]),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      await tester.enterText(find.byType(TextFormField), 'Sample');
+      tester.view.viewInsets = const FakeViewPadding(bottom: 260);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(tester.testTextInput.isVisible, isFalse);
+
+      final results = find.byKey(
+        const PageStorageKey('course-catalogue-results'),
+      );
+      final course = find.text('Sample course 8');
+      await tester.scrollUntilVisible(
+        course,
+        140,
+        scrollable: find
+            .descendant(of: results, matching: find.byType(Scrollable))
+            .first,
+      );
+      await tester.pumpAndSettle();
+      final offset = tester.widget<ListView>(results).controller!.offset;
+      expect(offset, greaterThan(0));
+      await tester.tap(course.hitTestable());
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Course details'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<ListView>(results).controller!.offset,
+        closeTo(offset, 1),
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets(
     'shows loading, then titles, categories and missing-image fallbacks',
     (tester) async {
@@ -92,7 +157,10 @@ void main() {
     await openCatalogue(tester, repository);
     repository.requests.single.completeError(const SocketException('Offline'));
     await tester.pumpAndSettle();
-    expect(find.text('Could not load courses.'), findsOneWidget);
+    expect(
+      find.text('You appear to be offline. Courses could not load.'),
+      findsOneWidget,
+    );
     expect(repository.requests, hasLength(1));
 
     await tester.tap(find.text('Retry'));

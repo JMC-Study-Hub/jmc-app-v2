@@ -134,7 +134,7 @@ class _FixtureAccountContentState extends State<_FixtureAccountContent> {
             if (widget.destination == AccountDestination.profile)
               ..._profileWidgets(state.profile)
             else
-              ..._settingsWidgets(),
+              ..._settingsWidgets(state.status),
             if (_busy)
               const LinearProgressIndicator(
                 semanticsLabel: 'Account simulation in progress',
@@ -192,7 +192,7 @@ class _FixtureAccountContentState extends State<_FixtureAccountContent> {
     }
   }
 
-  Iterable<Widget> _settingsWidgets() sync* {
+  Iterable<Widget> _settingsWidgets(FixtureSessionStatus status) sync* {
     yield const Text('Simulated account settings');
     yield CheckboxListTile(
       title: const Text('Use incorrect sample password'),
@@ -218,6 +218,28 @@ class _FixtureAccountContentState extends State<_FixtureAccountContent> {
       child: const Text('Sign out all sample sessions'),
     );
     yield const OutlinedButton(onPressed: null, child: Text('Delete account'));
+    yield const Text('Account deletion is unavailable in this simulation.');
+
+    yield ListTile(
+      title: const Text('Sample session'),
+      subtitle: Text(
+        fixtureSessionNotice(status) ?? 'Signed in for this app session.',
+      ),
+    );
+    yield ListTile(
+      title: const Text('Reduce motion'),
+      subtitle: Text(
+        MediaQuery.disableAnimationsOf(context)
+            ? 'On in device accessibility settings.'
+            : 'Off in device accessibility settings.',
+      ),
+    );
+    yield const ListTile(
+      title: Text('Notification delivery'),
+      subtitle: Text(
+        'Delivery settings are unavailable in the sample account.',
+      ),
+    );
   }
 }
 

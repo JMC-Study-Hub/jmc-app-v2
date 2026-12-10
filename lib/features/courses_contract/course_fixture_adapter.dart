@@ -2,9 +2,36 @@ import 'dart:convert';
 
 import 'course_responses.dart';
 
+final class CoursesIdentityMismatch extends FormatException {
+  const CoursesIdentityMismatch(this.field)
+    : super('Mismatched Courses identifier: $field');
+
+  final String field;
+}
+
 /// Simulated transport metadata and payload. This type performs no I/O.
 class CoursesFixtureResponse {
   const CoursesFixtureResponse(this.status, this.json);
+
+  factory CoursesFixtureResponse.success(Map<String, Object?> data) =>
+      CoursesFixtureResponse(
+        200,
+        jsonEncode({
+          'success': true,
+          'data': data,
+          'meta': {'request_id': 'fixture-courses'},
+        }),
+      );
+
+  factory CoursesFixtureResponse.failure(int status, String code) =>
+      CoursesFixtureResponse(
+        status,
+        jsonEncode({
+          'success': false,
+          'error': {'code': code, 'message': 'Request unavailable.'},
+          'meta': {'request_id': 'fixture-courses'},
+        }),
+      );
 
   final int status;
   final String json;
@@ -31,14 +58,24 @@ final class CoursesFailure<T> extends CoursesResult<T> {
   final String message;
 }
 
-/// Parses the FL-CP-003 candidate fixtures only. FormatException indicates an
+/// Parses the FL-CP-003 and FL-CP-008 candidate fixtures. FormatException indicates an
 /// invalid contract response. Parsed values carry no runtime permissions.
 class CoursesFixtureAdapter {
-  const CoursesFixtureAdapter(this.response);
+  const CoursesFixtureAdapter(CoursesFixtureResponse response)
+    : _fixture = response,
+      _decoded = null,
+      _status = null;
 
-  final CoursesFixtureResponse response;
+  const CoursesFixtureAdapter.decoded(int status, Object? payload)
+    : _fixture = null,
+      _decoded = payload,
+      _status = status;
 
-  /// Reads a documented error for an operation without a local success DTO.
+  final CoursesFixtureResponse? _fixture;
+  final Object? _decoded;
+  final int? _status;
+
+  /// Reads a documented error without decoding a success DTO.
   CoursesFailure<Never> failure() =>
       _parse<Never>(
             (_) => throw const FormatException(
@@ -119,8 +156,8 @@ class CoursesFixtureAdapter {
   );
 
   CoursesResult<CurriculumResponse> curriculum({required int courseId}) =>
-      _parse(
-        (data) => (
+      _parse((data) {
+        final result = (
           courseId: data.matchId('course_id', courseId),
           items: data.list('items', _curriculumItem),
           nextLessonId: data.read<int?>('next_lesson_id'),
@@ -130,17 +167,226 @@ class CoursesFixtureAdapter {
             ResumeStrategy.firstIncompleteAccessible,
           ),
           progressPercent: data.finiteNumber('progress_percent'),
-        ),
-      );
+        );
+        final items = result.items;
+        final progress = result.progressPercent;
+        if (progress < 0 ||
+            progress > 100 ||
+            items.map((item) => item.id).toSet().length != items.length) {
+          throw const FormatException(
+            'Invalid curriculum progress or duplicate item',
+          );
+        }
+        if (result.nextLessonId case final nextId?) {
+          final firstReading = items
+              .where(
+                (item) =>
+                    item.type == CourseItemType.lesson &&
+                    item.accessible &&
+                    item.mobileAvailable &&
+                    item.completed == false,
+              )
+              .firstOrNull;
+          if (firstReading?.id != nextId) {
+            throw const FormatException('Invalid next reading lesson');
+          }
+        }
+        return result;
+      });
 
   CoursesResult<EntitlementResponse> entitlement({required int courseId}) =>
-      _parse(
-        (data) => (
+      _parse((data) {
+        final result = (
           courseId: data.matchId('course_id', courseId),
           entitled: data.read<bool>('entitled'),
           reason: data.read<String?>('reason'),
-        ),
+        );
+        if (result.entitled
+            ? result.reason != null
+            : !const {
+                'ENROLLMENT_REQUIRED',
+                'CONTENT_LOCKED',
+                'ENTITLEMENT_UNCONFIRMED',
+              }.contains(result.reason)) {
+          throw const FormatException('Contradictory course entitlement');
+        }
+        return result;
+      });
+
+  CoursesResult<LocalCurriculumResponse> localCurriculum({
+    required int courseId,
+  }) => _parse((data) {
+    data.matchId('course_id', courseId);
+    data.fixed('access_mode', 'enrolled', true);
+    final topics = data.list('topics', (topic) {
+      final id = topic.id('id');
+      return (
+        id: id,
+        title: topic.read<String>('title'),
+        items: topic.list('items', (item) => _localCurriculumItem(item, id)),
       );
+    });
+    final progress = _localProgress(data.object('progress'));
+    final next = data.read<int?>('next_item_id');
+    final items = List<CurriculumItem>.unmodifiable(
+      topics.expand((topic) => topic.items),
+    );
+    if (topics.map((topic) => topic.id).toSet().length != topics.length ||
+        items.map((item) => item.id).toSet().length != items.length) {
+      throw const FormatException('Duplicate curriculum identifiers');
+    }
+    final nextReading = items.any(
+      (item) =>
+          item.id == next &&
+          isAccessibleReading(item) &&
+          item.completed == false,
+    );
+    return (
+      curriculum: (
+        courseId: courseId,
+        items: items,
+        nextLessonId: nextReading ? next : null,
+        resumeStrategy: ResumeStrategy.firstIncompleteAccessible,
+        progressPercent: progress.percent,
+      ),
+      topics: topics,
+      progress: progress,
+    );
+  });
+
+  CoursesResult<ProtectedLessonResponse> localReadingLesson({
+    required int courseId,
+    required int lessonId,
+  }) => _parse((data) {
+    data.fixed('type', 'lesson', true);
+    data.fixed('access', 'available', true);
+    data.fixed('lesson_type', 'reading', true);
+    return (
+      id: data.matchId('id', lessonId),
+      courseId: data.matchId('course_id', courseId),
+      title: data.read<String>('title'),
+      contentHtml: data.read<String>('content_html'),
+      completed: data.read<bool>('completed'),
+    );
+  });
+
+  CoursesResult<LocalCourseCompletion> localCourseCompletion({
+    required int courseId,
+    bool confirmedWrite = false,
+  }) => _parse((data) {
+    final result = (
+      courseId: data.matchId('course_id', courseId),
+      completed: data.read<bool>('completed'),
+      canComplete: data.read<bool>('can_complete'),
+      progress: _localProgress(data.object('progress')),
+    );
+    if ((result.completed && result.canComplete) ||
+        (confirmedWrite && !result.completed)) {
+      throw const FormatException('Contradictory native completion');
+    }
+    return result;
+  });
+
+  CoursesResult<EnrollmentResponse> enroll({required int courseId}) => _parse(
+    (data) => (
+      courseId: data.matchId('course_id', courseId),
+      enrollmentStatus: data.fixed(
+        'enrollment_status',
+        'enrolled',
+        EnrollmentStatus.enrolled,
+      ),
+    ),
+  );
+
+  CoursesResult<LearningResponse> learning({
+    required int page,
+    required int perPage,
+  }) => _parse(
+    (data) => _coursePage(data, page, perPage, candidateCountsOnly: true),
+  );
+
+  CoursesResult<PublicCatalogueResponse> publicCatalogue({
+    required int page,
+    required int perPage,
+  }) => _parse(
+    (data) => _coursePage(data, page, perPage, candidateCountsOnly: false),
+  );
+
+  LearningResponse _coursePage(
+    _Fields data,
+    int page,
+    int perPage, {
+    required bool candidateCountsOnly,
+  }) {
+    final items = data.list('items', _learningCard);
+    final fields = data.object('pagination');
+    final pagination = (
+      page: fields.read<int>('page'),
+      perPage: fields.read<int>('per_page'),
+      totalItems: fields.read<int>('total_items'),
+      totalPages: fields.read<int>('total_pages'),
+      countsAreCandidates: fields.read<bool>('counts_are_candidates'),
+    );
+    fields.check();
+    final total = pagination.totalItems;
+    final offset = (page - 1) * perPage;
+    if ((candidateCountsOnly && !pagination.countsAreCandidates) ||
+        page < 1 ||
+        page > 500 ||
+        perPage < 1 ||
+        perPage > 50 ||
+        pagination.page != page ||
+        pagination.perPage != perPage ||
+        total < 0 ||
+        pagination.totalPages !=
+            (total == 0 ? 0 : 1 + (total - 1) ~/ perPage) ||
+        items.length > perPage ||
+        (items.isNotEmpty && offset + items.length > total) ||
+        items.map((item) => item.id).toSet().length != items.length) {
+      throw const FormatException('Invalid course pagination');
+    }
+    return (items: items, pagination: pagination);
+  }
+
+  CoursesResult<LessonCompletionResponse> completeLesson({
+    required int courseId,
+    required int lessonId,
+  }) => _parse(
+    (data) => (
+      lessonId: data.matchId('lesson_id', lessonId),
+      courseId: data.matchId('course_id', courseId),
+      completed: data.fixed('completed', true, true),
+    ),
+  );
+
+  CoursesResult<CourseCompletionStatus> completion({required int courseId}) =>
+      _parse((data) {
+        final result = (
+          courseId: data.matchId('course_id', courseId),
+          completed: data.read<bool>('completed'),
+          canComplete: data.read<bool>('can_complete'),
+          reason: data.read<String?>('reason'),
+        );
+        if (result.completed && result.canComplete ||
+            (result.completed || result.canComplete
+                ? result.reason != null
+                : !const {
+                    'COMPLETION_REQUIREMENTS_UNMET',
+                    'DEPENDENCY_UNAVAILABLE',
+                  }.contains(result.reason))) {
+          throw const FormatException('Contradictory course completion');
+        }
+        return result;
+      });
+
+  CoursesResult<CourseCompletionResponse> completeCourse({
+    required int courseId,
+  }) => _parse(
+    (data) => (
+      courseId: data.matchId('course_id', courseId),
+      completed: data.fixed('completed', true, true),
+    ),
+  );
 
   CoursesResult<ProtectedLessonResponse> protectedLesson({
     required int lessonId,
@@ -158,16 +404,21 @@ class CoursesFixtureAdapter {
   CoursesResult<T> _parse<T>(T Function(_Fields) parseData) {
     final Object? decoded;
     try {
-      decoded = jsonDecode(response.json);
+      decoded = switch (_fixture) {
+        final fixture? => jsonDecode(fixture.json),
+        null => _decoded,
+      };
     } on FormatException {
       throw const FormatException('Malformed Courses JSON');
     }
     final envelope = _Fields(decoded);
     final meta = envelope.object('meta');
     final requestId = meta.read<String>('request_id');
+    if (requestId.isEmpty)
+      throw const FormatException('Missing Courses request ID');
     meta.check();
     final success = envelope.read<bool>('success');
-    final status = response.status;
+    final status = _fixture?.status ?? _status!;
     if (success && status == 200) {
       final data = envelope.object('data');
       envelope.check();
@@ -192,6 +443,28 @@ CourseTerm _term(_Fields fields) => (
   name: fields.read<String>('name'),
   slug: fields.read<String>('slug'),
 );
+
+LearningCourseCard _learningCard(_Fields fields) {
+  // LocalWP 0.3.2-local.10 supplies a classification alongside the
+  // separate optional pricing DTO. Classification does not grant access.
+  if (fields.has('price_type') &&
+      !const {
+        'free',
+        'paid',
+        'unknown',
+      }.contains(fields.read<String>('price_type'))) {
+    throw const FormatException('Unexpected course price classification');
+  }
+  return (
+    id: fields.id('id'),
+    title: fields.read<String>('title'),
+    slug: fields.read<String>('slug'),
+    thumbnailUrl: fields.read<String?>('thumbnail_url'),
+    categories: fields.list('categories', _term),
+    tags: fields.list('tags', _term),
+    pricing: fields.nullableObject('pricing', _pricing),
+  );
+}
 
 CoursePricing _pricing(_Fields fields) {
   final pricing = (
@@ -222,8 +495,8 @@ CourseItemType _itemType(_Fields fields) =>
 
 CurriculumItem _curriculumItem(_Fields fields) {
   final item = (
-    id: fields.read<int>('id'),
-    topicId: fields.read<int>('topic_id'),
+    id: fields.id('id'),
+    topicId: fields.id('topic_id'),
     title: fields.read<String>('title'),
     type: _itemType(fields),
     accessible: fields.read<bool>('accessible'),
@@ -235,7 +508,38 @@ CurriculumItem _curriculumItem(_Fields fields) {
       (item.mobileAvailable || item.completed != null)) {
     throw const FormatException('Unexpected quiz availability or completion');
   }
+  if (item.type == CourseItemType.lesson && item.completed == null) {
+    throw const FormatException('Missing reading completion state');
+  }
   return item;
+}
+
+CurriculumItem _localCurriculumItem(_Fields fields, int topicId) {
+  final type = _itemType(fields);
+  final access = fields.read<String>('access');
+  final completed = fields.read<bool?>('completed');
+  final lessonType = fields.read<String?>('lesson_type');
+  return (
+    id: fields.id('id'),
+    topicId: topicId,
+    title: fields.read<String>('title'),
+    type: type,
+    accessible: access == 'available',
+    reason: access == 'locked' ? 'CONTENT_LOCKED' : null,
+    mobileAvailable: type == CourseItemType.lesson && lessonType == 'reading',
+    completed: completed,
+  );
+}
+
+LearningProgress _localProgress(_Fields fields) {
+  final completed = fields.read<int>('completed_items');
+  final total = fields.read<int>('total_items');
+  final percent = fields.finiteNumber('percent');
+  fields.check();
+  if (completed < 0 || total < completed || percent < 0 || percent > 100) {
+    throw const FormatException('Invalid native progress');
+  }
+  return (completedItems: completed, totalItems: total, percent: percent);
 }
 
 /// Reads required fields, including explicitly nullable keys, and rejects
@@ -247,6 +551,8 @@ class _Fields {
           : throw const FormatException('Expected a Courses object');
 
   final Map<String, Object?> _remaining;
+
+  bool has(String key) => _remaining.containsKey(key);
 
   T read<T>(String key) {
     if (!_remaining.containsKey(key)) {
@@ -292,11 +598,19 @@ class _Fields {
   }
 
   int matchId(String key, int expected) {
-    final id = read<int>(key);
-    if (id != expected || id < 1 || id > 9999999999) {
-      throw FormatException('Mismatched Courses identifier: $key');
+    final value = id(key);
+    if (value != expected) {
+      throw CoursesIdentityMismatch(key);
     }
-    return id;
+    return value;
+  }
+
+  int id(String key) {
+    final value = read<int>(key);
+    if (value < 1 || value > 9999999999) {
+      throw FormatException('Invalid Courses identifier: $key');
+    }
+    return value;
   }
 
   void check() {

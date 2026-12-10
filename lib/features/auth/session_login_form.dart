@@ -1,0 +1,164 @@
+part of 'auth_presentation.dart';
+
+class SessionLoginForm extends StatefulWidget {
+  const SessionLoginForm({
+    super.key,
+    required this.repository,
+    required this.session,
+    this.validateIdentifier,
+    this.identifierLabel = 'Username or email',
+    this.instructions = 'Use the account provided for this demonstration.',
+    this.optionsUnavailable = 'Sign-in options are unavailable.',
+    this.unconfirmedMessage = 'Sign-in could not be confirmed.',
+  });
+
+  final AccountsRepository repository;
+  final FixtureSessionController session;
+  final String? Function(String)? validateIdentifier;
+  final String identifierLabel;
+  final String instructions;
+  final String optionsUnavailable;
+  final String unconfirmedMessage;
+
+  @override
+  State<SessionLoginForm> createState() => _SessionLoginFormState();
+}
+
+class _SessionLoginFormState extends State<SessionLoginForm> {
+  final _identifier = TextEditingController();
+  final _password = TextEditingController();
+  final _choices = <String, bool>{};
+  late final _options = _loadOptions();
+  bool _busy = false;
+  String? _notice;
+
+  Future<LoginOptions?> _loadOptions() async {
+    try {
+      final result = await widget.repository.send(
+        AccountsEndpoints.loginOptions,
+        const NoAccountsBody(),
+      );
+      return result is AccountsSuccess<LoginOptions> ? result.data : null;
+    } on AccountsFixtureOffline {
+      return null;
+    }
+  }
+
+  Future<void> _submit(LoginOptions options) async {
+    if (_busy) return;
+    final identifier = _identifier.text.trim();
+    if (widget.validateIdentifier?.call(identifier) case final message?) {
+      setState(() => _notice = message);
+      return;
+    }
+    final LoginRequest request;
+    try {
+      request = LoginRequest(
+        identifier: identifier,
+        password: _password.text,
+        consent: options.fields.isEmpty
+            ? null
+            : ConsentSubmission(options: options, choices: _choices),
+      );
+    } on ArgumentError {
+      setState(() => _notice = 'Enter the password and accept required terms.');
+      return;
+    }
+    _identifier.clear();
+    _password.clear();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      _busy = true;
+      _notice = null;
+    });
+    await widget.session.login(request);
+    if (!mounted) return;
+    setState(() => _busy = false);
+    final state = widget.session.presentation;
+    if (state.identity != null) {
+      Navigator.of(context).pop();
+    } else {
+      setState(
+        () => _notice = switch (state.error) {
+          AccountsErrorCode.invalidCredentials =>
+            'Sign-in rejected. Check your username and password.',
+          AccountsErrorCode.consentRequired =>
+            'Consent changed. Return to Account and reopen Login.',
+          _ => widget.unconfirmedMessage,
+        },
+      );
+    }
+  }
+
+  @override
+  void dispose() {
+    _identifier.dispose();
+    _password.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => PopScope<void>(
+    canPop: !_busy,
+    child: FutureBuilder<LoginOptions?>(
+      future: _options,
+      builder: (context, snapshot) {
+        final options = snapshot.data;
+        if (options == null) {
+          return snapshot.connectionState == ConnectionState.done
+              ? Text(widget.optionsUnavailable)
+              : const LinearProgressIndicator(
+                  semanticsLabel: 'Loading login options',
+                );
+        }
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(widget.instructions),
+            TextField(
+              controller: _identifier,
+              enabled: !_busy,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(labelText: widget.identifierLabel),
+            ),
+            TextField(
+              controller: _password,
+              enabled: !_busy,
+              obscureText: true,
+              autocorrect: false,
+              enableSuggestions: false,
+              enableIMEPersonalizedLearning: false,
+              textInputAction: TextInputAction.done,
+              decoration: const InputDecoration(labelText: 'Password'),
+            ),
+            for (final field in options.fields)
+              if (field.textOnly)
+                Text(field.title)
+              else
+                CheckboxListTile(
+                  title: Text(field.title),
+                  subtitle: field.required ? const Text('Required') : null,
+                  value: _choices[field.name] ?? false,
+                  onChanged: _busy
+                      ? null
+                      : (checked) => setState(() {
+                          _choices[field.name] = checked ?? false;
+                        }),
+                ),
+            if (_busy)
+              const LinearProgressIndicator(semanticsLabel: 'Signing in'),
+            if (_notice case final notice?)
+              Semantics(liveRegion: true, child: Text(notice)),
+            FilledButton(
+              onPressed: _busy ? null : () => _submit(options),
+              child: const Text('Sign in'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+}

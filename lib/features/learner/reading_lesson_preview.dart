@@ -3,10 +3,11 @@ import 'package:flutter/material.dart';
 
 import '../../shared/plain_fixture_text.dart';
 import '../courses_contract/course_fixture_adapter.dart';
+import '../courses_contract/course_responses.dart';
 
 enum ReadingLessonScenario { preview, enrolled }
 
-/// Standalone SCR-15 fixture. This widget is not registered in app navigation.
+/// SCR-15 uses the same inert text renderer for both reading contracts.
 class ReadingLessonPreview extends StatelessWidget {
   const ReadingLessonPreview({
     super.key,
@@ -14,12 +15,55 @@ class ReadingLessonPreview extends StatelessWidget {
     required this.courseId,
     required this.lessonId,
     this.fixture,
-  });
+  }) : _verified = null,
+       local = false,
+       completionAction = null,
+       completionCheckAction = null,
+       completionNotice = null;
+
+  ReadingLessonPreview.guarded({
+    super.key,
+    required ProtectedLessonResponse lesson,
+    this.completionAction,
+    this.completionCheckAction,
+    this.completionNotice,
+    this.local = false,
+  }) : scenario = ReadingLessonScenario.enrolled,
+       courseId = lesson.courseId,
+       lessonId = lesson.id,
+       fixture = null,
+       _verified = (
+         title: lesson.title,
+         html: lesson.contentHtml,
+         completed: lesson.completed,
+       );
+
+  ReadingLessonPreview.publicPreview({
+    super.key,
+    required ReadingPreviewResponse lesson,
+  }) : scenario = ReadingLessonScenario.preview,
+       courseId = lesson.courseId,
+       lessonId = lesson.id,
+       fixture = null,
+       local = false,
+       completionAction = null,
+       completionCheckAction = null,
+       completionNotice = null,
+       _verified = (
+         title: lesson.title,
+         html: lesson.contentHtml,
+         completed: null,
+       );
 
   final ReadingLessonScenario scenario;
   final int courseId;
   final int lessonId;
   final CoursesFixtureResponse? fixture;
+  final VoidCallback? completionAction;
+  final VoidCallback? completionCheckAction;
+  final bool local;
+  final String? completionNotice;
+  final ({String title, String html, bool? completed})? _verified;
 
   @override
   Widget build(BuildContext context) => Scaffold(
@@ -28,7 +72,8 @@ class ReadingLessonPreview extends StatelessWidget {
       child: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-          const Text('Synthetic reading lesson · Development fixture'),
+          if (!local)
+            const Text('Synthetic reading lesson · Development fixture'),
           const SizedBox(height: 12),
           ..._lessonContent(context),
         ],
@@ -37,6 +82,9 @@ class ReadingLessonPreview extends StatelessWidget {
   );
 
   List<Widget> _lessonContent(BuildContext context) {
+    if (_verified case final lesson?) {
+      return _renderLesson(context, lesson);
+    }
     final response = fixture;
     if (response == null)
       return const [Text('Reading lesson fixture is missing.')];
@@ -81,24 +129,59 @@ class ReadingLessonPreview extends StatelessWidget {
         }),
       ];
     }
-    final lesson = project((result as CoursesSuccess<T>).data);
-    final body = plainFixtureText(lesson.html);
+    return _renderLesson(context, project((result as CoursesSuccess<T>).data));
+  }
+
+  List<Widget> _renderLesson(
+    BuildContext context,
+    ({String title, String html, bool? completed}) lesson,
+  ) {
+    final body = plainFixtureText(lesson.html, localReading: local);
     return [
-      Text(lesson.title, style: Theme.of(context).textTheme.titleLarge),
-      if (lesson.completed case final completed?) ...[
-        const Text('Enrolled reading fixture'),
-        Text(
-          completed
-              ? 'Sample completion: complete'
-              : 'Sample completion: incomplete',
-        ),
-        const OutlinedButton(onPressed: null, child: Text('Mark complete')),
-      ] else ...[
-        const Text('Reading preview fixture'),
-        const Text('Completion is unavailable in this preview.'),
-      ],
+      ..._lessonHeader(context, lesson.title, lesson.completed, body != null),
       const SizedBox(height: 16),
-      Text(body ?? 'Reading text is unavailable in this fixture.'),
+      Text(
+        body ??
+            (local
+                ? 'Reading text is unavailable.'
+                : 'Reading text is unavailable in this fixture.'),
+      ),
     ];
   }
+
+  List<Widget> _lessonHeader(
+    BuildContext context,
+    String title,
+    bool? completed,
+    bool hasReadingText,
+  ) => [
+    Text(title, style: Theme.of(context).textTheme.titleLarge),
+    if (completed != null) ...[
+      if (!local) const Text('Enrolled reading fixture'),
+      Text(
+        local
+            ? (completed ? 'Completed' : 'Incomplete')
+            : (completed
+                  ? 'Sample completion: complete'
+                  : 'Sample completion: incomplete'),
+      ),
+      if (_verified == null)
+        const OutlinedButton(onPressed: null, child: Text('Mark complete')),
+      if (completionAction != null && hasReadingText)
+        OutlinedButton(
+          onPressed: completionAction,
+          child: Text(local ? 'Mark Complete' : 'Simulate Mark Complete'),
+        ),
+      if (completionNotice case final notice?)
+        Semantics(liveRegion: true, child: Text(notice)),
+      if (completionCheckAction != null)
+        OutlinedButton(
+          onPressed: completionCheckAction,
+          child: const Text('Check completion status'),
+        ),
+    ] else ...[
+      const Text('Reading preview fixture'),
+      const Text('Completion is unavailable in this preview.'),
+    ],
+  ];
 }

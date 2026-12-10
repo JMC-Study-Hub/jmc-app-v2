@@ -27,7 +27,7 @@ typedef FixtureSessionPresentation = ({
   AccountsErrorCode? error,
 });
 
-/// In-memory session orchestration for the offline Accounts fixture boundary.
+/// In-memory session orchestration shared by fixture, controlled-local and demonstration Accounts.
 final class FixtureSessionController extends ChangeNotifier {
   FixtureSessionController({
     required AccountsRepository repository,
@@ -48,6 +48,22 @@ final class FixtureSessionController extends ChangeNotifier {
 
   /// Identifies the local account session for route isolation across sign-in.
   int? get accountScope => presentation.identity == null ? null : _generation;
+
+  bool get accessTokenExpired {
+    final session = _session;
+    return session != null && !_clock().isBefore(session.accessExpiresAt);
+  }
+
+  Duration? get remainingAccessTime =>
+      _session?.accessExpiresAt.difference(_clock());
+
+  Duration? get remainingSessionTime =>
+      _session?.pair.sessionExpiresAt.difference(_clock());
+
+  /// Connected views use a timer to hide expired presentation without I/O.
+  void recheckClockExpiry() {
+    if (!_disposed && !_expireAbsoluteSession()) notifyListeners();
+  }
 
   /// Reading the presentation reflects clock expiry without timers or I/O.
   FixtureSessionPresentation get presentation {
@@ -92,7 +108,7 @@ final class FixtureSessionController extends ChangeNotifier {
     if (!_isCurrent(generation)) return;
 
     if (result case AccountsSuccess<SessionPair>(:final data)) {
-      if (!_clock().isBefore(data.sessionExpiresAt)) {
+      if (!_clock().isBefore(_accessExpiry(data, startedAt))) {
         _end(FixtureSessionStatus.expired);
         return;
       }
@@ -119,10 +135,14 @@ final class FixtureSessionController extends ChangeNotifier {
     return _isCurrent(generation) ? result : null;
   }
 
-  Future<AccountsResult<CurrentUserResponse>?> currentUser() => _protected(
+  Future<AccountsResult<CurrentUserResponse>?> currentUser({
+    bool allowRefresh = true,
+  }) => _protected(
     AccountsEndpoints.me,
     const NoAccountsBody(),
     replayRead: true,
+    allowRefresh: allowRefresh,
+    validate: (data, user) => data.user.id == user.id,
     onSuccess: (data) => _identity = data.user,
   );
 
@@ -181,6 +201,33 @@ final class FixtureSessionController extends ChangeNotifier {
     return result;
   }
 
+  /// Rotates once through the existing single flight. The retired access token
+  /// is used only for a read-only check and never enters session recovery.
+  Future<({bool rotated, int? previousStatus, bool previousRejected})>
+  verifyRotation() async {
+    final generation = _generation;
+    final previous = _session;
+    if (previous == null ||
+        !await _refresh(generation, previous) ||
+        !_hasSession(generation) ||
+        identical(previous, _session)) {
+      return (rotated: false, previousStatus: null, previousRejected: false);
+    }
+    final result = await _send(
+      AccountsEndpoints.me,
+      const NoAccountsBody(),
+      accessToken: previous.pair.accessToken,
+    );
+    if (!_hasSession(generation)) {
+      return (rotated: false, previousStatus: null, previousRejected: false);
+    }
+    return (
+      rotated: true,
+      previousStatus: result?.status,
+      previousRejected: _errorCode(result) == AccountsErrorCode.sessionRevoked,
+    );
+  }
+
   /// An absent result means the call was skipped, offline, or superseded.
   /// An expired mutation returns its original failure after refresh.
   Future<AccountsResult<Response>?>
@@ -188,6 +235,45 @@ final class FixtureSessionController extends ChangeNotifier {
     AccountsEndpoint<Request, Response> endpoint,
     Request request, {
     bool replayRead = false,
+    bool allowRefresh = true,
+    bool Function(Response, AccountIdentity)? validate,
+    void Function(Response)? onSuccess,
+  }) => _readSession(
+    (token) => _send(endpoint, request, accessToken: token),
+    replayRead: replayRead,
+    allowRefresh: allowRefresh,
+    validate: validate,
+    onSuccess: onSuccess,
+  );
+
+  /// A separately authorized read uses the same session and single-flight
+  /// refresh. Results for a replaced access token cannot authorize this read.
+  Future<AccountsResult<Response>?> readWithSession<Response>(
+    Future<AccountsResult<Response>> Function(String token) read,
+  ) => _readSession(
+    read,
+    replayRead: true,
+    allowRefresh: true,
+    requireCurrentToken: true,
+  );
+
+  /// May rotate an expired session after rejection. The caller must never
+  /// replay the submitted mutation automatically.
+  Future<AccountsResult<Response>?> writeWithSession<Response>(
+    Future<AccountsResult<Response>> Function(String token) write,
+  ) => _readSession(
+    write,
+    replayRead: false,
+    allowRefresh: true,
+    requireCurrentToken: true,
+  );
+
+  Future<AccountsResult<Response>?> _readSession<Response>(
+    Future<AccountsResult<Response>?> Function(String token) send, {
+    required bool replayRead,
+    required bool allowRefresh,
+    bool requireCurrentToken = false,
+    bool Function(Response, AccountIdentity)? validate,
     void Function(Response)? onSuccess,
   }) async {
     if (_disposed || _expireAbsoluteSession()) return null;
@@ -196,29 +282,26 @@ final class FixtureSessionController extends ChangeNotifier {
 
     final generation = _generation;
     var used = previous;
-    var result = await _send(
-      endpoint,
-      request,
-      accessToken: used.pair.accessToken,
-    );
+    var result = await send(used.pair.accessToken);
     if (!_hasSession(generation)) return null;
 
-    if (_errorCode(result) == AccountsErrorCode.tokenExpired) {
+    if (allowRefresh && _errorCode(result) == AccountsErrorCode.tokenExpired) {
       if (!await _refresh(generation, previous) || !_hasSession(generation)) {
         return null;
       }
       if (!replayRead) return result;
       used = _session!;
-      result = await _send(
-        endpoint,
-        request,
-        accessToken: used.pair.accessToken,
-      );
+      result = await send(used.pair.accessToken);
       if (!_hasSession(generation)) return null;
     }
 
+    if (requireCurrentToken && !identical(used, _session)) return null;
     if (identical(used, _session)) {
       if (result case AccountsSuccess<Response>(:final data)) {
+        if (validate != null && !validate(data, used.pair.user)) {
+          _end(FixtureSessionStatus.reauthenticationRequired);
+          return null;
+        }
         onSuccess?.call(data);
         if (_refreshFlight == null &&
             (onSuccess != null ||
@@ -282,6 +365,10 @@ final class FixtureSessionController extends ChangeNotifier {
           data.sessionExpiresAt == previous.pair.sessionExpiresAt &&
           data.accessToken != previous.pair.accessToken &&
           data.refreshToken != previous.pair.refreshToken) {
+        if (!_clock().isBefore(_accessExpiry(data, startedAt))) {
+          _end(FixtureSessionStatus.expired);
+          return false;
+        }
         _establish(data, startedAt);
         _publish(FixtureSessionStatus.authenticated);
         return true;
@@ -324,14 +411,15 @@ final class FixtureSessionController extends ChangeNotifier {
   }
 
   void _establish(SessionPair pair, DateTime startedAt) {
-    final accessExpiry = startedAt.add(Duration(seconds: pair.expiresIn));
-    _session = _HeldSession(
-      pair,
-      accessExpiry.isBefore(pair.sessionExpiresAt)
-          ? accessExpiry
-          : pair.sessionExpiresAt,
-    );
+    _session = _HeldSession(pair, _accessExpiry(pair, startedAt));
     _identity = pair.user;
+  }
+
+  DateTime _accessExpiry(SessionPair pair, DateTime startedAt) {
+    final accessExpiry = startedAt.add(Duration(seconds: pair.expiresIn));
+    return accessExpiry.isBefore(pair.sessionExpiresAt)
+        ? accessExpiry
+        : pair.sessionExpiresAt;
   }
 
   bool _isCurrent(int generation) => !_disposed && generation == _generation;

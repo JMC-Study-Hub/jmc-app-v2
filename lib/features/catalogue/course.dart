@@ -59,6 +59,20 @@ class Course {
   final Map<String, Object?> ratings;
   final Map<String, Object?> author;
 
+  ({num average, int count})? get rating {
+    final average = _number(ratings['rating_avg']);
+    final count = _number(ratings['rating_count']);
+    if (average == null ||
+        average < 1 ||
+        average > 5 ||
+        count == null ||
+        count <= 0 ||
+        count != count.truncate()) {
+      return null;
+    }
+    return (average: average, count: count.toInt());
+  }
+
   static List<CourseTerm> _terms(Object? value, String field) {
     if (value == null || value == false) return const [];
     return List.unmodifiable(
@@ -79,6 +93,50 @@ class Course {
         ? uri
         : null;
   }
+}
+
+/// Keeps reviewed same-site raster upload URLs as metadata for offline use.
+Uri? verifiedCatalogueThumbnail(Object? value) {
+  final uri = Course._thumbnail(value);
+  if (uri == null ||
+      uri.host != 'jmcstudyhub.com' ||
+      uri.authority.contains('@') ||
+      uri.port != 443 ||
+      uri.hasQuery ||
+      uri.hasFragment ||
+      !uri.path.startsWith('/wp-content/uploads/') ||
+      !uri.pathSegments
+          .skip(2)
+          .every(
+            (segment) =>
+                segment.isNotEmpty &&
+                segment != '.' &&
+                segment != '..' &&
+                !segment.contains('/') &&
+                !segment.contains(r'\'),
+          ) ||
+      !RegExp(
+        r'\.(?:webp|png|jpe?g|gif|avif)$',
+        caseSensitive: false,
+      ).hasMatch(uri.path)) {
+    return null;
+  }
+  return uri;
+}
+
+Map<String, Object?>? publicCatalogueRatings(Object? value) {
+  if (value is! Map<String, Object?>) return null;
+  final average = _number(value['rating_avg']);
+  final count = _number(value['rating_count']);
+  if (average == null ||
+      average < 0 ||
+      average > 5 ||
+      count == null ||
+      count < 0 ||
+      count != count.truncate()) {
+    return null;
+  }
+  return {'rating_avg': average, 'rating_count': count.toInt()};
 }
 
 class CourseCatalogue {
@@ -125,7 +183,13 @@ List<Course> filterCourses(
 }) {
   final search = query.trim().toLowerCase();
   return courses.where((course) {
-    return course.title.toLowerCase().contains(search) &&
+    final matchesSearch =
+        course.title.toLowerCase().contains(search) ||
+        course.categories.any(
+          (term) => term.name.toLowerCase().contains(search),
+        ) ||
+        course.tags.any((term) => term.name.toLowerCase().contains(search));
+    return matchesSearch &&
         (category == null ||
             course.categories.any((term) => term.name == category));
   }).toList();

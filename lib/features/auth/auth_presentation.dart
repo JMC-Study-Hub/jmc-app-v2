@@ -11,23 +11,39 @@ import '../accounts_repository/fixture_accounts_repository.dart';
 import '../accounts_session/fixture_session_controller.dart';
 
 part 'fixture_auth_pages.dart';
+part 'session_login_form.dart';
 
 class LoginPage extends StatelessWidget {
-  const LoginPage({super.key, this.fixture, this.onContinue});
+  const LoginPage({super.key, this.fixture, this.onContinue})
+    : _sessionForm = null;
+
+  const LoginPage.controlledLocal({Key? key, required Widget form})
+    : this.session(key: key, form: form);
+
+  const LoginPage.session({super.key, required Widget form})
+    : _sessionForm = form,
+      fixture = null,
+      onContinue = null;
 
   final FixtureAuthFlow? fixture;
   final VoidCallback? onContinue;
+  final Widget? _sessionForm;
 
   @override
-  Widget build(BuildContext context) => fixture == null
-      ? _ordinaryLogin(context)
-      : _FixtureLogin(fixture: fixture!, onContinue: onContinue);
+  Widget build(BuildContext context) {
+    if (_sessionForm case final form?) {
+      return _AuthPage(title: 'Login', children: [form]);
+    }
+    return fixture == null
+        ? _ordinaryLogin(context)
+        : _FixtureLogin(fixture: fixture!, onContinue: onContinue);
+  }
 
   Widget _ordinaryLogin(BuildContext context) => _AuthPage(
     title: 'Login',
     children: [
       const Text('Use your existing JMC Study Hub account to sign in.'),
-      const Text('Authentication is unavailable in this development fixture.'),
+      const Text('Sign-in is currently unavailable.'),
       const _CredentialPlaceholder(label: 'Account credentials'),
       const _CredentialPlaceholder(label: 'Password'),
       const FilledButton(onPressed: null, child: Text('Sign in')),
@@ -77,7 +93,7 @@ class RegistrationPage extends StatelessWidget {
       const Text(
         'Account creation will follow the existing JMC Study Hub registration process.',
       ),
-      const Text('Registration is unavailable in this development fixture.'),
+      const Text('Registration is currently unavailable.'),
       const FilledButton(onPressed: null, child: Text('Create account')),
       TextButton(
         onPressed: () {
@@ -109,7 +125,7 @@ class PasswordRecoveryPage extends StatelessWidget {
     title: 'Password recovery',
     children: [
       Text('Password recovery helps you regain access to an existing account.'),
-      Text('Password recovery is unavailable in this development fixture.'),
+      Text('Password recovery is currently unavailable.'),
       FilledButton(onPressed: null, child: Text('Recover password')),
     ],
   );
@@ -141,12 +157,15 @@ class _AuthPage extends StatelessWidget {
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title)),
     body: SafeArea(
-      child: ListView(
-        padding: const EdgeInsets.all(16),
-        children: [
-          for (final child in children)
-            Padding(padding: const EdgeInsets.only(bottom: 12), child: child),
-        ],
+      child: FocusTraversalGroup(
+        child: ListView(
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          padding: const EdgeInsets.all(16),
+          children: [
+            for (final child in children)
+              Padding(padding: const EdgeInsets.only(bottom: 12), child: child),
+          ],
+        ),
       ),
     ),
   );

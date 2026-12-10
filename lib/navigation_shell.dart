@@ -4,17 +4,31 @@ import 'package:flutter/material.dart';
 import 'features/accounts_contract/accounts_endpoints.dart';
 import 'features/accounts_contract/accounts_responses.dart';
 import 'features/accounts_session/fixture_session_controller.dart';
+import 'features/accounts_session/connected_learner.dart';
 import 'features/auth/auth_presentation.dart';
+import 'features/auth/connected_login.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/course.dart';
+import 'features/catalogue/course_access_scenario.dart';
 import 'features/catalogue/dynamic_catalogue_repository.dart';
 import 'features/catalogue/dynamic_catalogue_status.dart';
+import 'features/catalogue/local_course_client.dart';
 import 'features/catalogue/repository.dart';
 import 'features/courses_contract/course_fixture_adapter.dart';
+import 'features/courses_contract/course_responses.dart';
+import 'features/courses_repository/fixture_courses_repository.dart';
 import 'features/home/home_page.dart';
 import 'features/learner/account_support_page.dart';
+import 'features/learner/authenticated_my_learning.dart';
 import 'features/learner/enrolled_curriculum_page.dart';
+import 'features/learner/fixture_my_learning_content.dart';
+import 'features/learner/fixture_continue_learning.dart';
 import 'features/learner/learner_presentation.dart';
+import 'features/learner/order_history_page.dart';
 import 'features/notifications/notification_page.dart';
+import 'features/student_resources/articles_page.dart';
+import 'features/student_resources/certificates_page.dart';
+import 'features/student_resources/live_class_schedule_page.dart';
 
 enum _Destination {
   home('Home', Icons.home_outlined),
@@ -33,19 +47,36 @@ class NavigationShell extends StatefulWidget {
   const NavigationShell({
     super.key,
     required this.buildCatalogue,
+    this.fixtureMode = false,
     this.learnerPresentation = LearnerPresentation.guest,
     this.notificationPresentation = NotificationPresentation.empty,
+    this.orderHistoryPresentation = OrderHistoryPresentation.populated,
     this.curriculumFixtures = enrolledCurriculumFixtures,
     this.dynamicCatalogue,
+    this.savedCatalogue,
     this.authFixtureScenario,
+    this.courseAccessScenario,
+    this.guestDemo = false,
+    this.connectedLearner,
   });
 
-  final CataloguePage Function(Key key) buildCatalogue;
+  final CataloguePage Function(
+    Key key,
+    FixtureAuthFlow? authFixture,
+    CoursesRepository? accessRepository,
+  )
+  buildCatalogue;
+  final bool fixtureMode;
   final LearnerPresentation learnerPresentation;
   final NotificationPresentation notificationPresentation;
+  final OrderHistoryPresentation orderHistoryPresentation;
   final Map<int, CoursesFixtureResponse> curriculumFixtures;
   final DynamicCatalogueRepository? dynamicCatalogue;
+  final CourseRepository? savedCatalogue;
   final AuthFixtureScenario? authFixtureScenario;
+  final CourseAccessScenario? courseAccessScenario;
+  final bool guestDemo;
+  final ConnectedLearner? connectedLearner;
 
   @override
   State<NavigationShell> createState() => _NavigationShellState();
@@ -55,21 +86,37 @@ class _NavigationShellState extends State<NavigationShell> {
   _Destination _selected = _Destination.home;
   bool _openedCourses = false;
   final _catalogueKey = GlobalKey<CataloguePageState>();
+  final _notificationInbox = FixtureNotificationInbox();
+  Future<CourseCatalogue>? _savedCatalogue;
   FixtureAuthFlow? _authFixture;
+  CoursesRepository? _accessRepository;
   int _signOutAttempt = 0;
+  int _homeLearningRevision = 0;
   String? _signOutNotice;
 
   @override
   void initState() {
     super.initState();
     widget.dynamicCatalogue?.restore();
-    final scenario = widget.authFixtureScenario;
+    final savedCatalogue = widget.savedCatalogue;
+    if (savedCatalogue != null) {
+      _savedCatalogue = Future<CourseCatalogue>.sync(savedCatalogue.fetch)
+        ..ignore();
+    }
+    if (!widget.fixtureMode) return;
+    final courseAccess = widget.courseAccessScenario;
+    _accessRepository = courseAccess?.createRepository();
+    final scenario =
+        widget.authFixtureScenario ??
+        (courseAccess == null ? null : AuthFixtureScenario.demo);
     if (scenario != null) _authFixture = FixtureAuthFlow(scenario);
   }
 
   @override
   void dispose() {
     _authFixture?.dispose();
+    widget.connectedLearner?.dispose();
+    _notificationInbox.dispose();
     super.dispose();
   }
 
@@ -91,10 +138,26 @@ class _NavigationShellState extends State<NavigationShell> {
 
   void _returnFromLogin() => Navigator.of(context).pop();
 
+  FixtureSessionController? get _session =>
+      widget.connectedLearner?.session ?? _authFixture?.session;
+
   void _openLogin() {
     _signOutAttempt++;
     _signOutNotice = null;
-    _openPage(LoginPage(fixture: _authFixture, onContinue: _returnFromLogin));
+    if (widget.connectedLearner case final learner?) {
+      openConnectedLogin(context, learner);
+    } else {
+      _openPage(LoginPage(fixture: _authFixture, onContinue: _returnFromLogin));
+    }
+  }
+
+  Future<void> _switchAccount() async {
+    if (_session?.accountScope == null) return;
+    await _signOut(false);
+    if (mounted &&
+        _session?.presentation.status == FixtureSessionStatus.guest) {
+      _openLogin();
+    }
   }
 
   void _openRegistration() {
@@ -109,7 +172,7 @@ class _NavigationShellState extends State<NavigationShell> {
   }
 
   Future<void> _signOut(bool all) async {
-    final session = _authFixture?.session;
+    final session = _session;
     if (session == null || session.accountScope == null) return;
     final attempt = ++_signOutAttempt;
     setState(() => _signOutNotice = null);
@@ -122,7 +185,11 @@ class _NavigationShellState extends State<NavigationShell> {
     final remoteConfirmed =
         result is AccountsSuccess<LogoutResponse> && result.data.revoked;
     setState(() {
-      _signOutNotice = remoteConfirmed
+      _signOutNotice = widget.connectedLearner != null
+          ? remoteConfirmed
+                ? (all ? 'Signed out from all sessions.' : 'Signed out.')
+                : 'Signed out on this device. Server revocation could not be confirmed.'
+          : remoteConfirmed
           ? all
                 ? 'Signed out locally. Fixture revocation confirmed for all sessions.'
                 : 'Signed out locally. Fixture revocation confirmed for this session.'
@@ -131,7 +198,7 @@ class _NavigationShellState extends State<NavigationShell> {
   }
 
   void _openAccountDestination(AccountDestination destination) {
-    final session = _authFixture?.session;
+    final session = _session;
     if (destination.requiresLearner && session != null) {
       final scope = session.accountScope;
       if (scope == null) return;
@@ -141,19 +208,45 @@ class _NavigationShellState extends State<NavigationShell> {
           session: session,
           accountScope: scope,
           onSignOut: _signOut,
+          connected: widget.connectedLearner,
         ),
       );
       return;
     }
     if (destination.requiresLearner &&
-        widget.learnerPresentation == LearnerPresentation.guest) {
+        (!widget.fixtureMode ||
+            widget.learnerPresentation == LearnerPresentation.guest)) {
       return;
     }
     _openPage(AccountSupportPage(destination: destination));
   }
 
+  void _openOrderHistory(FixtureSessionController session) {
+    final scope = session.accountScope;
+    if (scope == null ||
+        session.presentation.status != FixtureSessionStatus.authenticated) {
+      return;
+    }
+    _openPage(
+      OrderHistoryPage(
+        session: session,
+        accountScope: scope,
+        presentation: widget.orderHistoryPresentation,
+      ),
+    );
+  }
+
+  void _openCertificates(FixtureSessionController session) {
+    final scope = session.accountScope;
+    if (scope == null || !hasCertificateFixture(session)) return;
+    _openPage(CertificatesPage(session: session, accountScope: scope));
+  }
+
   void _openCurriculumPreview(SyntheticLearnerCourse course) {
-    if (widget.learnerPresentation != LearnerPresentation.enrolled) return;
+    if (!widget.fixtureMode ||
+        widget.learnerPresentation != LearnerPresentation.enrolled) {
+      return;
+    }
     _openPage(
       EnrolledCurriculumPage(
         courseTitle: course.title,
@@ -175,7 +268,7 @@ class _NavigationShellState extends State<NavigationShell> {
 
   @override
   Widget build(BuildContext context) {
-    final session = _authFixture?.session;
+    final session = _session;
     return session == null
         ? _buildShell(context, null)
         : ListenableBuilder(
@@ -189,32 +282,91 @@ class _NavigationShellState extends State<NavigationShell> {
     FixtureSessionPresentation? session,
   ) {
     final colors = Theme.of(context).colorScheme;
-    final catalogue = widget.buildCatalogue(_catalogueKey);
+    final catalogue = widget.buildCatalogue(
+      _catalogueKey,
+      _authFixture,
+      widget.courseAccessScenario == null ? null : _accessRepository,
+    );
     final dynamicCatalogue = widget.dynamicCatalogue;
-    final identity = session?.identity;
-    final accountPresentation = session == null
+    final access = widget.courseAccessScenario == null
+        ? null
+        : _accessRepository;
+    final fixtureSession = _authFixture?.session;
+    final connected = widget.connectedLearner;
+    final connectedCourses = connected?.courses;
+    final identity = connected?.session.accessTokenExpired == true
+        ? null
+        : session?.identity;
+    final learnerPreview = widget.fixtureMode
         ? widget.learnerPresentation
-        : identity == null
+        : LearnerPresentation.guest;
+    final accountPresentation = session == null
+        ? learnerPreview
+        : session.identity == null
         ? LearnerPresentation.guest
         : LearnerPresentation.registered;
-    final learningPresentation =
-        widget.learnerPresentation == LearnerPresentation.enrolled
+    final learningPresentation = learnerPreview == LearnerPresentation.enrolled
         ? LearnerPresentation.enrolled
         : accountPresentation;
-    Widget home() => HomePage(
+    Widget? learningActions(
+      LearningCourseCard course, {
+      bool resumeOnly = false,
+    }) {
+      final local = connected?.localLearning;
+      if (local == null || course.id != localSyntheticCourseId) return null;
+      return LocalLearningActions(
+        key: ValueKey((connected!.session.accountScope, course.id)),
+        repository: local,
+        courseTitle: course.title,
+        resumeOnly: resumeOnly,
+      );
+    }
+
+    Widget home(CourseCatalogue? snapshot, {Widget? status}) => HomePage(
       presentation: learningPresentation,
+      onSignIn: connected != null && connected.session.accountScope == null
+          ? _openLogin
+          : null,
+      authenticatedResume:
+          connectedCourses != null &&
+              connected?.localLearning != null &&
+              identity != null &&
+              _selected == _Destination.home
+          ? AuthenticatedMyLearning(
+              key: ValueKey((
+                connected?.session.accountScope,
+                _homeLearningRevision,
+              )),
+              repository: connectedCourses,
+              active: true,
+              resumeOnly: true,
+              courseActions: (course) =>
+                  learningActions(course, resumeOnly: true),
+            )
+          : null,
+      fixtureResume:
+          access != null &&
+              fixtureSession != null &&
+              _selected == _Destination.home &&
+              fixtureSession.accountScope != null &&
+              access.presentation(101)?.offerHomeResume == true
+          ? FixtureContinueLearning(
+              key: ValueKey(fixtureSession.accountScope),
+              courseId: 101,
+              session: fixtureSession,
+              repository: access,
+            )
+          : null,
       welcomeName: identity?.displayName,
-      catalogue: dynamicCatalogue == null
-          ? FixtureCourseRepository.snapshot
-          : dynamicCatalogue.catalogue,
-      catalogueStatus: dynamicCatalogue == null
-          ? null
-          : DynamicCatalogueStatus(
-              repository: dynamicCatalogue,
-              showRefresh: false,
-            ),
+      catalogue: snapshot,
+      catalogueStatus: status,
       onNotifications: () => _openPage(
-        NotificationPage(presentation: widget.notificationPresentation),
+        NotificationPage(
+          presentation: widget.fixtureMode
+              ? widget.notificationPresentation
+              : null,
+          inbox: _notificationInbox,
+        ),
       ),
       onBrowse: () => _select(_Destination.courses),
       onSearch: () => _openCourses((page) => page.focusSearch()),
@@ -222,67 +374,228 @@ class _NavigationShellState extends State<NavigationShell> {
           _openCourses((page) => page.showCategory(category)),
       onLearning: () => _select(_Destination.myLearning),
       onTests: () => _select(_Destination.tests),
-      onCourse: (course) => catalogue.openDetails(context, course),
-    );
-    return Scaffold(
-      body: IndexedStack(
-        index: _selected.index,
-        children: [
-          for (final destination in _Destination.values)
-            ExcludeFocus(
-              excluding: destination != _selected,
-              child: switch (destination) {
-                _Destination.home =>
-                  dynamicCatalogue == null
-                      ? home()
-                      : ListenableBuilder(
-                          listenable: dynamicCatalogue,
-                          builder: (_, _) => home(),
-                        ),
-                _Destination.courses =>
-                  _openedCourses ? catalogue : const SizedBox.shrink(),
-                _Destination.tests => const _LandingPage(
-                  title: 'Tests',
-                  child: Text('Coming Soon'),
-                ),
-                _Destination.myLearning => _LandingPage(
-                  title: 'My Learning',
-                  child: MyLearningContent(
-                    presentation: learningPresentation,
-                    simulationEnabled: session != null,
-                    onBrowseCourses: () => _select(_Destination.courses),
-                    onSignIn: _openLogin,
-                    onCurriculumPreview: _openCurriculumPreview,
-                  ),
-                ),
-                _Destination.account => _LandingPage(
-                  title: 'Account',
-                  child: AccountContent(
-                    presentation: accountPresentation,
-                    fixtureSession: session,
-                    signOutNotice: _signOutNotice,
-                    onSignOut: _signOut,
-                    onSignIn: _openLogin,
-                    onRegister: _openRegistration,
-                    onOpenDestination: _openAccountDestination,
-                  ),
-                ),
-              },
-            ),
-        ],
+      onCourse: (course) async {
+        await catalogue.openDetails(context, course);
+        if (mounted && connected?.session.accountScope != null) {
+          setState(() => _homeLearningRevision++);
+        }
+      },
+      showCourseWebsiteInformation: catalogue.showDiscoveryNotice,
+      onArticles: () => _openPage(
+        widget.fixtureMode
+            ? const ArticlesPage.fixture()
+            : const ArticlesPage(),
       ),
-      bottomNavigationBar: NavigationBar(
-        backgroundColor: colors.surface,
-        indicatorColor: colors.secondaryContainer,
-        selectedIndex: _selected.index,
-        onDestinationSelected: (index) => _select(_Destination.values[index]),
-        destinations: [
-          for (final destination in _Destination.values)
-            NavigationDestination(
-              icon: Icon(destination.icon, color: colors.primary),
-              label: destination.label,
+    );
+    return PopScope<void>(
+      canPop: _selected == _Destination.home,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selected != _Destination.home) {
+          _select(_Destination.home);
+        }
+      },
+      child: Scaffold(
+        body: IndexedStack(
+          index: _selected.index,
+          children: [
+            for (final destination in _Destination.values)
+              ExcludeFocus(
+                excluding: destination != _selected,
+                child: switch (destination) {
+                  _Destination.home =>
+                    _savedCatalogue != null
+                        ? FutureBuilder<CourseCatalogue>(
+                            future: _savedCatalogue,
+                            builder: (_, snapshot) => home(
+                              snapshot.data,
+                              status: Text(
+                                snapshot.hasData
+                                    ? 'Saved JMC Study Hub catalogue'
+                                    : snapshot.hasError
+                                    ? savedCatalogueUnavailableMessage
+                                    : 'Loading saved catalogue.',
+                              ),
+                            ),
+                          )
+                        : dynamicCatalogue != null
+                        ? ListenableBuilder(
+                            listenable: dynamicCatalogue,
+                            builder: (_, _) => home(
+                              dynamicCatalogue.catalogue,
+                              status: DynamicCatalogueStatus(
+                                repository: dynamicCatalogue,
+                                showRefresh: false,
+                              ),
+                            ),
+                          )
+                        : widget.fixtureMode
+                        ? home(FixtureCourseRepository.snapshot)
+                        : home(
+                            null,
+                            status: const Text(
+                              savedCatalogueUnavailableMessage,
+                            ),
+                          ),
+                  _Destination.courses =>
+                    _openedCourses ? catalogue : const SizedBox.shrink(),
+                  _Destination.tests => const _LandingPage(
+                    title: 'Tests',
+                    child: _TestsComingSoon(),
+                  ),
+                  _Destination.myLearning => _LandingPage(
+                    title: 'My Learning',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (fixtureSession != null &&
+                            hasCertificateFixture(fixtureSession))
+                          ListTile(
+                            title: const Text('Certificates'),
+                            trailing: const Icon(Icons.chevron_right),
+                            onTap: () => _openCertificates(fixtureSession),
+                          ),
+                        if (widget.guestDemo)
+                          const Text(
+                            'My Learning is unavailable in Guest Mode.',
+                          )
+                        else if (connectedCourses != null)
+                          AuthenticatedMyLearning(
+                            active: _selected == _Destination.myLearning,
+                            repository: connectedCourses,
+                            courseActions: learningActions,
+                            onOpenCourse: (course) =>
+                                catalogue.openEnrolledDetails(context, course),
+                            onSignIn: _openLogin,
+                            onBrowseCourses: () =>
+                                _select(_Destination.courses),
+                          )
+                        else if (connected != null) ...[
+                          const Text(
+                            'Sign-in and My Learning are unavailable in this environment.',
+                          ),
+                          FilledButton(
+                            onPressed: _openLogin,
+                            child: const Text('Sign in'),
+                          ),
+                        ] else if (access != null &&
+                            fixtureSession != null &&
+                            learnerPreview != LearnerPresentation.enrolled)
+                          FixtureMyLearningContent(
+                            active: _selected == _Destination.myLearning,
+                            session: fixtureSession,
+                            repository: access,
+                            onBrowseCourses: () =>
+                                _select(_Destination.courses),
+                            onSignIn: _openLogin,
+                          )
+                        else
+                          MyLearningContent(
+                            presentation: learningPresentation,
+                            simulationEnabled: session != null,
+                            onBrowseCourses: () =>
+                                _select(_Destination.courses),
+                            onSignIn: _openLogin,
+                            onCurriculumPreview: _openCurriculumPreview,
+                          ),
+                      ],
+                    ),
+                  ),
+                  _Destination.account => _LandingPage(
+                    title: 'Account',
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        AccountContent(
+                          presentation: accountPresentation,
+                          fixtureSession: session,
+                          signOutNotice: _signOutNotice,
+                          onSignOut: _signOut,
+                          onSignIn: widget.guestDemo ? null : _openLogin,
+                          guestDemo: widget.guestDemo,
+                          connected: connected != null,
+                          onSwitchAccount: connected != null
+                              ? _switchAccount
+                              : null,
+                          onRegister: _openRegistration,
+                          onOpenDestination: _openAccountDestination,
+                          onOrderHistory:
+                              fixtureSession != null &&
+                                  session?.status ==
+                                      FixtureSessionStatus.authenticated
+                              ? () => _openOrderHistory(fixtureSession)
+                              : null,
+                          onLiveClassSchedule: () => _openPage(
+                            LiveClassSchedulePage(
+                              showFixtures: widget.fixtureMode,
+                            ),
+                          ),
+                        ),
+                        if (connected?.session.accessTokenExpired == true)
+                          TextButton(
+                            onPressed: () => connected!.session.currentUser(),
+                            child: const Text('Refresh session'),
+                          ),
+                      ],
+                    ),
+                  ),
+                },
+              ),
+          ],
+        ),
+        bottomNavigationBar: NavigationBar(
+          backgroundColor: colors.surface,
+          animationDuration: MediaQuery.disableAnimationsOf(context)
+              ? Duration.zero
+              : null,
+          indicatorColor: colors.secondaryContainer,
+          selectedIndex: _selected.index,
+          onDestinationSelected: (index) => _select(_Destination.values[index]),
+          destinations: [
+            for (final destination in _Destination.values)
+              NavigationDestination(
+                icon: Icon(destination.icon, color: colors.primary),
+                label: destination.label,
+                tooltip: destination.label,
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TestsComingSoon extends StatelessWidget {
+  const _TestsComingSoon();
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      color: theme.colorScheme.secondaryContainer,
+      child: Padding(
+        padding: const EdgeInsets.all(24),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Icon(
+              _Destination.tests.icon,
+              size: 36,
+              color: theme.colorScheme.onSecondaryContainer,
             ),
-        ],
+            const SizedBox(height: 12),
+            Text(
+              'Coming Soon',
+              style: theme.textTheme.headlineSmall?.copyWith(
+                color: theme.colorScheme.onSecondaryContainer,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Practice tests are currently unavailable.',
+              style: TextStyle(color: theme.colorScheme.onSecondaryContainer),
+            ),
+          ],
+        ),
       ),
     );
   }

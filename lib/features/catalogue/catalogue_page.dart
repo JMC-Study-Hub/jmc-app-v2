@@ -2,15 +2,28 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../shared/recovery_status.dart';
+
 import '../../app_config.dart';
+import '../accounts_session/connected_learner.dart';
+import '../auth/auth_presentation.dart';
+import '../courses_repository/fixture_courses_repository.dart';
+import '../courses_contract/course_responses.dart';
 import 'course.dart';
+import 'connected_course_access.dart';
 import 'course_contract_presentation.dart';
 import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
+import 'course_details_access.dart';
 import 'course_details_page.dart';
+import 'course_discovery_tile.dart';
 import 'dynamic_catalogue_repository.dart';
 import 'dynamic_catalogue_status.dart';
+import 'public_course_details_repository.dart';
 import 'repository.dart';
+
+const savedCatalogueUnavailableMessage =
+    'The saved JMC Study Hub catalogue is unavailable.';
 
 class CataloguePage extends StatefulWidget {
   const CataloguePage({
@@ -21,6 +34,12 @@ class CataloguePage extends StatefulWidget {
     this.syntheticCurriculum = const {},
     this.curriculumViewer = CurriculumViewer.guest,
     this.contractFixtures = const {},
+    this.authFixture,
+    this.accessRepository,
+    this.guestDemo = false,
+    this.nativeDetails,
+    this.publicDetails,
+    this.learner,
   });
 
   final CourseRepository repository;
@@ -29,21 +48,151 @@ class CataloguePage extends StatefulWidget {
   final Map<int, List<FixtureTopic>> syntheticCurriculum;
   final CurriculumViewer curriculumViewer;
   final Map<int, CourseContractFixture> contractFixtures;
+  final FixtureAuthFlow? authFixture;
+  final CoursesRepository? accessRepository;
+  final bool guestDemo;
+  final NativeCourseDetailsRepository? nativeDetails;
+  final PublicCourseDetailsRepository? publicDetails;
+  final ConnectedLearner? learner;
 
   @override
   CataloguePageState createState() => CataloguePageState();
 
-  void openDetails(BuildContext context, Course course) {
-    final fixtureMode = source == CatalogueSource.fixture;
-    final fixture = fixtureMode ? contractFixtures[course.id] : null;
-    final presentation = fixture != null && fixture.catalogueSlug == course.slug
-        ? CourseContractPresentation(fixture)
+  CourseContractFixture? _contractFor(Course course) {
+    final fixture = source == CatalogueSource.fixture
+        ? contractFixtures[course.id]
         : null;
-    Navigator.of(context).push<void>(
+    return fixture?.catalogueSlug == course.slug ? fixture : null;
+  }
+
+  bool _isBuiltInFixture(Course course) =>
+      source == CatalogueSource.fixture &&
+      repository is FixtureCourseRepository &&
+      FixtureCourseRepository.snapshot.courses.any(
+        (card) => identical(card, course),
+      );
+
+  bool _isPaid(Course course, CourseDetailsPresentation? details) {
+    if (details?.paid == true) return true;
+    if (!_isBuiltInFixture(course)) return false;
+    final fixture = _contractFor(course);
+    return FixtureCourseRepository.isPaidCourse(course) ||
+        (fixture != null &&
+            accessRepository?.presentation(fixture.courseId)?.paid == true);
+  }
+
+  bool showDiscoveryNotice(Course course) {
+    final fixture = _contractFor(course);
+    final details = fixture == null
+        ? null
+        : CourseContractPresentation(fixture).details.data;
+    // Signed-in learners check access on Course Details when a fixture
+    // entitlement endpoint exists for this course.
+    return _isPaid(course, details) &&
+        (fixture == null ||
+            accessRepository?.presentation(fixture.courseId) == null ||
+            authFixture?.session.accountScope == null);
+  }
+
+  Future<void> openEnrolledDetails(
+    BuildContext context,
+    LearningCourseCard entry,
+  ) async {
+    final session = learner?.session;
+    final scope = session?.accountScope;
+    if (scope == null || session!.accessTokenExpired) return;
+    final localLearningEntry = learner?.localLearning != null;
+    Course? course;
+    if (!localLearningEntry) {
+      try {
+        final catalogue = await repository.fetch();
+        course = catalogue.courses
+            .where((item) => item.id == entry.id)
+            .firstOrNull;
+      } on Exception {
+        // The authenticated listing can still supply the course card.
+      }
+    }
+    if (!context.mounted ||
+        scope != session.accountScope ||
+        session.accessTokenExpired)
+      return;
+    await _openDetails(
+      context,
+      course ??
+          Course.fromJson({
+            'ID': entry.id,
+            'post_title': entry.title,
+            'post_name': entry.slug,
+            'thumbnail_url': entry.thumbnailUrl,
+            'course_category': [
+              for (final term in entry.categories)
+                {'term_id': term.id, 'name': term.name, 'slug': term.slug},
+            ],
+            'course_tag': [
+              for (final term in entry.tags)
+                {'term_id': term.id, 'name': term.name, 'slug': term.slug},
+            ],
+          }),
+      localLearningEntry: localLearningEntry,
+    );
+  }
+
+  Future<void> openDetails(BuildContext context, Course course) =>
+      _openDetails(context, course);
+
+  Future<void> _openDetails(
+    BuildContext context,
+    Course course, {
+    bool localLearningEntry = false,
+  }) {
+    final fixtureMode = source == CatalogueSource.fixture;
+    final fixture = _contractFor(course);
+    final presentation = fixture == null
+        ? null
+        : CourseContractPresentation(fixture);
+    final paid = _isPaid(course, presentation?.details.data);
+    final auth = authFixture;
+    final access = accessRepository;
+    final fixtureAccess =
+        _isBuiltInFixture(course) &&
+            presentation != null &&
+            fixture != null &&
+            auth != null &&
+            access != null &&
+            access.presentation(fixture.courseId) != null
+        ? CourseDetailsAccess(
+            courseId: fixture.courseId,
+            courseTitle: presentation.details.data?.title ?? course.title,
+            auth: auth,
+            repository: access,
+            paid: paid,
+          )
+        : null;
+    final public = localLearningEntry ? null : publicDetails?.open(course);
+    final details =
+        (localLearningEntry
+              ? null
+              : public?.native ?? nativeDetails?.fetch(course.id))
+          ?..ignore();
+    final description = public?.description?..ignore();
+    return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
         builder: (_) => CourseDetailsPage(
           course: course,
+          showPublicThumbnail: !localLearningEntry,
+          guestDemo: guestDemo,
+          nativeMetadata: details,
+          wordpressDescription: description,
           contract: presentation,
+          fixtureAccess: learner == null
+              ? fixtureAccess
+              : ConnectedCourseAccess(
+                  learner: learner!,
+                  course: course,
+                  localLearningEntry: localLearningEntry,
+                ),
+          paid: paid,
           curriculum: fixtureMode
               ? syntheticCurriculum[course.id] ?? const []
               : const [],
@@ -61,14 +210,17 @@ class CataloguePageState extends State<CataloguePage> {
   Future<CourseCatalogue>? _catalogue;
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
+  final _resultsScroll = ScrollController();
   String? _category;
   bool get _controlled => widget.source == CatalogueSource.controlledLive;
+  bool get _cached => widget.source == CatalogueSource.cached;
 
   @override
   void initState() {
     super.initState();
-    if (widget.source == CatalogueSource.fixture) {
-      _catalogue = widget.repository.fetch();
+    if (_cached || widget.source == CatalogueSource.fixture) {
+      _catalogue = Future<CourseCatalogue>.sync(widget.repository.fetch)
+        ..ignore();
     }
   }
 
@@ -76,12 +228,17 @@ class CataloguePageState extends State<CataloguePage> {
   void dispose() {
     _search.dispose();
     _searchFocus.dispose();
+    _resultsScroll.dispose();
     super.dispose();
   }
 
-  void focusSearch() => _searchFocus.requestFocus();
+  void focusSearch() {
+    if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
+    _searchFocus.requestFocus();
+  }
 
   void showCategory(String category) {
+    if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
     setState(() {
       _search.clear();
       _category = category;
@@ -91,13 +248,14 @@ class CataloguePageState extends State<CataloguePage> {
   void _sendOnce() {
     if (_catalogue != null) return;
     setState(() {
-      _catalogue = widget.repository.fetch();
+      _catalogue = Future<CourseCatalogue>.sync(widget.repository.fetch)
+        ..ignore();
     });
   }
 
   Future<void> _refresh() async {
-    if (_controlled) return;
-    final request = widget.repository.fetch();
+    if (_controlled || _cached) return;
+    final request = Future<CourseCatalogue>.sync(widget.repository.fetch);
     setState(() {
       _catalogue = request;
     });
@@ -116,19 +274,17 @@ class CataloguePageState extends State<CataloguePage> {
             listenable: repository,
             builder: (context, _) {
               final catalogue = repository.catalogue;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 16),
-                    child: DynamicCatalogueStatus(repository: repository),
-                  ),
-                  if (catalogue != null)
-                    Expanded(
-                      child: _results(catalogue, refresh: repository.refresh),
-                    ),
-                ],
-              );
+              final status = DynamicCatalogueStatus(repository: repository);
+              return catalogue == null
+                  ? ListView(
+                      padding: const EdgeInsets.symmetric(horizontal: 16),
+                      children: [status],
+                    )
+                  : _results(
+                      catalogue,
+                      refresh: repository.refresh,
+                      header: status,
+                    );
             },
           ),
         ),
@@ -145,6 +301,8 @@ class CataloguePageState extends State<CataloguePage> {
               child: Text(
                 _controlled
                     ? 'LIVE CATALOGUE — CONTROLLED TEST'
+                    : _cached
+                    ? 'Saved JMC Study Hub catalogue'
                     : 'Fixture data',
               ),
             ),
@@ -169,6 +327,14 @@ class CataloguePageState extends State<CataloguePage> {
                     );
                   }
                   if (snapshot.hasError) {
+                    if (_cached) {
+                      return const Center(
+                        child: Padding(
+                          padding: EdgeInsets.all(16),
+                          child: Text(savedCatalogueUnavailableMessage),
+                        ),
+                      );
+                    }
                     if (_controlled) {
                       return Center(
                         child: Text(switch (snapshot.error) {
@@ -179,20 +345,16 @@ class CataloguePageState extends State<CataloguePage> {
                       );
                     }
                     return _scrollable([
-                      const Text('Could not load courses.'),
-                      Align(
-                        alignment: Alignment.centerLeft,
-                        child: FilledButton(
-                          onPressed: _refresh,
-                          child: const Text('Retry'),
-                        ),
+                      RecoveryStatus(
+                        message: catalogueFailureMessage(snapshot.error),
+                        onRetry: _refresh,
                       ),
                     ]);
                   }
 
                   return _results(
                     snapshot.requireData,
-                    refresh: _controlled ? null : _refresh,
+                    refresh: _controlled || _cached ? null : _refresh,
                   );
                 },
               ),
@@ -206,6 +368,7 @@ class CataloguePageState extends State<CataloguePage> {
   Widget _results(
     CourseCatalogue catalogue, {
     Future<void> Function()? refresh,
+    Widget? header,
   }) {
     final courses = catalogue.courses;
     final categories = catalogue.categoryNames;
@@ -216,46 +379,73 @@ class CataloguePageState extends State<CataloguePage> {
       category: category,
     );
     final results = ListView.builder(
+      key: const PageStorageKey('course-catalogue-results'),
+      controller: _resultsScroll,
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       physics: const AlwaysScrollableScrollPhysics(),
       padding: const EdgeInsets.all(16),
-      itemCount: matches.isEmpty ? 1 : matches.length,
+      itemCount: 1 + (matches.isEmpty ? 1 : matches.length),
       itemBuilder: (context, index) {
-        if (matches.isEmpty) {
-          return Text(
-            courses.isEmpty
-                ? catalogue.isPartial
-                      ? 'No courses returned on the first page.'
-                      : 'No courses available.'
-                : 'No matching courses.',
+        if (index == 0) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [?header, _filters(categories, category)],
           );
         }
-        final course = matches[index];
-        return _CourseTile(
+        if (matches.isEmpty && courses.isNotEmpty) {
+          return RecoveryStatus(
+            message: 'No matching courses.',
+            retryLabel: 'Clear filters',
+            onRetry: () => setState(() {
+              _search.clear();
+              _category = null;
+            }),
+          );
+        }
+        if (matches.isEmpty) {
+          return Text(
+            catalogue.isPartial
+                ? 'No courses returned on the first page.'
+                : 'No courses available.',
+          );
+        }
+        final course = matches[index - 1];
+        return CourseDiscoveryTile(
           course: course,
-          onTap: () => widget.openDetails(context, course),
+          showWebsiteInformation: widget.showDiscoveryNotice(course),
+          onTap: () {
+            _searchFocus.unfocus();
+            widget.openDetails(context, course);
+          },
         );
       },
     );
 
+    return refresh == null
+        ? results
+        : RefreshIndicator(onRefresh: refresh, child: results);
+  }
+
+  Widget _filters(List<String> categories, String? category) {
     return Column(
       children: [
-        Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 16),
-          child: TextFormField(
-            controller: _search,
-            focusNode: _searchFocus,
-            decoration: const InputDecoration(
-              labelText: 'Search loaded courses',
-              prefixIcon: Icon(Icons.search),
-              border: OutlineInputBorder(),
-            ),
-            onChanged: (_) => setState(() {}),
+        TextFormField(
+          controller: _search,
+          focusNode: _searchFocus,
+          textInputAction: TextInputAction.search,
+          onFieldSubmitted: (_) => _searchFocus.unfocus(),
+          onTapOutside: (_) => _searchFocus.unfocus(),
+          decoration: const InputDecoration(
+            labelText: 'Search loaded courses',
+            prefixIcon: Icon(Icons.search),
+            border: OutlineInputBorder(),
           ),
+          onChanged: (_) => setState(() {}),
         ),
         if (categories.isNotEmpty)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(vertical: 8),
             child: Row(
               children: [
                 ChoiceChip(
@@ -276,11 +466,6 @@ class CataloguePageState extends State<CataloguePage> {
               ],
             ),
           ),
-        Expanded(
-          child: refresh == null
-              ? results
-              : RefreshIndicator(onRefresh: refresh, child: results),
-        ),
       ],
     );
   }
@@ -293,29 +478,4 @@ class CataloguePageState extends State<CataloguePage> {
       children: children,
     ),
   );
-}
-
-class _CourseTile extends StatelessWidget {
-  const _CourseTile({required this.course, required this.onTap});
-
-  final Course course;
-  final VoidCallback onTap;
-
-  @override
-  Widget build(BuildContext context) {
-    return Card(
-      child: ListTile(
-        onTap: onTap,
-        leading: const SizedBox(
-          width: 56,
-          height: 48,
-          child: Center(child: Icon(Icons.image_not_supported_outlined)),
-        ),
-        title: Text(course.title),
-        subtitle: course.categories.isEmpty
-            ? null
-            : Text(course.categories.map((term) => term.name).join(', ')),
-      ),
-    );
-  }
 }

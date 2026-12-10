@@ -2,6 +2,9 @@
 import 'package:flutter/material.dart';
 
 import '../../shared/plain_fixture_text.dart';
+import '../accounts_session/fixture_session_controller.dart';
+import 'protected_vimeo_view.dart';
+import 'vimeo_playback.dart';
 
 /// Local visual states with no transport or authorization meaning.
 enum VideoLessonScenario {
@@ -20,58 +23,98 @@ enum VideoLessonScenario {
   final String message;
 }
 
-/// Standalone SCR-16 fixture without an application route or media source.
+/// SCR-16 video lesson and its offline visual fixture.
 class VideoLessonPreview extends StatelessWidget {
   const VideoLessonPreview({
     super.key,
     required this.scenario,
     this.completed = false,
-  });
+    this.title = 'Sample video lesson',
+  }) : _fixture = true,
+       _playbackGrant = null,
+       _session = null;
+
+  const VideoLessonPreview.protectedUnavailable({
+    super.key,
+    required this.title,
+  }) : scenario = VideoLessonScenario.unavailable,
+       completed = false,
+       _fixture = false,
+       _playbackGrant = null,
+       _session = null;
+
+  const VideoLessonPreview.protected({
+    super.key,
+    required this.title,
+    required FixtureSessionController session,
+    VimeoPlaybackGrant? grant,
+    bool backendPlaybackEnabled = false,
+  }) : scenario = VideoLessonScenario.unavailable,
+       completed = false,
+       _fixture = false,
+       _session = session,
+       _playbackGrant = backendPlaybackEnabled ? grant : null;
 
   final VideoLessonScenario scenario;
   final bool completed;
+  final String title;
+  final bool _fixture;
+  final VimeoPlaybackGrant? _playbackGrant;
+  final FixtureSessionController? _session;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final showSampleControls =
-        scenario == VideoLessonScenario.ready ||
-        scenario == VideoLessonScenario.buffering;
+        _fixture &&
+        (scenario == VideoLessonScenario.ready ||
+            scenario == VideoLessonScenario.buffering);
     return Scaffold(
       appBar: AppBar(title: const Text('Video lesson')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            const Text('Synthetic video lesson · Development fixture'),
-            Text('Sample video lesson', style: theme.textTheme.titleLarge),
+            if (_fixture)
+              const Text('Synthetic video lesson · Development fixture'),
+            Text(title, style: theme.textTheme.titleLarge),
             const SizedBox(height: 12),
             AspectRatio(
               aspectRatio: 16 / 9,
               child: ColoredBox(
                 color: theme.colorScheme.primary,
-                child: Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(8),
-                    child: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (scenario == VideoLessonScenario.loading)
-                          Icon(
-                            Icons.hourglass_top,
-                            color: theme.colorScheme.onPrimary,
+                child: _playbackGrant == null
+                    ? Center(
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (scenario == VideoLessonScenario.loading)
+                                Icon(
+                                  Icons.hourglass_top,
+                                  color: theme.colorScheme.onPrimary,
+                                ),
+                              if (scenario == VideoLessonScenario.buffering)
+                                Icon(
+                                  Icons.sync,
+                                  color: theme.colorScheme.onPrimary,
+                                ),
+                              Text(
+                                scenario.message,
+                                textAlign: TextAlign.center,
+                                style: TextStyle(
+                                  color: theme.colorScheme.onPrimary,
+                                ),
+                              ),
+                            ],
                           ),
-                        if (scenario == VideoLessonScenario.buffering)
-                          Icon(Icons.sync, color: theme.colorScheme.onPrimary),
-                        Text(
-                          scenario.message,
-                          textAlign: TextAlign.center,
-                          style: TextStyle(color: theme.colorScheme.onPrimary),
                         ),
-                      ],
-                    ),
-                  ),
-                ),
+                      )
+                    : ProtectedVimeoView(
+                        grant: _playbackGrant,
+                        session: _session!,
+                      ),
               ),
             ),
             if (showSampleControls) ...[

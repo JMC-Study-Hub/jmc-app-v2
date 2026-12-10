@@ -1,0 +1,215 @@
+import 'dart:async';
+
+// ignore: deprecated_member_use
+import 'package:flutter/material.dart';
+
+import '../accounts_contract/accounts_endpoints.dart';
+import '../courses_contract/course_responses.dart';
+import '../courses_repository/session_courses_repository.dart';
+
+class AuthenticatedMyLearning extends StatefulWidget {
+  const AuthenticatedMyLearning({
+    super.key,
+    required this.repository,
+    required this.active,
+    this.onSignIn,
+    this.onBrowseCourses,
+    this.courseActions,
+    this.resumeOnly = false,
+    this.onOpenCourse,
+  });
+
+  final SessionCoursesRepository repository;
+  final bool active;
+  final VoidCallback? onSignIn;
+  final VoidCallback? onBrowseCourses;
+  final Widget? Function(LearningCourseCard course)? courseActions;
+  final bool resumeOnly;
+  final Future<void> Function(LearningCourseCard)? onOpenCourse;
+
+  @override
+  State<AuthenticatedMyLearning> createState() =>
+      _AuthenticatedMyLearningState();
+}
+
+class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
+  int? _scope;
+  int _revision = 0;
+  int _page = 1;
+  bool _loading = false;
+  LearningResponse? _listing;
+  String? _failure;
+
+  @override
+  void initState() {
+    super.initState();
+    _attach();
+  }
+
+  void _attach() {
+    final session = widget.repository.session;
+    _scope = session.accountScope;
+    session.addListener(_sessionChanged);
+    if (widget.active && _scope != null) unawaited(_load(1));
+  }
+
+  @override
+  void didUpdateWidget(AuthenticatedMyLearning oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      oldWidget.repository.session.removeListener(_sessionChanged);
+      _clear();
+      _attach();
+    } else if (widget.active != oldWidget.active) {
+      _clear();
+      if (widget.active && _scope != null) unawaited(_load(1));
+    }
+  }
+
+  void _sessionChanged() {
+    if (!mounted) return;
+    final scope = widget.repository.session.accountScope;
+    if (scope == _scope) return;
+    setState(() {
+      _scope = scope;
+      _clear();
+    });
+    if (widget.active && scope != null) unawaited(_load(1));
+  }
+
+  void _clear() {
+    _revision++;
+    _page = 1;
+    _loading = false;
+    _listing = null;
+    _failure = null;
+  }
+
+  Future<void> _load(int page) async {
+    final scope = widget.repository.session.accountScope;
+    if (!widget.active || _loading || scope == null || scope != _scope) return;
+    final revision = ++_revision;
+    setState(() {
+      _page = page;
+      _loading = true;
+      _listing = null;
+      _failure = null;
+    });
+    final result = await widget.repository.learning(page: page);
+    if (!mounted ||
+        revision != _revision ||
+        scope != widget.repository.session.accountScope)
+      return;
+    setState(() {
+      _loading = false;
+      if (result case AccountsSuccess<LearningResponse>(:final data)) {
+        _listing = data;
+      } else {
+        _failure = result?.status == 503
+            ? 'My Learning is temporarily unavailable.'
+            : 'My Learning could not be loaded.';
+      }
+    });
+  }
+
+  Future<void> _openCourse(LearningCourseCard course) async {
+    await widget.onOpenCourse?.call(course);
+    if (mounted && widget.active) await _load(_page);
+  }
+
+  @override
+  void dispose() {
+    widget.repository.session.removeListener(_sessionChanged);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final session = widget.repository.session;
+    final signedIn = _scope != null && session.accountScope == _scope;
+    final listing = session.accessTokenExpired ? null : _listing;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (!signedIn) ...[
+          const Text('Sign in to view your courses.'),
+          if (widget.onSignIn != null)
+            FilledButton(
+              onPressed: widget.onSignIn,
+              child: const Text('Sign in'),
+            ),
+        ] else if (_loading)
+          const LinearProgressIndicator(semanticsLabel: 'Loading My Learning')
+        else if (listing == null) ...[
+          Semantics(
+            liveRegion: true,
+            child: Text(
+              _failure ?? 'Refresh My Learning to check your session.',
+            ),
+          ),
+          OutlinedButton(
+            onPressed: () => _load(_page),
+            child: const Text('Refresh My Learning'),
+          ),
+        ] else if (widget.resumeOnly) ...[
+          for (final course in listing.items)
+            if (widget.courseActions?.call(course) case final actions?) actions,
+        ] else ...[
+          if (listing.items.isEmpty)
+            const Text('No courses were returned on this page.'),
+          for (final course in listing.items)
+            Card(
+              child: Column(
+                children: [
+                  ListTile(
+                    title: Text(course.title),
+                    onTap: widget.onOpenCourse == null
+                        ? null
+                        : () => _openCourse(course),
+                    subtitle: course.categories.isEmpty
+                        ? null
+                        : Text(
+                            course.categories
+                                .map((term) => term.name)
+                                .join(', '),
+                          ),
+                  ),
+                  if (widget.courseActions?.call(course) case final actions?)
+                    actions,
+                ],
+              ),
+            ),
+          if (listing.items.isEmpty && widget.onBrowseCourses != null)
+            FilledButton(
+              onPressed: widget.onBrowseCourses,
+              child: const Text('Browse courses'),
+            ),
+          if (listing.pagination.totalPages > 1) ...[
+            Text(
+              'Candidate page ${listing.pagination.page} of ${listing.pagination.totalPages}',
+            ),
+            Wrap(
+              children: [
+                TextButton(
+                  onPressed: _page > 1 ? () => _load(_page - 1) : null,
+                  child: const Text('Previous page'),
+                ),
+                TextButton(
+                  onPressed:
+                      _page < listing.pagination.totalPages && _page < 500
+                      ? () => _load(_page + 1)
+                      : null,
+                  child: const Text('Next page'),
+                ),
+              ],
+            ),
+          ],
+          TextButton(
+            onPressed: () => _load(_page),
+            child: const Text('Refresh My Learning'),
+          ),
+        ],
+      ],
+    );
+  }
+}

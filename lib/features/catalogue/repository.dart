@@ -1,9 +1,20 @@
 import '../../app_config.dart';
 import '../../shared/json_client.dart';
 import 'course.dart';
+import 'course_details_metadata.dart';
 
 abstract interface class CourseRepository {
   Future<CourseCatalogue> fetch();
+}
+
+/// Optional native detail metadata from an injected reader.
+final class NativeCourseDetailsRepository {
+  const NativeCourseDetailsRepository(this._read);
+
+  final Future<Object?> Function(int courseId) _read;
+
+  Future<CourseDetailsMetadata?> fetch(int courseId) async =>
+      CourseDetailsMetadata.fromTutorJson(await _read(courseId));
 }
 
 class ControlledCatalogueRepository implements CourseRepository {
@@ -108,6 +119,10 @@ Map<String, Object?> _reviewedObject(Object? value, Set<String> keys) {
 }
 
 class FixtureCourseRepository implements CourseRepository {
+  // Explicit fixture classification. Catalogue price fields do not determine it.
+  static bool isPaidCourse(Course course) =>
+      course.id == 2 && course.slug == 'intro-to-biology';
+
   const FixtureCourseRepository();
 
   @override

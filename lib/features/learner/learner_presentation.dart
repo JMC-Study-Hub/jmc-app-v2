@@ -38,7 +38,7 @@ class MyLearningContent extends StatelessWidget {
         Text(
           simulationEnabled
               ? 'Sign in with a sample account to try My Learning.'
-              : 'Sign in to view your courses. Sign-in is coming soon.',
+              : 'Sign in to view your courses. Sign-in is currently unavailable.',
         ),
         FilledButton(onPressed: onSignIn, child: const Text('Sign in')),
       ],
@@ -88,46 +88,83 @@ class AccountContent extends StatelessWidget {
     this.fixtureSession,
     this.signOutNotice,
     this.onSignOut,
+    this.onLiveClassSchedule,
+    this.onOrderHistory,
+    this.controlledLocal = false,
+    this.guestDemo = false,
+    this.connected = false,
+    this.onSwitchAccount,
   });
 
   final LearnerPresentation presentation;
-  final VoidCallback onSignIn;
+  final VoidCallback? onSignIn;
   final VoidCallback onRegister;
   final ValueChanged<AccountDestination> onOpenDestination;
   final FixtureSessionPresentation? fixtureSession;
   final String? signOutNotice;
   final ValueChanged<bool>? onSignOut;
+  final VoidCallback? onLiveClassSchedule;
+  final VoidCallback? onOrderHistory;
+  final bool controlledLocal;
+  final bool guestDemo;
+  final bool connected;
+  final VoidCallback? onSwitchAccount;
 
   @override
   Widget build(BuildContext context) => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      if (fixtureSessionNotice(fixtureSession?.status) case final message?)
+      if ((connected ? null : fixtureSessionNotice(fixtureSession?.status))
+          case final message?)
         Semantics(liveRegion: true, child: Text(message)),
+      if (connected && fixtureSession?.status == FixtureSessionStatus.expired)
+        const Text('Your session needs to be refreshed.'),
+      if (connected &&
+          fixtureSession?.status ==
+              FixtureSessionStatus.reauthenticationRequired)
+        const Text('Sign in again to continue.'),
       if (signOutNotice case final message?)
         Semantics(liveRegion: true, child: Text(message)),
       if (presentation == LearnerPresentation.guest) ...[
-        Text(
-          fixtureSession == null
-              ? 'Guest account. Account features are coming soon.'
-              : 'Guest account',
-        ),
-        Wrap(
-          spacing: 8,
-          children: [
-            FilledButton(onPressed: onSignIn, child: const Text('Sign in')),
-            OutlinedButton(
-              onPressed: onRegister,
-              child: const Text('Register'),
-            ),
-          ],
-        ),
+        if (guestDemo)
+          const Text('Account actions are unavailable in Guest Mode.')
+        else ...[
+          Text(
+            fixtureSession == null
+                ? 'Guest account. Sign-in and registration are currently unavailable.'
+                : 'Guest account',
+          ),
+          Wrap(
+            spacing: 8,
+            children: [
+              FilledButton(onPressed: onSignIn, child: const Text('Sign in')),
+              if (!controlledLocal && !connected)
+                OutlinedButton(
+                  onPressed: onRegister,
+                  child: const Text('Register'),
+                ),
+            ],
+          ),
+        ],
       ] else if (fixtureSession?.identity case final identity?) ...[
-        Text('Simulated account: ${identity.displayName}'),
+        Text(
+          connected
+              ? (fixtureSession?.status == FixtureSessionStatus.expired
+                    ? 'Session expired'
+                    : identity.displayName)
+              : controlledLocal
+              ? '${identity.displayName} (ID ${identity.id})'
+              : 'Simulated account: ${identity.displayName}',
+        ),
         OutlinedButton(
           onPressed: onSignOut == null ? null : () => onSignOut!(false),
           child: const Text('Sign out'),
         ),
+        if (onSwitchAccount != null)
+          TextButton(
+            onPressed: onSwitchAccount,
+            child: const Text('Switch account'),
+          ),
       ] else ...[
         Text(
           presentation == LearnerPresentation.registered
@@ -137,12 +174,26 @@ class AccountContent extends StatelessWidget {
       ],
       for (final destination in AccountDestination.values)
         if (!destination.requiresLearner ||
-            presentation != LearnerPresentation.guest)
+            (!controlledLocal &&
+                !guestDemo &&
+                presentation != LearnerPresentation.guest))
           ListTile(
             title: Text(destination.title),
             trailing: const Icon(Icons.chevron_right),
             onTap: () => onOpenDestination(destination),
           ),
+      if (onOrderHistory != null)
+        ListTile(
+          title: const Text('Order History'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onOrderHistory,
+        ),
+      if (onLiveClassSchedule != null)
+        ListTile(
+          title: const Text('Live class schedule'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: onLiveClassSchedule,
+        ),
     ],
   );
 }

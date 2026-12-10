@@ -445,8 +445,7 @@ class _FixtureRegistrationState
   final _choices = <String, bool>{};
   _RegistrationSample _sample = _RegistrationSample.pending;
   bool _matchingConfirmation = false;
-  bool _pendingVerification = false;
-  bool _deliveryUncertain = false;
+  ({String identifier, bool deliveryUncertain})? _verification;
 
   @override
   void initState() {
@@ -470,10 +469,7 @@ class _FixtureRegistrationState
 
   Future<void> _register() => runFixture(() async {
     final options = _options;
-    if (options == null ||
-        !options.nativeRegistration ||
-        _deliveryUncertain ||
-        _pendingVerification)
+    if (options == null || !options.nativeRegistration || _verification != null)
       return;
     if (!_matchingConfirmation) {
       notice = 'The sample passwords must match.';
@@ -483,12 +479,13 @@ class _FixtureRegistrationState
       notice = 'Accept the required terms to continue.';
       return;
     }
+    final sample = _sample;
     final result = await widget.fixture._session.register(
       RegistrationRequest(
         firstName: 'Sample',
         lastName: 'Student',
-        email: _sample.email,
-        username: _sample.username,
+        email: sample.email,
+        username: sample.username,
         password: _samplePassword,
         passwordConfirmation: _samplePassword,
         consent: options.fields.isEmpty
@@ -500,30 +497,44 @@ class _FixtureRegistrationState
       ),
     );
     if (result is AccountsSuccess<RegistrationResponse>) {
-      _pendingVerification = true;
+      _verification = (identifier: sample.email, deliveryUncertain: false);
     } else if (result is AccountsApiFailure<RegistrationResponse> &&
         result.code == AccountsErrorCode.consentRequired) {
       await _loadOptions();
       notice ??= _fixtureError(result.code);
+    } else if (result is AccountsApiFailure<RegistrationResponse> &&
+        result.code == AccountsErrorCode.verificationDeliveryFailed) {
+      _verification = (identifier: sample.email, deliveryUncertain: true);
     } else {
-      _deliveryUncertain =
-          result is AccountsApiFailure<RegistrationResponse> &&
-          result.code == AccountsErrorCode.verificationDeliveryFailed;
       notice = _resultError(result);
     }
   });
 
   Future<void> _resend() => runFixture(() async {
-    final result = await widget.fixture._repository.send(
-      AccountsEndpoints.verificationResend,
-      VerificationResendRequest(
-        identifier: _sample.email,
-        password: _samplePassword,
-      ),
-    );
-    notice = result is AccountsSuccess<RecoveryResponse>
-        ? 'Simulated resend accepted. No email was sent.'
-        : _resultError(result);
+    final verification = _verification;
+    if (verification == null) return;
+    const unavailable =
+        'Verification resend is unavailable in this simulation. Try again later.';
+    try {
+      final result = await widget.fixture._repository.send(
+        AccountsEndpoints.verificationResend,
+        VerificationResendRequest(
+          identifier: verification.identifier,
+          password: _samplePassword,
+        ),
+      );
+      notice = switch (result) {
+        AccountsSuccess<RecoveryResponse>() =>
+          'Simulated resend accepted. No email was sent.',
+        AccountsApiFailure<RecoveryResponse>(
+          code: AccountsErrorCode.rateLimited,
+        ) =>
+          _fixtureError(AccountsErrorCode.rateLimited),
+        _ => unavailable,
+      };
+    } on AccountsFixtureOffline {
+      notice = unavailable;
+    }
   });
 
   void _backToLogin() {
@@ -551,33 +562,44 @@ class _FixtureRegistrationState
         const Text(_simulationDisclosure),
         if (options != null && !options.nativeRegistration)
           Text(_fixtureError(AccountsErrorCode.useWebsiteRegistration)),
-        if (_pendingVerification) ...[
+        if (_verification case final verification?) ...[
+          Text(
+            'Account verification',
+            style: Theme.of(context).textTheme.titleLarge,
+          ),
           Semantics(
             liveRegion: true,
-            child: const Text('Verification required in this simulation.'),
+            child: Text(
+              verification.deliveryUncertain
+                  ? _fixtureError(AccountsErrorCode.verificationDeliveryFailed)
+                  : 'Verification required in this simulation.',
+            ),
           ),
+          Text('Sample email: ${verification.identifier}'),
           const Text(
-            'Actual verification uses the link in the website email. No account was created and no email was sent here.',
+            'Actual verification uses the link in the website email. After verifying on the website, return to sign in. This simulation sends no email.',
           ),
           FilledButton(
             onPressed: busy ? null : _resend,
             child: const Text('Simulate verification resend'),
           ),
-        ] else if (options != null &&
-            options.nativeRegistration &&
-            !_deliveryUncertain) ...[
-          DropdownButton<_RegistrationSample>(
-            isExpanded: true,
-            value: _sample,
-            onChanged: busy
-                ? null
-                : (value) {
-                    if (value != null) setState(() => _sample = value);
-                  },
-            items: [
-              for (final sample in _RegistrationSample.values)
-                DropdownMenuItem(value: sample, child: Text(sample.label)),
-            ],
+        ] else if (options != null && options.nativeRegistration) ...[
+          Semantics(
+            label: 'Sample registration account',
+            child: DropdownButton<_RegistrationSample>(
+              isExpanded: true,
+              itemHeight: null,
+              value: _sample,
+              onChanged: busy
+                  ? null
+                  : (value) {
+                      if (value != null) setState(() => _sample = value);
+                    },
+              items: [
+                for (final sample in _RegistrationSample.values)
+                  DropdownMenuItem(value: sample, child: Text(sample.label)),
+              ],
+            ),
           ),
           const Text('First name: Sample'),
           const Text('Last name: Student'),
@@ -669,18 +691,25 @@ class _SampleIdentifier extends StatelessWidget {
   final ValueChanged<bool>? onChanged;
 
   @override
-  Widget build(BuildContext context) => DropdownButton<bool>(
-    isExpanded: true,
-    value: unmatched,
-    items: const [
-      DropdownMenuItem(value: false, child: Text('Sample student')),
-      DropdownMenuItem(value: true, child: Text('Unmatched sample identifier')),
-    ],
-    onChanged: onChanged == null
-        ? null
-        : (value) {
-            if (value != null) onChanged!(value);
-          },
+  Widget build(BuildContext context) => Semantics(
+    label: 'Sample account identifier',
+    child: DropdownButton<bool>(
+      isExpanded: true,
+      itemHeight: null,
+      value: unmatched,
+      items: const [
+        DropdownMenuItem(value: false, child: Text('Sample student')),
+        DropdownMenuItem(
+          value: true,
+          child: Text('Unmatched sample identifier'),
+        ),
+      ],
+      onChanged: onChanged == null
+          ? null
+          : (value) {
+              if (value != null) onChanged!(value);
+            },
+    ),
   );
 }
 

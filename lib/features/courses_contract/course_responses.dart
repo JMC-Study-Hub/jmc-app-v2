@@ -79,6 +79,30 @@ typedef CurriculumResponse = ({
   num progressPercent,
 });
 
+typedef LearningProgress = ({int completedItems, int totalItems, num percent});
+typedef LocalCurriculumTopic = ({
+  int id,
+  String title,
+  List<CurriculumItem> items,
+});
+typedef LocalCurriculumResponse = ({
+  CurriculumResponse curriculum,
+  List<LocalCurriculumTopic> topics,
+  LearningProgress progress,
+});
+
+typedef LocalCourseCompletion = ({
+  int courseId,
+  bool completed,
+  bool canComplete,
+  LearningProgress progress,
+});
+
+bool isAccessibleReading(CurriculumItem item) =>
+    item.type == CourseItemType.lesson &&
+    item.accessible &&
+    item.mobileAvailable;
+
 typedef EntitlementResponse = ({int courseId, bool entitled, String? reason});
 
 typedef ProtectedLessonResponse = ({
@@ -88,3 +112,44 @@ typedef ProtectedLessonResponse = ({
   String contentHtml,
   bool completed,
 });
+
+enum EnrollmentStatus { enrolled }
+
+typedef EnrollmentResponse = ({
+  int courseId,
+  EnrollmentStatus enrollmentStatus,
+});
+typedef LearningCourseCard = ({
+  int id,
+  String title,
+  String slug,
+  String? thumbnailUrl,
+  List<CourseTerm> categories,
+  List<CourseTerm> tags,
+  CoursePricing? pricing,
+});
+typedef LearningPagination = ({
+  int page,
+  int perPage,
+  int totalItems,
+  int totalPages,
+  bool countsAreCandidates,
+});
+typedef LearningResponse = ({
+  List<LearningCourseCard> items,
+  LearningPagination pagination,
+});
+typedef PublicCatalogueResponse = LearningResponse;
+
+typedef LessonCompletionResponse = ({
+  int lessonId,
+  int courseId,
+  bool completed,
+});
+typedef CourseCompletionStatus = ({
+  int courseId,
+  bool completed,
+  bool canComplete,
+  String? reason,
+});
+typedef CourseCompletionResponse = ({int courseId, bool completed});

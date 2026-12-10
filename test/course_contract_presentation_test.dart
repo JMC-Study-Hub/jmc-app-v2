@@ -41,10 +41,16 @@ Future<void> _largeViewport(WidgetTester tester) async {
 
 void main() {
   testWidgets(
-    'default fixture maps ordered topics and inert lesson and quiz rows',
+    'explicit fixture maps ordered topics and inert lesson and quiz rows',
     (tester) async {
       await _largeViewport(tester);
-      app.main();
+      await tester.pumpWidget(
+        const app.JmcApp(
+          repository: FixtureCourseRepository(),
+          source: CatalogueSource.fixture,
+          contractFixtures: courseContractFixtures,
+        ),
+      );
       await tester.pumpAndSettle();
       await _openAlgebra(tester);
 

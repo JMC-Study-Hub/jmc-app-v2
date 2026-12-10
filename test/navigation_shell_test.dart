@@ -1,7 +1,9 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
+import 'package:jmc_app_v2/features/catalogue/cached_catalogue_repository.dart';
 import 'package:jmc_app_v2/features/catalogue/course_contract_fixtures.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
@@ -19,6 +21,22 @@ class _CountingFixtureRepository implements CourseRepository {
     loads++;
     return const FixtureCourseRepository().fetch();
   }
+}
+
+List<String> _captureClipboard(WidgetTester tester) {
+  final copied = <String>[];
+  final messenger = tester.binding.defaultBinaryMessenger;
+  messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+    if (call.method == 'Clipboard.setData') {
+      final arguments = call.arguments as Map<Object?, Object?>;
+      copied.add(arguments['text'] as String);
+    }
+    return null;
+  });
+  addTearDown(() {
+    messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+  return copied;
 }
 
 Future<void> _select(WidgetTester tester, String label) async {
@@ -309,7 +327,7 @@ void main() {
     );
   }
 
-  testWidgets('guest Home opens an empty notification screen by default', (
+  testWidgets('guest Home shows notification availability by default', (
     tester,
   ) async {
     app.main();
@@ -319,7 +337,10 @@ void main() {
     await tester.tap(entry);
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Notifications'), findsOneWidget);
-    expect(find.text('No notifications yet.'), findsOneWidget);
+    expect(
+      find.text('Notifications are currently unavailable.'),
+      findsOneWidget,
+    );
     expect(find.byType(Card), findsNothing);
     await _platformBack(tester);
     expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
@@ -327,7 +348,7 @@ void main() {
   });
 
   testWidgets(
-    'registered Home opens synthetic notifications with inert cards',
+    'fixture notifications can be marked as read and retain state on reopening',
     (tester) async {
       final repository = _CountingFixtureRepository();
       await tester.pumpWidget(
@@ -351,6 +372,16 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.widgetWithText(AppBar, 'Notifications'), findsOneWidget);
       }
+      expect(find.text('Unread'), findsOneWidget);
+      expect(find.text('Read'), findsOneWidget);
+      await tester.tap(find.text('Mark as read'));
+      await tester.pumpAndSettle();
+      expect(find.text('Unread'), findsNothing);
+      expect(find.text('Read'), findsNWidgets(2));
+      await _platformBack(tester);
+      await tester.tap(find.byTooltip('Notifications'));
+      await tester.pumpAndSettle();
+      expect(find.text('Read'), findsNWidgets(2));
       await _platformBack(tester);
       expect(
         find.text('Welcome back. Explore the course catalogue.'),
@@ -395,7 +426,9 @@ void main() {
       await tester.pumpAndSettle();
       await _select(tester, 'My Learning');
       expect(
-        find.text('Sign in to view your courses. Sign-in is coming soon.'),
+        find.text(
+          'Sign in to view your courses. Sign-in is currently unavailable.',
+        ),
         findsOneWidget,
       );
       final signIn = find.widgetWithText(FilledButton, 'Sign in');
@@ -408,7 +441,9 @@ void main() {
 
       await _select(tester, 'Account');
       expect(
-        find.text('Guest account. Account features are coming soon.'),
+        find.text(
+          'Guest account. Sign-in and registration are currently unavailable.',
+        ),
         findsOneWidget,
       );
       await tester.tap(signIn);
@@ -440,10 +475,7 @@ void main() {
     await tester.tap(signIn);
     await tester.pumpAndSettle();
 
-    expect(
-      find.text('Authentication is unavailable in this development fixture.'),
-      findsOneWidget,
-    );
+    expect(find.text('Sign-in is currently unavailable.'), findsOneWidget);
     expect(find.byType(EditableText), findsNothing);
     final placeholders = tester.widgetList<InputDecorator>(
       find.byType(InputDecorator),
@@ -665,6 +697,8 @@ void main() {
   testWidgets('guest can open support without profile or settings access', (
     tester,
   ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1000));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
     final repository = _CountingFixtureRepository();
     await tester.pumpWidget(
       app.JmcApp(repository: repository, source: CatalogueSource.fixture),
@@ -675,12 +709,27 @@ void main() {
     await tester.tap(find.widgetWithText(ListTile, 'Help and Support'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Help and Support'), findsOneWidget);
-    expect(
-      find.text(
-        'Verified support contact details are unavailable in this offline fixture.',
-      ),
-      findsOneWidget,
-    );
+    expect(find.text('support@jmcstudyhub.com'), findsOneWidget);
+    expect(find.text('+91 82986 28674'), findsNWidgets(2));
+    expect(find.textContaining('Tiger Chowk, Shatabdipuram'), findsOneWidget);
+    expect(find.textContaining('Mr. Shyam Sundar'), findsOneWidget);
+    final clipboard = _captureClipboard(tester);
+    for (final label in [
+      'Copy support email',
+      'Copy telephone number',
+      'Copy WhatsApp link',
+    ]) {
+      await tester.tap(find.byTooltip(label));
+      await tester.pumpAndSettle();
+    }
+    expect(clipboard, [
+      'support@jmcstudyhub.com',
+      '+918298628674',
+      'https://wa.me/918298628674',
+    ]);
+    await tester.tap(find.text('Account and sign-in'));
+    await tester.pumpAndSettle();
+    expect(find.text('Where can I start password recovery?'), findsOneWidget);
     await _platformBack(tester);
     expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
@@ -688,7 +737,7 @@ void main() {
     expect(repository.loads, 0);
   });
 
-  testWidgets('guest can open legal and policy entries stay inactive', (
+  testWidgets('guest can copy official policy references pending V2 approval', (
     tester,
   ) async {
     await tester.pumpWidget(
@@ -701,13 +750,26 @@ void main() {
     await tester.tap(find.widgetWithText(ListTile, 'Legal and Privacy'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Legal and Privacy'), findsOneWidget);
-    for (final policy in ['Privacy Policy', 'Terms of Use']) {
-      final entry = find.widgetWithText(ListTile, policy);
-      expect(tester.widget<ListTile>(entry).enabled, isFalse);
-      expect(tester.widget<ListTile>(entry).onTap, isNull);
-      await tester.tap(entry);
-    }
+    expect(find.text('Application disclosures'), findsOneWidget);
+    expect(
+      find.text('Paid courses are purchased on the website.'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('Approval for V2 is pending'), findsOneWidget);
+    expect(find.textContaining('references Proctur'), findsOneWidget);
+    expect(
+      find.text('https://jmcstudyhub.com/privacy-policy/'),
+      findsOneWidget,
+    );
+    expect(
+      find.text('https://jmcstudyhub.com/terms-of-service/'),
+      findsOneWidget,
+    );
+    final copied = _captureClipboard(tester);
+    await tester.tap(find.byTooltip('Copy privacy policy link'));
     await tester.pumpAndSettle();
+    expect(copied, ['https://jmcstudyhub.com/privacy-policy/']);
+    expect(find.text('Copied to clipboard.'), findsOneWidget);
     expect(find.widgetWithText(AppBar, 'Legal and Privacy'), findsOneWidget);
     await _platformBack(tester);
     expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
@@ -741,15 +803,42 @@ void main() {
   });
 
   testWidgets(
-    'default entry opens guest Home and Browse courses opens fixtures',
+    'default Home, category browsing and details use the saved actual catalogue',
     (tester) async {
-      app.main();
+      await tester.binding.setSurfaceSize(const Size(800, 1150));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const asset = 'assets/catalogue/jmc_catalogue_snapshot.json';
+      final savedAsset = await tester.runAsync(
+        () => rootBundle.loadString(asset, cache: false),
+      );
+      expect(savedAsset, isNotNull);
+      await tester.pumpWidget(
+        app.JmcApp(
+          source: AppConfig.fromEnvironment().catalogueSource,
+          repository: CachedCatalogueRepository(
+            readCache: () async => null,
+            readBundledSnapshot: () async => savedAsset!,
+          ),
+        ),
+      );
       await tester.pumpAndSettle();
 
       expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
       expect(find.text('JMC Study Hub'), findsOneWidget);
       expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
-      expect(find.text('Synthetic promotion'), findsOneWidget);
+      expect(find.text('Synthetic promotion'), findsNothing);
+      expect(find.text('Discover New Courses'), findsOneWidget);
+      expect(find.text('Saved JMC Study Hub catalogue'), findsOneWidget);
+      expect(
+        find.widgetWithText(ActionChip, 'AI & Creativity'),
+        findsOneWidget,
+      );
+      expect(
+        find.text(
+          'UGC NET Mass Communication & Journalism Full Course (English Version)',
+        ),
+        findsOneWidget,
+      );
       expect(find.text('My Enrolled Courses'), findsNothing);
       expect(find.text('Continue Learning'), findsNothing);
       expect(
@@ -759,15 +848,38 @@ void main() {
       expect(find.byType(TextFormField), findsNothing);
       expect(find.text('Send one catalogue request'), findsNothing);
 
-      await tester.tap(find.widgetWithText(FilledButton, 'Browse courses'));
+      await tester.tap(find.widgetWithText(ActionChip, 'AI & Creativity'));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(AppBar, 'Course catalogue'), findsOneWidget);
       expect(
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         1,
       );
-      expect(find.text('Fixture data'), findsOneWidget);
-      expect(find.text('Algebra & Functions'), findsOneWidget);
+      expect(find.text('Saved JMC Study Hub catalogue'), findsOneWidget);
+      expect(find.text('Algebra & Functions'), findsNothing);
+      final course = find.text(
+        'Canva Design Mastery: 50+ Creative Projects | Full Course',
+      );
+      expect(course, findsOneWidget);
+      await tester.enterText(find.byType(TextFormField), 'Canva');
+      await tester.pumpAndSettle();
+      expect(find.textContaining('HeyGen AI'), findsNothing);
+      await tester.tap(course);
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Course details'), findsOneWidget);
+      expect(course, findsOneWidget);
+      expect(
+        find.text('Description is unavailable in the catalogue.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('Curriculum unavailable for this course.'),
+        findsOneWidget,
+      );
+      expect(
+        find.text('You can purchase this course on our website.'),
+        findsNothing,
+      );
       expect(find.byType(Image), findsNothing);
     },
   );
@@ -899,16 +1011,26 @@ void main() {
       await _select(tester, 'Tests');
       expect(find.widgetWithText(AppBar, 'Tests'), findsOneWidget);
       expect(find.text('Coming Soon'), findsOneWidget);
+      expect(
+        find.text('Practice tests are currently unavailable.'),
+        findsOneWidget,
+      );
+      expect(find.byType(FilledButton), findsNothing);
+      expect(find.byType(OutlinedButton), findsNothing);
       await _select(tester, 'My Learning');
       expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
       expect(
-        find.text('Sign in to view your courses. Sign-in is coming soon.'),
+        find.text(
+          'Sign in to view your courses. Sign-in is currently unavailable.',
+        ),
         findsOneWidget,
       );
       await _select(tester, 'Account');
       expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
       expect(
-        find.text('Guest account. Account features are coming soon.'),
+        find.text(
+          'Guest account. Sign-in and registration are currently unavailable.',
+        ),
         findsOneWidget,
       );
       expect(repository.loads, 0);
@@ -966,7 +1088,45 @@ void main() {
         tester.widget<EditableText>(find.byType(EditableText)).controller.text,
         'biology',
       );
+      expect(tester.testTextInput.isVisible, isFalse);
+      await _platformBack(tester);
+      expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+      await _select(tester, 'Courses');
+      expect(tester.widget<ChoiceChip>(science).selected, isTrue);
+      expect(
+        tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+        'biology',
+      );
       expect(repository.loads, 1);
     },
   );
+
+  testWidgets('Reduce Motion removes page and tab transition durations', (
+    tester,
+  ) async {
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pumpWidget(
+      const app.JmcApp(
+        repository: FixtureCourseRepository(),
+        source: CatalogueSource.fixture,
+      ),
+    );
+    expect(
+      tester
+          .widget<NavigationBar>(find.byType(NavigationBar))
+          .animationDuration,
+      Duration.zero,
+    );
+    await tester.tap(find.byTooltip('Notifications'));
+    await tester.pumpAndSettle();
+    final route =
+        ModalRoute.of(tester.element(find.text('No notifications yet.')))!
+            as MaterialPageRoute<void>;
+    expect(route.transitionDuration, Duration.zero);
+    expect(route.reverseTransitionDuration, Duration.zero);
+    await _platformBack(tester);
+    expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+  });
 }

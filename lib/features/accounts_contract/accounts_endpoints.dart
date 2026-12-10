@@ -39,7 +39,12 @@ final class AccountsEndpoint<Request extends AccountsRequest, Response> {
   }
 
   AccountsResult<Response> parse({required int status, required String json}) =>
-      _parse(status, json, successStatus, _decode);
+      _parseJson(status, json, successStatus, _decode);
+
+  AccountsResult<Response> parseDecoded({
+    required int status,
+    required Object? payload,
+  }) => _parse(status, payload, successStatus, _decode);
 }
 
 abstract final class AccountsEndpoints {
@@ -50,6 +55,15 @@ abstract final class AccountsEndpoints {
         _bootstrap,
         hasBody: false,
       );
+  static AccountsEndpoint<NoAccountsBody, BootstrapResponse> bootstrapForOrigin(
+    Uri origin,
+  ) => AccountsEndpoint<NoAccountsBody, BootstrapResponse>._(
+    bootstrap.method,
+    bootstrap.path,
+    (fields) => _bootstrap(fields, additionalWebsiteOrigin: origin.origin),
+    hasBody: false,
+  );
+
   static const loginOptions = AccountsEndpoint<NoAccountsBody, LoginOptions>._(
     AccountsMethod.get,
     '/auth/login/options',
@@ -219,7 +233,7 @@ final class InvalidAccountsResponse<T> extends AccountsResult<T> {
   final InvalidAccountsResponseKind kind;
 }
 
-AccountsResult<T> _parse<T>(
+AccountsResult<T> _parseJson<T>(
   int status,
   String json,
   int successStatus,
@@ -235,7 +249,15 @@ AccountsResult<T> _parse<T>(
       InvalidAccountsResponseKind.nonJson,
     );
   }
+  return _parse(status, value, successStatus, decode);
+}
 
+AccountsResult<T> _parse<T>(
+  int status,
+  Object? value,
+  int successStatus,
+  T Function(_Fields) decode,
+) {
   String? requestId;
   try {
     final fields = _Fields(value);
@@ -349,7 +371,10 @@ class _Fields {
   }
 }
 
-BootstrapResponse _bootstrap(_Fields fields) {
+BootstrapResponse _bootstrap(
+  _Fields fields, {
+  String? additionalWebsiteOrigin,
+}) {
   final features = fields.object('features');
   return (
     apiVersion: fields.fixed('api_version', '1', '1'),
@@ -362,18 +387,29 @@ BootstrapResponse _bootstrap(_Fields fields) {
       'native_candidate' => RegistrationMode.nativeCandidate,
       _ => throw const FormatException(),
     },
-    registrationUrl: _websiteUrl(fields, 'registration_url'),
-    recoveryUrl: _websiteUrl(fields, 'recovery_url'),
+    registrationUrl: _websiteUrl(
+      fields,
+      'registration_url',
+      additionalOrigin: additionalWebsiteOrigin,
+    ),
+    recoveryUrl: _websiteUrl(
+      fields,
+      'recovery_url',
+      additionalOrigin: additionalWebsiteOrigin,
+    ),
   );
 }
 
-String? _websiteUrl(_Fields fields, String key) {
+String? _websiteUrl(_Fields fields, String key, {String? additionalOrigin}) {
   final value = fields.read<String?>(key);
   if (value == null) return null;
   final uri = Uri.tryParse(value);
   if (uri == null ||
       uri.scheme != 'https' ||
-      uri.host != 'staging.jmcstudyhub.com') {
+      (uri.host != 'staging.jmcstudyhub.com' &&
+          (additionalOrigin == null ||
+              !uri.hasAuthority ||
+              uri.origin != additionalOrigin))) {
     throw const FormatException();
   }
   return value;

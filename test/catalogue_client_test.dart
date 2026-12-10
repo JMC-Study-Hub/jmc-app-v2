@@ -70,16 +70,19 @@ void main() {
     },
   );
 
-  test('configuration defaults to fixture and pins the production page', () {
-    expect(
-      AppConfig.fromEnvironment().catalogueSource,
-      CatalogueSource.fixture,
-    );
-    expect(
-      AppConfig.productionCatalogueUri.toString(),
-      'https://jmcstudyhub.com/wp-json/tutor/v1/courses?paged=1',
-    );
-  });
+  test(
+    'configuration defaults to the saved catalogue and pins the historical page',
+    () {
+      expect(
+        AppConfig.fromEnvironment().catalogueSource,
+        CatalogueSource.cached,
+      );
+      expect(
+        AppConfig.productionCatalogueUri.toString(),
+        'https://jmcstudyhub.com/wp-json/tutor/v1/courses?paged=1',
+      );
+    },
+  );
 
   test('sends one anonymous JSON GET and reads the response', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);

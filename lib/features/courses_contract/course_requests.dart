@@ -1,0 +1,211 @@
+import 'course_fixture_adapter.dart';
+import 'course_responses.dart';
+
+enum CoursesOperation {
+  outline,
+  preview,
+  entitlement,
+  enroll,
+  learning,
+  curriculum,
+  protectedLesson,
+  completeLesson,
+  completion,
+  completeCourse;
+
+  bool get requiresActor => this != outline && this != preview;
+  bool get isWrite =>
+      this == enroll || this == completeLesson || this == completeCourse;
+}
+
+typedef CoursesFixtureKey = ({
+  CoursesOperation operation,
+  int? courseId,
+  int? lessonId,
+  int? page,
+  int? perPage,
+});
+
+/// The course context on lesson routes only validates the response.
+final class CoursesRequest<T> {
+  CoursesRequest._(
+    this.operation,
+    this.path,
+    this._parse, {
+    this.courseId,
+    this.lessonId,
+    this.page,
+    this.perPage,
+  }) {
+    for (final id in [courseId, lessonId]) {
+      if (id != null && (id < 1 || id > 9999999999)) {
+        throw ArgumentError('Invalid Courses path ID');
+      }
+    }
+  }
+
+  static const namespace = '/wp-json/jmc-mobile/v1';
+
+  final CoursesOperation operation;
+  final String path;
+  final int? courseId;
+  final int? lessonId;
+  final int? page;
+  final int? perPage;
+  final CoursesResult<T> Function(CoursesFixtureAdapter) _parse;
+
+  String get method => operation.isWrite ? 'POST' : 'GET';
+  String get route => '$namespace$path';
+  Never? get body => null;
+  Map<String, String> get query =>
+      page == null ? const {} : {'page': '$page', 'per_page': '$perPage'};
+
+  CoursesFixtureKey get fixtureKey => (
+    operation: operation,
+    courseId: courseId,
+    lessonId: lessonId,
+    page: page,
+    perPage: perPage,
+  );
+
+  CoursesResult<T> parseDecoded(int status, Object? payload) =>
+      _parse(CoursesFixtureAdapter.decoded(status, payload));
+
+  CoursesResult<T> parse(CoursesFixtureResponse response) =>
+      _parse(CoursesFixtureAdapter(response));
+}
+
+abstract final class CoursesRequests {
+  static CoursesRequest<LocalCurriculumResponse> localCurriculum(
+    int courseId,
+  ) => CoursesRequest._(
+    CoursesOperation.curriculum,
+    '/courses/$courseId/curriculum',
+    (adapter) => adapter.localCurriculum(courseId: courseId),
+    courseId: courseId,
+  );
+
+  static CoursesRequest<ProtectedLessonResponse> localReadingLesson(
+    int courseId,
+    int lessonId,
+  ) => CoursesRequest._(
+    CoursesOperation.protectedLesson,
+    '/lessons/$lessonId',
+    (adapter) =>
+        adapter.localReadingLesson(courseId: courseId, lessonId: lessonId),
+    courseId: courseId,
+    lessonId: lessonId,
+  );
+
+  static CoursesRequest<LocalCourseCompletion> localCompletion(
+    int courseId, {
+    bool submit = false,
+  }) => CoursesRequest._(
+    submit ? CoursesOperation.completeCourse : CoursesOperation.completion,
+    '/courses/$courseId/${submit ? 'complete' : 'completion'}',
+    (adapter) => adapter.localCourseCompletion(
+      courseId: courseId,
+      confirmedWrite: submit,
+    ),
+    courseId: courseId,
+  );
+
+  static CoursesRequest<PublicOutlineResponse> outline(int courseId) =>
+      CoursesRequest._(
+        CoursesOperation.outline,
+        '/courses/$courseId/public-outline',
+        (adapter) => adapter.outline(courseId: courseId),
+        courseId: courseId,
+      );
+
+  static CoursesRequest<ReadingPreviewResponse> preview(
+    int courseId,
+    int lessonId,
+  ) => CoursesRequest._(
+    CoursesOperation.preview,
+    '/lessons/$lessonId/preview',
+    (adapter) => adapter.preview(courseId: courseId, lessonId: lessonId),
+    courseId: courseId,
+    lessonId: lessonId,
+  );
+
+  static CoursesRequest<EntitlementResponse> entitlement(int courseId) =>
+      CoursesRequest._(
+        CoursesOperation.entitlement,
+        '/courses/$courseId/entitlement',
+        (adapter) => adapter.entitlement(courseId: courseId),
+        courseId: courseId,
+      );
+
+  static CoursesRequest<EnrollmentResponse> enroll(int courseId) =>
+      CoursesRequest._(
+        CoursesOperation.enroll,
+        '/courses/$courseId/enroll',
+        (adapter) => adapter.enroll(courseId: courseId),
+        courseId: courseId,
+      );
+
+  static CoursesRequest<LearningResponse> learning({
+    int page = 1,
+    int perPage = 20,
+  }) {
+    if (page < 1 || page > 500 || perPage < 1 || perPage > 50) {
+      throw ArgumentError('Invalid Courses learning pagination');
+    }
+    return CoursesRequest._(
+      CoursesOperation.learning,
+      '/learning',
+      (adapter) => adapter.learning(page: page, perPage: perPage),
+      page: page,
+      perPage: perPage,
+    );
+  }
+
+  static CoursesRequest<CurriculumResponse> curriculum(int courseId) =>
+      CoursesRequest._(
+        CoursesOperation.curriculum,
+        '/courses/$courseId/curriculum',
+        (adapter) => adapter.curriculum(courseId: courseId),
+        courseId: courseId,
+      );
+
+  static CoursesRequest<ProtectedLessonResponse> protectedLesson(
+    int courseId,
+    int lessonId,
+  ) => CoursesRequest._(
+    CoursesOperation.protectedLesson,
+    '/lessons/$lessonId',
+    (adapter) =>
+        adapter.protectedLesson(courseId: courseId, lessonId: lessonId),
+    courseId: courseId,
+    lessonId: lessonId,
+  );
+
+  static CoursesRequest<LessonCompletionResponse> completeLesson(
+    int courseId,
+    int lessonId,
+  ) => CoursesRequest._(
+    CoursesOperation.completeLesson,
+    '/lessons/$lessonId/complete',
+    (adapter) => adapter.completeLesson(courseId: courseId, lessonId: lessonId),
+    courseId: courseId,
+    lessonId: lessonId,
+  );
+
+  static CoursesRequest<CourseCompletionStatus> completion(int courseId) =>
+      CoursesRequest._(
+        CoursesOperation.completion,
+        '/courses/$courseId/completion',
+        (adapter) => adapter.completion(courseId: courseId),
+        courseId: courseId,
+      );
+
+  static CoursesRequest<CourseCompletionResponse> completeCourse(
+    int courseId,
+  ) => CoursesRequest._(
+    CoursesOperation.completeCourse,
+    '/courses/$courseId/complete',
+    (adapter) => adapter.completeCourse(courseId: courseId),
+    courseId: courseId,
+  );
+}

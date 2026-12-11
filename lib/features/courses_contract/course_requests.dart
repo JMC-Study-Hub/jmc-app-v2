@@ -148,6 +148,7 @@ abstract final class CoursesRequests {
   static CoursesRequest<LearningResponse> learning({
     int page = 1,
     int perPage = 20,
+    bool countsAreCandidates = true,
   }) {
     if (page < 1 || page > 500 || perPage < 1 || perPage > 50) {
       throw ArgumentError('Invalid Courses learning pagination');
@@ -155,7 +156,11 @@ abstract final class CoursesRequests {
     return CoursesRequest._(
       CoursesOperation.learning,
       '/learning',
-      (adapter) => adapter.learning(page: page, perPage: perPage),
+      (adapter) => adapter.learning(
+        page: page,
+        perPage: perPage,
+        countsAreCandidates: countsAreCandidates,
+      ),
       page: page,
       perPage: perPage,
     );

@@ -15,26 +15,48 @@ final class SessionCoursesRepository {
     required this.session,
     required this.origin,
     required JsonRequest request,
+    this.allowsStudent,
+    this.onLearningPage,
+    this.learningCountsAreCandidates = true,
   }) : _request = request;
 
   final FixtureSessionController session;
   final Uri origin;
   final JsonRequest _request;
+  final bool Function(int studentId)? allowsStudent;
+  final void Function(int scope, int page, LearningResponse data)?
+  onLearningPage;
+  final bool learningCountsAreCandidates;
 
-  Future<AccountsResult<LearningResponse>?> learning({int page = 1}) =>
-      session.readWithSession(
-        (token) => _read(CoursesRequests.learning(page: page), token),
-      );
+  bool get accountOutsideLearningScope {
+    final id = session.presentation.identity?.id;
+    return id != null && allowsStudent?.call(id) == false;
+  }
+
+  Future<AccountsResult<LearningResponse>?> learning({int page = 1}) async {
+    final scope = session.accountScope;
+    final result = await readProtected(
+      CoursesRequests.learning(
+        page: page,
+        countsAreCandidates: learningCountsAreCandidates,
+      ),
+    );
+    if (scope != null &&
+        scope == session.accountScope &&
+        result is AccountsSuccess<LearningResponse>) {
+      onLearningPage?.call(scope, page, result.data);
+    }
+    return result;
+  }
 
   Future<AccountsResult<EntitlementResponse>?> entitlement(int courseId) =>
-      session.readWithSession(
-        (token) => _read(CoursesRequests.entitlement(courseId), token),
-      );
+      readProtected(CoursesRequests.entitlement(courseId));
 
   Future<AccountsResult<T>?> readProtected<T>(CoursesRequest<T> request) {
     if (!request.operation.requiresActor || request.operation.isWrite) {
       throw ArgumentError('Expected an authenticated read.');
     }
+    if (accountOutsideLearningScope) return Future.value(null);
     return session.readWithSession((token) => _read(request, token));
   }
 
@@ -43,6 +65,7 @@ final class SessionCoursesRepository {
         request.operation != CoursesOperation.completeCourse) {
       throw ArgumentError('Expected a completion operation.');
     }
+    if (accountOutsideLearningScope) return Future.value(null);
     return session.writeWithSession((token) => _read(request, token));
   }
 

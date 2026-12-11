@@ -33,7 +33,7 @@ class HomePage extends StatelessWidget {
   final CourseCatalogue? catalogue;
   final Widget? catalogueStatus;
   final Widget? fixtureResume;
-  final VoidCallback onNotifications;
+  final VoidCallback? onNotifications;
   final VoidCallback onBrowse;
   final VoidCallback onSearch;
   final ValueChanged<String> onCategory;
@@ -62,11 +62,12 @@ class HomePage extends StatelessWidget {
                     style: theme.textTheme.headlineSmall,
                   ),
                 ),
-                IconButton(
-                  tooltip: 'Notifications',
-                  icon: const Icon(Icons.notifications_outlined),
-                  onPressed: onNotifications,
-                ),
+                if (onNotifications != null)
+                  IconButton(
+                    tooltip: 'Notifications',
+                    icon: const Icon(Icons.notifications_outlined),
+                    onPressed: onNotifications,
+                  ),
               ],
             ),
             Text(

@@ -20,6 +20,7 @@ enum AccountsFeature {
 typedef BootstrapResponse = ({
   String apiVersion,
   Map<AccountsFeature, bool> features,
+  Map<String, bool> additionalFeatures,
   RegistrationMode registrationMode,
   String? registrationUrl,
   String? recoveryUrl,
@@ -40,6 +41,7 @@ typedef RegistrationOptions = ({
   String consentVersion,
   bool nativeRegistration,
   String? registrationUrl,
+  bool? verificationRequired,
 });
 
 final class AccountIdentity {
@@ -71,7 +73,7 @@ final class SessionPair {
   final AccountIdentity user;
 }
 
-enum RegistrationStatus { verificationRequired }
+enum RegistrationStatus { verificationRequired, created }
 
 enum RecoveryStatus { accepted }
 

@@ -5,6 +5,7 @@ import '../../shared/debug_local_https_transport.dart';
 import '../catalogue/local_course_client.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
+import 'protected_learning_repository.dart';
 import 'session_courses_repository.dart';
 
 const localReadingLessonIds = {26541, 26542};
@@ -33,7 +34,7 @@ DebugLocalRoute _route(CoursesRequest<Object?> request) => (
   body: false,
 );
 
-final class LocalLearningRepository {
+final class LocalLearningRepository implements ProtectedLearningRepository {
   LocalLearningRepository(this.courses, {required this.completionEnabled}) {
     if (courses.origin.origin != 'https://$localCoursesHost') {
       throw ArgumentError('Protected learning is limited to LocalWP.');
@@ -43,6 +44,15 @@ final class LocalLearningRepository {
   final SessionCoursesRepository courses;
   final bool completionEnabled;
   bool _submitting = false;
+
+  int get courseId => _courseId;
+  bool get controlledLocal => true;
+  bool get canRead => true;
+  bool get canReadProgress => true;
+  bool get canReadCompletion => true;
+  bool get canSubmitLesson => canSubmit;
+  bool get canSubmitCourse => canSubmit;
+  bool supportsLesson(int id) => localReadingLessonIds.contains(id);
 
   bool get canSubmit =>
       completionEnabled &&

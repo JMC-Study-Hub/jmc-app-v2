@@ -1,3 +1,6 @@
+import java.net.URI
+import java.util.Base64
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
@@ -11,10 +14,60 @@ val localDevelopmentTarget = flutterTarget == "lib/main_local_courses.dart" ||
     flutterTarget?.endsWith("/lib/main_local_courses.dart") == true
 val authenticatedTarget = flutterTarget == "lib/main_authenticated.dart" ||
     flutterTarget?.endsWith("/lib/main_authenticated.dart") == true
+val previewSigningTarget = remoteDemoTarget || authenticatedTarget
+
+val signingNames = listOf(
+    "JMC_DEMO_KEYSTORE", "JMC_DEMO_STORE_PASSWORD", "JMC_DEMO_KEY_ALIAS", "JMC_DEMO_KEY_PASSWORD"
+)
+val authenticatedSigningReady = signingNames.all {
+    providers.environmentVariable(it).orNull?.isNotBlank() == true
+}
 
 fun demoSigningValue(name: String): String =
     providers.environmentVariable(name).orNull?.takeIf { it.isNotBlank() }
-        ?: throw GradleException("The remote demo requires approved signing configuration ($name).")
+        ?: throw GradleException("The preview requires approved signing configuration ($name).")
+
+if (authenticatedTarget) {
+    val encodedDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
+    val verifyPreview = tasks.register("verifyAuthenticatedPreviewRelease") {
+        doLast {
+            val definitions = encodedDefines.split(',').filter { it.isNotEmpty() }.mapNotNull {
+                val parts = String(Base64.getDecoder().decode(it), Charsets.UTF_8).split('=', limit = 2)
+                if (parts.size == 2) parts[0] to parts[1] else null
+            }.groupBy({ it.first }, { it.second })
+            val supplied = definitions["JMC_AUTH_API_BASE"]?.singleOrNull()
+            val approved = definitions["JMC_APPROVED_AUTH_API_BASE"]?.singleOrNull()
+            val designatedPreview = definitions["JMC_AUTH_DESIGNATED_PREVIEW"]?.singleOrNull() == "true"
+            val base = supplied?.let { runCatching { URI(it) }.getOrNull() }
+            val host = base?.host?.lowercase()
+            if (base == null || host == null || supplied == null || approved == null ||
+                supplied.removeSuffix("/") != approved.removeSuffix("/") ||
+                base.scheme != "https" || base.userInfo != null ||
+                base.rawQuery != null || base.rawFragment != null ||
+                base.port !in -1..65535 || base.port == 0 ||
+                base.rawPath.removeSuffix("/") != "/wp-json/jmc-mobile/v1" ||
+                (if (designatedPreview) {
+                    host != "jmcstudyhub.com" || base.port !in setOf(-1, 443)
+                } else {
+                    host in setOf("jmcstudyhub.com", "www.jmcstudyhub.com")
+                }) ||
+                !host.contains('.') ||
+                !host.substringAfterLast('.').matches(Regex("[a-z][a-z0-9-]+")) ||
+                host.substringAfterLast('.') in setOf(
+                    "local", "localhost", "internal", "test", "invalid", "example", "onion"
+                )
+            ) {
+                throw GradleException("The User Mode Preview release requires an explicitly authorized HTTPS API base.")
+            }
+            if (!authenticatedSigningReady) {
+                throw GradleException("The User Mode Preview release requires the JMC_DEMO signing configuration.")
+            }
+        }
+    }
+    tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+        dependsOn(verifyPreview)
+    }
+}
 
 android {
     namespace = "com.jmcstudyhub.jmc_app_v2"
@@ -45,12 +98,14 @@ android {
         versionName = flutter.versionName
     }
 
-    if (remoteDemoTarget) {
+    if (previewSigningTarget) {
         signingConfigs.create("remoteDemo") {
-            storeFile = file(demoSigningValue("JMC_DEMO_KEYSTORE"))
-            storePassword = demoSigningValue("JMC_DEMO_STORE_PASSWORD")
-            keyAlias = demoSigningValue("JMC_DEMO_KEY_ALIAS")
-            keyPassword = demoSigningValue("JMC_DEMO_KEY_PASSWORD")
+            if (remoteDemoTarget || authenticatedSigningReady) {
+                storeFile = file(demoSigningValue("JMC_DEMO_KEYSTORE"))
+                storePassword = demoSigningValue("JMC_DEMO_STORE_PASSWORD")
+                keyAlias = demoSigningValue("JMC_DEMO_KEY_ALIAS")
+                keyPassword = demoSigningValue("JMC_DEMO_KEY_PASSWORD")
+            }
         }
     }
 
@@ -59,7 +114,7 @@ android {
             if (localDevelopmentTarget) applicationIdSuffix = ".local"
         }
         release {
-            signingConfig = signingConfigs.getByName(if (remoteDemoTarget) "remoteDemo" else "debug")
+            signingConfig = signingConfigs.getByName(if (previewSigningTarget) "remoteDemo" else "debug")
         }
     }
 }

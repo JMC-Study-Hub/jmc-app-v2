@@ -6,6 +6,7 @@ class SessionLoginForm extends StatefulWidget {
     required this.repository,
     required this.session,
     this.validateIdentifier,
+    this.openPreviewTerms,
     this.identifierLabel = 'Username or email',
     this.instructions = 'Use the account provided for this demonstration.',
     this.optionsUnavailable = 'Sign-in options are unavailable.',
@@ -15,6 +16,7 @@ class SessionLoginForm extends StatefulWidget {
   final AccountsRepository repository;
   final FixtureSessionController session;
   final String? Function(String)? validateIdentifier;
+  final Future<bool> Function()? openPreviewTerms;
   final String identifierLabel;
   final String instructions;
   final String optionsUnavailable;
@@ -28,7 +30,7 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
   final _identifier = TextEditingController();
   final _password = TextEditingController();
   final _choices = <String, bool>{};
-  late final _options = _loadOptions();
+  late Future<LoginOptions?> _options = _loadOptions();
   bool _busy = false;
   String? _notice;
 
@@ -38,7 +40,11 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
         AccountsEndpoints.loginOptions,
         const NoAccountsBody(),
       );
-      return result is AccountsSuccess<LoginOptions> ? result.data : null;
+      if (result is! AccountsSuccess<LoginOptions>) return null;
+      return widget.openPreviewTerms == null ||
+              isPreviewLoginSchema(result.data)
+          ? result.data
+          : null;
     } on AccountsFixtureOffline {
       return null;
     }
@@ -75,6 +81,15 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
     if (!mounted) return;
     setState(() => _busy = false);
     final state = widget.session.presentation;
+    if (state.error == AccountsErrorCode.consentRequired) {
+      setState(() {
+        _identifier.text = identifier;
+        _choices.clear();
+        _notice = 'Review the updated terms and accept them again to sign in.';
+        _options = _loadOptions();
+      });
+      return;
+    }
     if (state.identity != null) {
       Navigator.of(context).pop();
     } else {
@@ -82,10 +97,16 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
         () => _notice = switch (state.error) {
           AccountsErrorCode.invalidCredentials =>
             'Sign-in rejected. Check your username and password.',
-          AccountsErrorCode.consentRequired =>
-            'Consent changed. Return to Account and reopen Login.',
           _ => widget.unconfirmedMessage,
         },
+      );
+    }
+  }
+
+  Future<void> _openTerms() async {
+    if (await widget.openPreviewTerms?.call() == false && mounted) {
+      setState(
+        () => _notice = 'The Terms of Service link could not be opened.',
       );
     }
   }
@@ -104,7 +125,8 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
       future: _options,
       builder: (context, snapshot) {
         final options = snapshot.data;
-        if (options == null) {
+        if (options == null ||
+            snapshot.connectionState != ConnectionState.done) {
           return snapshot.connectionState == ConnectionState.done
               ? Text(widget.optionsUnavailable)
               : const LinearProgressIndicator(
@@ -148,6 +170,16 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
                           _choices[field.name] = checked ?? false;
                         }),
                 ),
+            if (widget.openPreviewTerms != null)
+              for (final field in options.fields)
+                if (previewTerms(field) case final terms?) ...[
+                  if (terms.text != terms.linkLabel && terms.text.isNotEmpty)
+                    Text(terms.text),
+                  TextButton(
+                    onPressed: _busy ? null : _openTerms,
+                    child: Text(terms.linkLabel),
+                  ),
+                ],
             if (_busy)
               const LinearProgressIndicator(semanticsLabel: 'Signing in'),
             if (_notice case final notice?)

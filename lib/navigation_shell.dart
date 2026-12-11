@@ -12,7 +12,6 @@ import 'features/catalogue/course.dart';
 import 'features/catalogue/course_access_scenario.dart';
 import 'features/catalogue/dynamic_catalogue_repository.dart';
 import 'features/catalogue/dynamic_catalogue_status.dart';
-import 'features/catalogue/local_course_client.dart';
 import 'features/catalogue/repository.dart';
 import 'features/courses_contract/course_fixture_adapter.dart';
 import 'features/courses_contract/course_responses.dart';
@@ -82,7 +81,8 @@ class NavigationShell extends StatefulWidget {
   State<NavigationShell> createState() => _NavigationShellState();
 }
 
-class _NavigationShellState extends State<NavigationShell> {
+class _NavigationShellState extends State<NavigationShell>
+    with WidgetsBindingObserver {
   _Destination _selected = _Destination.home;
   bool _openedCourses = false;
   final _catalogueKey = GlobalKey<CataloguePageState>();
@@ -97,6 +97,9 @@ class _NavigationShellState extends State<NavigationShell> {
   @override
   void initState() {
     super.initState();
+    if (widget.connectedLearner != null)
+      WidgetsBinding.instance.addObserver(this);
+    widget.connectedLearner?.restoreSession().ignore();
     widget.dynamicCatalogue?.restore();
     final savedCatalogue = widget.savedCatalogue;
     if (savedCatalogue != null) {
@@ -114,10 +117,18 @@ class _NavigationShellState extends State<NavigationShell> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _authFixture?.dispose();
     widget.connectedLearner?.dispose();
     _notificationInbox.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      widget.connectedLearner?.revalidateOnResume().ignore();
+    }
   }
 
   void _select(_Destination destination) {
@@ -185,7 +196,9 @@ class _NavigationShellState extends State<NavigationShell> {
     final remoteConfirmed =
         result is AccountsSuccess<LogoutResponse> && result.data.revoked;
     setState(() {
-      _signOutNotice = widget.connectedLearner != null
+      _signOutNotice = session.persistenceUnavailable
+          ? 'Signed out. The saved session could not be cleared. Try clearing it again.'
+          : widget.connectedLearner != null
           ? remoteConfirmed
                 ? (all ? 'Signed out from all sessions.' : 'Signed out.')
                 : 'Signed out on this device. Server revocation could not be confirmed.'
@@ -313,10 +326,13 @@ class _NavigationShellState extends State<NavigationShell> {
       bool resumeOnly = false,
     }) {
       final local = connected?.localLearning;
-      if (local == null || course.id != localSyntheticCourseId) return null;
+      final learning = local?.courseId == course.id
+          ? local
+          : connected?.remoteLearning?.call(course.id);
+      if (learning == null) return null;
       return LocalLearningActions(
         key: ValueKey((connected!.session.accountScope, course.id)),
-        repository: local,
+        repository: learning,
         courseTitle: course.title,
         resumeOnly: resumeOnly,
       );
@@ -329,7 +345,9 @@ class _NavigationShellState extends State<NavigationShell> {
           : null,
       authenticatedResume:
           connectedCourses != null &&
-              connected?.localLearning != null &&
+              (connected?.localLearning != null ||
+                  connected?.remoteMyLearningAvailable?.call() == true) &&
+              !connectedCourses.accountOutsideLearningScope &&
               identity != null &&
               _selected == _Destination.home
           ? AuthenticatedMyLearning(
@@ -360,14 +378,16 @@ class _NavigationShellState extends State<NavigationShell> {
       welcomeName: identity?.displayName,
       catalogue: snapshot,
       catalogueStatus: status,
-      onNotifications: () => _openPage(
-        NotificationPage(
-          presentation: widget.fixtureMode
-              ? widget.notificationPresentation
-              : null,
-          inbox: _notificationInbox,
-        ),
-      ),
+      onNotifications: connected?.remoteMyLearningAvailable != null
+          ? null
+          : () => _openPage(
+              NotificationPage(
+                presentation: widget.fixtureMode
+                    ? widget.notificationPresentation
+                    : null,
+                inbox: _notificationInbox,
+              ),
+            ),
       onBrowse: () => _select(_Destination.courses),
       onSearch: () => _openCourses((page) => page.focusSearch()),
       onCategory: (category) =>
@@ -458,6 +478,18 @@ class _NavigationShellState extends State<NavigationShell> {
                           const Text(
                             'My Learning is unavailable in Guest Mode.',
                           )
+                        else if (connectedCourses
+                                ?.accountOutsideLearningScope ==
+                            true)
+                          const Text(
+                            'My Learning is unavailable for this LocalWP account.',
+                          )
+                        else if (connected?.remoteMyLearningAvailable?.call() ==
+                                false &&
+                            session?.identity != null)
+                          const Text(
+                            'My Learning is unavailable in this environment.',
+                          )
                         else if (connectedCourses != null)
                           AuthenticatedMyLearning(
                             active: _selected == _Destination.myLearning,
@@ -505,6 +537,37 @@ class _NavigationShellState extends State<NavigationShell> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
+                        if (connected?.session.restoring == true)
+                          const Text('Checking your saved sign-in.'),
+                        if (connected?.session.restorationPending == true) ...[
+                          const Text(
+                            'Your saved sign-in could not be verified.',
+                          ),
+                          TextButton(
+                            onPressed: () =>
+                                connected!.restoreSession(retry: true),
+                            child: const Text('Retry saved sign-in'),
+                          ),
+                        ],
+                        if (connected?.session.persistenceUnavailable == true &&
+                            session?.identity != null)
+                          const Text(
+                            'Secure session storage is unavailable. You may need to sign in again when you reopen the app.',
+                          ),
+                        if (connected != null &&
+                            session?.identity == null &&
+                            (connected.session.restorationPending ||
+                                connected.session.persistenceUnavailable))
+                          TextButton(
+                            onPressed: () async {
+                              await connected.session.signOut();
+                              if (mounted &&
+                                  !connected.session.persistenceUnavailable) {
+                                setState(() => _signOutNotice = null);
+                              }
+                            },
+                            child: const Text('Clear saved sign-in'),
+                          ),
                         AccountContent(
                           presentation: accountPresentation,
                           fixtureSession: session,

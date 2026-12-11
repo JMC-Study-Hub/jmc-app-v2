@@ -382,6 +382,12 @@ BootstrapResponse _bootstrap(
       for (final feature in AccountsFeature.values)
         feature: features.read<bool>(feature.wireName),
     }),
+    additionalFeatures: Map.unmodifiable({
+      for (final entry in features._values.entries)
+        if (entry.value is bool &&
+            !AccountsFeature.values.any((known) => known.wireName == entry.key))
+          entry.key: entry.value as bool,
+    }),
     registrationMode: switch (fields.read<String>('registration_mode')) {
       'website' => RegistrationMode.website,
       'native_candidate' => RegistrationMode.nativeCandidate,
@@ -439,6 +445,9 @@ RegistrationOptions _registrationOptions(_Fields fields) => (
   consentVersion: fields.read<String>('consent_version'),
   nativeRegistration: fields.read<bool>('native_registration'),
   registrationUrl: _websiteUrl(fields, 'registration_url'),
+  verificationRequired: fields.contains('verification_required')
+      ? fields.read<bool>('verification_required')
+      : null,
 );
 
 AccountIdentity _identity(_Fields fields) => AccountIdentity(
@@ -487,6 +496,14 @@ DateTime _absoluteExpiry(String text) {
 }
 
 RegistrationResponse _registration(_Fields fields) {
+  if (fields.contains('verification_required')) {
+    fields.requireOnly({'verification_required'});
+    return (
+      status: fields.read<bool>('verification_required')
+          ? RegistrationStatus.verificationRequired
+          : RegistrationStatus.created,
+    );
+  }
   fields.requireOnly({'status'});
   return (
     status: fields.fixed(
@@ -497,8 +514,13 @@ RegistrationResponse _registration(_Fields fields) {
   );
 }
 
-RecoveryResponse _accepted(_Fields fields) =>
-    (status: fields.fixed('status', 'accepted', RecoveryStatus.accepted));
+RecoveryResponse _accepted(_Fields fields) {
+  if (fields.contains('accepted')) {
+    fields.requireOnly({'accepted'});
+    return (status: fields.fixed('accepted', true, RecoveryStatus.accepted));
+  }
+  return (status: fields.fixed('status', 'accepted', RecoveryStatus.accepted));
+}
 
 LogoutResponse _logout(_Fields fields) =>
     (revoked: fields.fixed('revoked', true, true));

@@ -3,15 +3,20 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../shared/plain_fixture_text.dart';
+import '../accounts_contract/account_lifecycle.dart';
+import '../accounts_contract/preview_login_consent.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_contract/accounts_requests.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_repository/accounts_repository.dart';
 import '../accounts_repository/fixture_accounts_repository.dart';
 import '../accounts_session/fixture_session_controller.dart';
+import '../accounts_session/connected_learner.dart';
 
 part 'fixture_auth_pages.dart';
 part 'session_login_form.dart';
+part 'connected_lifecycle_page.dart';
 
 class LoginPage extends StatelessWidget {
   const LoginPage({super.key, this.fixture, this.onContinue})

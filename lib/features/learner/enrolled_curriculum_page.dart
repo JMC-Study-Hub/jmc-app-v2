@@ -9,7 +9,7 @@ import '../courses_access/local_learning_controller.dart';
 import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_repository/fixture_courses_repository.dart';
-import '../courses_repository/local_learning_repository.dart';
+import '../courses_repository/protected_learning_repository.dart';
 import 'guarded_fixture_lesson.dart';
 import 'reading_lesson_preview.dart';
 
@@ -104,6 +104,7 @@ class _CurriculumLayout extends StatelessWidget {
     this.openProgress,
     this.local = false,
     this.localCurriculum,
+    this.showNativeProgress = true,
     this.resume,
     this.courseCompleted = false,
     this.courseCompletionAction,
@@ -120,6 +121,7 @@ class _CurriculumLayout extends StatelessWidget {
   final VoidCallback? openProgress;
   final bool local;
   final LocalCurriculumResponse? localCurriculum;
+  final bool showNativeProgress;
   final VoidCallback? resume;
   final bool courseCompleted;
   final VoidCallback? courseCompletionAction;
@@ -179,7 +181,7 @@ class _CurriculumLayout extends StatelessWidget {
                 onPressed: retry,
                 child: const Text('Retry curriculum'),
               ),
-            if (localCurriculum case final native?)
+            if (localCurriculum case final native? when showNativeProgress)
               Text(_progressLabel(native.progress)),
             if (courseCompleted && message != _courseCompletionConfirmed)
               const Text(_courseCompletionConfirmed),
@@ -426,6 +428,7 @@ class _LearningProgressPage extends StatelessWidget {
     this.local = false,
     this.nativeProgress,
     this.nativeCompletion,
+    this.nativeCourseCompletionEnabled = true,
     this.refresh,
   });
 
@@ -440,6 +443,7 @@ class _LearningProgressPage extends StatelessWidget {
   final bool local;
   final LearningProgress? nativeProgress;
   final LocalCourseCompletion? nativeCompletion;
+  final bool nativeCourseCompletionEnabled;
   final VoidCallback? refresh;
 
   @override
@@ -471,8 +475,12 @@ class _LearningProgressPage extends StatelessWidget {
                 Text(switch (nativeCompletion) {
                   final status? when status.completed =>
                     _courseCompletionConfirmed,
-                  final status? when status.canComplete =>
+                  final status?
+                      when status.canComplete &&
+                          nativeCourseCompletionEnabled =>
                     'Eligible for course completion.',
+                  final status? when status.canComplete =>
+                    'Course completion is unavailable in this preview.',
                   _? => 'Course completion requirements are unmet.',
                   null => 'Course completion status unavailable.',
                 }),

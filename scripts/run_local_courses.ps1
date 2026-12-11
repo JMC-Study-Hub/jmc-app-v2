@@ -2,7 +2,8 @@ param(
     [string]$DeviceId = 'NNE6MF75PV75GIUO',
     [ValidateSet('Courses', 'Accounts', 'Integration', 'Unified')]
     [string]$Mode = 'Courses',
-    [switch]$EnableCompletion
+    [switch]$EnableCompletion,
+    [switch]$KeepReverse
 )
 
 $ErrorActionPreference = 'Stop'
@@ -45,12 +46,18 @@ try {
         $addedReverse = $true
     }
 
+    if ($KeepReverse) {
+        Write-Host "USB reverse will stay active for cold launches. After testing, run: adb -s $DeviceId reverse --remove tcp:443"
+    }
+
     $localCheck = $Mode.ToLowerInvariant()
     $completion = $EnableCompletion.IsPresent.ToString().ToLowerInvariant()
     flutter run --debug --no-pub -d $DeviceId -t lib/main_local_courses.dart "--dart-define=JMC_LOCAL_CHECK=$localCheck" "--dart-define=JMC_LOCAL_COMPLETION=$completion"
     if ($LASTEXITCODE -ne 0) { throw 'Flutter could not launch controlled local mode.' }
 } finally {
-    if ($addedReverse) { adb -s $DeviceId reverse --remove tcp:443 }
+    if ($addedReverse -and -not $KeepReverse) {
+        adb -s $DeviceId reverse --remove tcp:443
+    }
     if ($staged) { Remove-Item -LiteralPath $assetPath }
     Pop-Location
 }

@@ -7,9 +7,12 @@ import 'features/accounts_local/controlled_accounts_demo_page.dart';
 import 'features/accounts_local/controlled_accounts_repository.dart';
 import 'features/accounts_local/local_accounts_client.dart';
 import 'features/accounts_local/local_accounts_page.dart';
+import 'features/accounts_contract/account_lifecycle.dart';
 import 'features/accounts_contract/accounts_endpoints.dart';
 import 'features/accounts_contract/accounts_requests.dart';
-import 'features/accounts_contract/accounts_responses.dart' show BootstrapResponse;
+import 'features/accounts_contract/accounts_responses.dart'
+    show BootstrapResponse;
+import 'features/accounts_session/android_secure_session_storage.dart';
 import 'features/accounts_session/connected_learner.dart';
 import 'features/accounts_session/fixture_session_controller.dart';
 import 'features/catalogue/course_contract_presentation.dart';
@@ -26,6 +29,12 @@ import 'main.dart' show buildJmcApplication;
 import 'main_authenticated.dart' show buildAuthenticatedApplication;
 import 'shared/debug_local_https_transport.dart';
 import 'shared/recovery_status.dart';
+
+// December 10 LocalWP handoff. Runtime bootstrap still controls access.
+const _acceptedLifecycle = {
+  AccountLifecycle.registration,
+  AccountLifecycle.passwordRecovery,
+};
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -62,7 +71,9 @@ Future<void> main() async {
       authorizedPaths: authorizedPaths,
       authorizedRoutes: check == 'integration' || check == 'unified'
           ? {
-              ...ControlledAccountsRepository.authorizedRoutes,
+              ...ControlledAccountsRepository.routesFor(
+                check == 'unified' ? _acceptedLifecycle : const {},
+              ),
               LocalPublicCataloguePage.route,
               LocalCourseEntitlement.route,
               ...localProtectedLearningRoutes(completion: completionEnabled),
@@ -78,15 +89,26 @@ Future<void> main() async {
           : const {},
     );
     if (check == 'unified') {
-      final accounts = ControlledAccountsRepository(transport.requestResponse);
+      final accounts = ControlledAccountsRepository(
+        transport.requestResponse,
+        acceptedLifecycle: _acceptedLifecycle,
+      );
+      final origin = Uri.https(localCoursesHost);
       final session = FixtureSessionController(
         repository: accounts,
         clock: DateTime.now,
+        persistence: (
+          storage: const AndroidSecureSessionStorage(
+            SecureSessionEnvironment.controlledLocal,
+          ),
+          origin: origin,
+        ),
       );
       final courses = SessionCoursesRepository(
         session: session,
-        origin: Uri.https(localCoursesHost, ''),
+        origin: origin,
         request: transport.requestResponse,
+        allowsStudent: approvedLocalStudents.containsValue,
       );
       runApp(
         buildAuthenticatedApplication(
@@ -108,10 +130,8 @@ Future<void> main() async {
                   ? response.data
                   : null;
             },
-            validateIdentifier: (identifier) =>
-                approvedLocalStudents.containsKey(identifier)
-                ? null
-                : 'Enter an approved LocalWP synthetic username.',
+            validateIdentifier: accounts.validateIdentifier,
+            acceptedLifecycle: _acceptedLifecycle,
           ),
         ),
       );

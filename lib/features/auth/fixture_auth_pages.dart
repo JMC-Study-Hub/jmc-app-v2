@@ -722,16 +722,25 @@ bool _hasConsent(List<ConsentField> fields, Map<String, bool> choices) =>
 Iterable<Widget> _consentWidgets(
   List<ConsentField> fields,
   Map<String, bool> choices,
-  void Function(String, bool)? onChanged,
-) sync* {
+  void Function(String, bool)? onChanged, {
+  bool showDetails = false,
+}) sync* {
   for (final field in fields) {
+    final details = showDetails
+        ? plainFixtureText(field.html, localReading: true)
+        : null;
     if (field.textOnly) {
       yield Text(field.title);
+      if (details != null && details != field.title) yield Text(details);
     } else {
       yield CheckboxListTile(
         value: choices[field.name] ?? false,
         title: Text(field.title),
-        subtitle: field.required ? const Text('Required') : null,
+        subtitle: details != null && details != field.title
+            ? Text(field.required ? 'Required\n$details' : details)
+            : field.required
+            ? const Text('Required')
+            : null,
         controlAffinity: ListTileControlAffinity.leading,
         onChanged: onChanged == null
             ? null

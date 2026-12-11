@@ -7,7 +7,6 @@ import '../auth/connected_login.dart';
 import '../courses_contract/course_responses.dart';
 import '../learner/enrolled_curriculum_page.dart';
 import 'course.dart';
-import 'local_course_client.dart';
 
 class ConnectedCourseAccess extends StatelessWidget {
   const ConnectedCourseAccess({
@@ -15,11 +14,13 @@ class ConnectedCourseAccess extends StatelessWidget {
     required this.learner,
     required this.course,
     this.localLearningEntry = false,
+    this.enrolledLearningEntry = false,
   });
 
   final ConnectedLearner learner;
   final Course course;
   final bool localLearningEntry;
+  final bool enrolledLearningEntry;
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
@@ -34,7 +35,7 @@ class ConnectedCourseAccess extends StatelessWidget {
       }
       final local = learner.localLearning;
       if (local != null) {
-        return localLearningEntry && course.id == localSyntheticCourseId
+        return localLearningEntry && course.id == local.courseId
             ? LocalLearningActions(
                 key: ValueKey((scope, course.id)),
                 courseTitle: course.title,
@@ -43,6 +44,17 @@ class ConnectedCourseAccess extends StatelessWidget {
             : const Text(
                 'Learning access is unavailable for this course in LocalWP.',
               );
+      }
+      if (learner.remoteLearning?.call(course.id) case final learning?
+          when enrolledLearningEntry) {
+        return LocalLearningActions(
+          key: ValueKey((scope, course.id)),
+          courseTitle: course.title,
+          repository: learning,
+        );
+      }
+      if (learner.openPreviewTerms != null) {
+        return const Text('Open your enrolled courses from My Learning.');
       }
       return _RemoteEntitlement(
         key: ValueKey((scope, course.id)),

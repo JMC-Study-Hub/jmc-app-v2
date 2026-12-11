@@ -135,6 +135,7 @@ class CataloguePage extends StatefulWidget {
             ],
           }),
       localLearningEntry: localLearningEntry,
+      enrolledAccountScope: scope,
     );
   }
 
@@ -145,6 +146,7 @@ class CataloguePage extends StatefulWidget {
     BuildContext context,
     Course course, {
     bool localLearningEntry = false,
+    int? enrolledAccountScope,
   }) {
     final fixtureMode = source == CatalogueSource.fixture;
     final fixture = _contractFor(course);
@@ -176,31 +178,47 @@ class CataloguePage extends StatefulWidget {
               : public?.native ?? nativeDetails?.fetch(course.id))
           ?..ignore();
     final description = public?.description?..ignore();
+    Widget page() => CourseDetailsPage(
+      course: course,
+      showPublicThumbnail: !localLearningEntry,
+      guestDemo: guestDemo,
+      nativeMetadata: details,
+      wordpressDescription: description,
+      contract: presentation,
+      fixtureAccess: learner == null
+          ? fixtureAccess
+          : ConnectedCourseAccess(
+              learner: learner!,
+              course: course,
+              localLearningEntry: localLearningEntry,
+              enrolledLearningEntry: enrolledAccountScope != null,
+            ),
+      paid: paid,
+      curriculum: fixtureMode
+          ? syntheticCurriculum[course.id] ?? const []
+          : const [],
+      curriculumViewer: curriculumViewer,
+      syntheticMetadata: fixtureMode
+          ? syntheticDetailsByCourseId[course.id]
+          : null,
+    );
+    final session = learner?.session;
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => CourseDetailsPage(
-          course: course,
-          showPublicThumbnail: !localLearningEntry,
-          guestDemo: guestDemo,
-          nativeMetadata: details,
-          wordpressDescription: description,
-          contract: presentation,
-          fixtureAccess: learner == null
-              ? fixtureAccess
-              : ConnectedCourseAccess(
-                  learner: learner!,
-                  course: course,
-                  localLearningEntry: localLearningEntry,
-                ),
-          paid: paid,
-          curriculum: fixtureMode
-              ? syntheticCurriculum[course.id] ?? const []
-              : const [],
-          curriculumViewer: curriculumViewer,
-          syntheticMetadata: fixtureMode
-              ? syntheticDetailsByCourseId[course.id]
-              : null,
-        ),
+        builder: (_) => enrolledAccountScope == null || session == null
+            ? page()
+            : ListenableBuilder(
+                listenable: session,
+                builder: (context, _) =>
+                    session.accountScope == enrolledAccountScope
+                    ? page()
+                    : Scaffold(
+                        appBar: AppBar(title: const Text('Course details')),
+                        body: const Center(
+                          child: Text('Reopen this course from My Learning.'),
+                        ),
+                      ),
+              ),
       ),
     );
   }

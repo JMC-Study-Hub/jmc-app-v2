@@ -301,22 +301,26 @@ class CoursesFixtureAdapter {
   CoursesResult<LearningResponse> learning({
     required int page,
     required int perPage,
+    bool countsAreCandidates = true,
   }) => _parse(
-    (data) => _coursePage(data, page, perPage, candidateCountsOnly: true),
+    (data) => _coursePage(
+      data,
+      page,
+      perPage,
+      expectedCandidateCounts: countsAreCandidates,
+    ),
   );
 
   CoursesResult<PublicCatalogueResponse> publicCatalogue({
     required int page,
     required int perPage,
-  }) => _parse(
-    (data) => _coursePage(data, page, perPage, candidateCountsOnly: false),
-  );
+  }) => _parse((data) => _coursePage(data, page, perPage));
 
   LearningResponse _coursePage(
     _Fields data,
     int page,
     int perPage, {
-    required bool candidateCountsOnly,
+    bool? expectedCandidateCounts,
   }) {
     final items = data.list('items', _learningCard);
     final fields = data.object('pagination');
@@ -330,7 +334,8 @@ class CoursesFixtureAdapter {
     fields.check();
     final total = pagination.totalItems;
     final offset = (page - 1) * perPage;
-    if ((candidateCountsOnly && !pagination.countsAreCandidates) ||
+    if ((expectedCandidateCounts != null &&
+            expectedCandidateCounts != pagination.countsAreCandidates) ||
         page < 1 ||
         page > 500 ||
         perPage < 1 ||

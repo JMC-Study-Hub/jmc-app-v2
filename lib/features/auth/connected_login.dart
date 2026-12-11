@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../accounts_contract/account_lifecycle.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_session/connected_learner.dart';
 import 'auth_presentation.dart';
@@ -34,10 +35,19 @@ class _ConnectedLoginFormState extends State<_ConnectedLoginForm> {
           semanticsLabel: 'Checking sign-in availability',
         );
       }
-      if (snapshot.data?.features[AccountsFeature.emailLogin] != true) {
-        return Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+      final bootstrap = snapshot.data;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (bootstrap?.features[AccountsFeature.emailLogin] == true)
+            SessionLoginForm(
+              repository: widget.learner.accounts,
+              session: widget.learner.session,
+              instructions: 'Sign in to your JMC Study Hub account.',
+              validateIdentifier: widget.learner.validateIdentifier,
+              openPreviewTerms: widget.learner.openPreviewTerms,
+            )
+          else ...[
             const Text('Sign-in is unavailable in this environment.'),
             TextButton(
               onPressed: () => setState(() {
@@ -46,13 +56,23 @@ class _ConnectedLoginFormState extends State<_ConnectedLoginForm> {
               child: const Text('Check again'),
             ),
           ],
-        );
-      }
-      return SessionLoginForm(
-        repository: widget.learner.accounts,
-        session: widget.learner.session,
-        instructions: 'Sign in to your JMC Study Hub account.',
-        validateIdentifier: widget.learner.validateIdentifier,
+          for (final (operation, label) in const [
+            (AccountLifecycle.registration, 'Register'),
+            (AccountLifecycle.passwordRecovery, 'Forgot password?'),
+          ])
+            if (widget.learner.lifecycleAvailable(operation, bootstrap))
+              TextButton(
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => ConnectedLifecyclePage(
+                      learner: widget.learner,
+                      operation: operation,
+                    ),
+                  ),
+                ),
+                child: Text(label),
+              ),
+        ],
       );
     },
   );

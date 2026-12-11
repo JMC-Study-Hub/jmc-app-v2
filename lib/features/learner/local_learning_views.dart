@@ -12,7 +12,7 @@ class LocalLearningActions extends StatefulWidget {
   });
 
   final String courseTitle;
-  final LocalLearningRepository repository;
+  final ProtectedLearningRepository repository;
   final bool resumeOnly;
 
   @override
@@ -155,6 +155,7 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         local: true,
         sessionBound: true,
         localCurriculum: controller.curriculum,
+        showNativeProgress: controller.repository.canReadProgress,
         loading: controller.busy,
         message: controller.sameAccount
             ? controller.notice
@@ -285,6 +286,9 @@ class _LocalProgressState extends State<_LocalProgress> {
           loading: controller.busy,
           nativeProgress: controller.progress,
           nativeCompletion: controller.completion,
+          nativeCourseCompletionEnabled:
+              controller.repository.controlledLocal ||
+              controller.repository.canSubmitCourse,
           fixtureMessage: controller.sameAccount
               ? controller.completionIssue
               : 'Sign in again and reopen learning progress.',

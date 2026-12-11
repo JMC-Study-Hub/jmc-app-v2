@@ -6,7 +6,7 @@ import '../../shared/plain_fixture_text.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_session/fixture_session_controller.dart';
 import '../courses_contract/course_responses.dart';
-import '../courses_repository/local_learning_repository.dart';
+import '../courses_repository/protected_learning_repository.dart';
 
 final class LocalLearningController extends ChangeNotifier {
   LocalLearningController(this.repository)
@@ -16,7 +16,7 @@ final class LocalLearningController extends ChangeNotifier {
     _scheduleExpiry();
   }
 
-  final LocalLearningRepository repository;
+  final ProtectedLearningRepository repository;
   final FixtureSessionController session;
   final int? _scope;
   Timer? _expiry;
@@ -34,15 +34,17 @@ final class LocalLearningController extends ChangeNotifier {
       !_disposed && _scope != null && _scope == session.accountScope;
   bool get active =>
       sameAccount &&
+      repository.canRead &&
       !session.accessTokenExpired &&
       session.presentation.status != FixtureSessionStatus.refreshing;
   bool get busy => _busy && sameAccount;
   LocalCurriculumResponse? get curriculum =>
       active && _entitled ? _curriculum : null;
   LocalCourseCompletion? get completion =>
-      active && _entitled ? _completion : null;
-  LearningProgress? get progress =>
-      curriculum?.progress ?? completion?.progress;
+      active && _entitled && repository.canReadCompletion ? _completion : null;
+  LearningProgress? get progress => repository.canReadProgress
+      ? curriculum?.progress ?? completion?.progress
+      : null;
   ProtectedLessonResponse? get lesson => active && _entitled ? _lesson : null;
   String? get notice => sameAccount ? _notice : null;
   String? get completionIssue => active && _entitled ? _completionIssue : null;
@@ -54,7 +56,7 @@ final class LocalLearningController extends ChangeNotifier {
   bool canOpenLesson(int id) => !busy && _availableReading(id);
 
   bool _availableReading(int id, {bool incomplete = false}) =>
-      localReadingLessonIds.contains(id) &&
+      repository.supportsLesson(id) &&
       (curriculum?.curriculum.items.any(
             (item) =>
                 item.id == id &&
@@ -65,14 +67,14 @@ final class LocalLearningController extends ChangeNotifier {
 
   bool get canCompleteCourse =>
       !busy &&
-      repository.canSubmit &&
+      repository.canSubmitCourse &&
       curriculum != null &&
       completion?.canComplete == true;
 
   bool get canCompleteLesson =>
       !busy &&
       !_lessonCompletionNeedsCheck &&
-      repository.canSubmit &&
+      repository.canSubmitLesson &&
       lesson?.completed == false &&
       plainFixtureText(lesson!.contentHtml, localReading: true) != null &&
       _availableReading(lesson!.id, incomplete: true);
@@ -96,7 +98,11 @@ final class LocalLearningController extends ChangeNotifier {
     if (!_availableReading(id, incomplete: resume) ||
         (resume && _curriculum?.curriculum.nextLessonId != id)) {
       _notice = _curriculum == null
-          ? _failure(result, 'Curriculum could not be verified.')
+          ? _failure(
+              result,
+              'Curriculum could not be verified.',
+              repository.controlledLocal,
+            )
           : 'This reading lesson is unavailable.';
       return;
     }
@@ -104,7 +110,11 @@ final class LocalLearningController extends ChangeNotifier {
     if (!sameAccount) return;
     _lesson = _data(response);
     if (_lesson == null)
-      _notice = _failure(response, 'Reading lesson could not be loaded.');
+      _notice = _failure(
+        response,
+        'Reading lesson could not be loaded.',
+        repository.controlledLocal,
+      );
   });
 
   Future<void> completeLesson() {
@@ -135,7 +145,10 @@ final class LocalLearningController extends ChangeNotifier {
       _curriculum = null;
       if (_data(response) == null) {
         _lessonCompletionNeedsCheck = true;
-        _notice = _lessonCompletionFailure(response);
+        _notice = _lessonCompletionFailure(
+          response,
+          repository.controlledLocal,
+        );
         return;
       }
       _markReadingComplete(reading);
@@ -193,7 +206,11 @@ final class LocalLearningController extends ChangeNotifier {
       if (!sameAccount) return;
       _completion = _data(eligibility);
       if (!active || _completion?.canComplete != true) {
-        _notice = _failure(eligibility, 'Course completion is unavailable.');
+        _notice = _failure(
+          eligibility,
+          'Course completion is unavailable.',
+          repository.controlledLocal,
+        );
         return;
       }
       final response = await repository.completeCourse();
@@ -204,6 +221,7 @@ final class LocalLearningController extends ChangeNotifier {
         _notice = _failure(
           response,
           'Course completion could not be confirmed. Refresh to check its status.',
+          repository.controlledLocal,
         );
         return;
       }
@@ -213,7 +231,7 @@ final class LocalLearningController extends ChangeNotifier {
   }
 
   Future<void> _run(Future<void> Function() operation) async {
-    if (!sameAccount || _busy) return;
+    if (!sameAccount || _busy || !repository.canRead) return;
     _busy = true;
     _notice = null;
     notifyListeners();
@@ -243,7 +261,11 @@ final class LocalLearningController extends ChangeNotifier {
       _completion = null;
       _completionIssue = null;
       _lesson = null;
-      _notice = _failure(result, 'Course entitlement was not confirmed.');
+      _notice = _failure(
+        result,
+        'Course entitlement was not confirmed.',
+        repository.controlledLocal,
+      );
     }
     return _entitled;
   }
@@ -251,7 +273,9 @@ final class LocalLearningController extends ChangeNotifier {
   Future<void> _readCourse({LocalCourseCompletion? confirmed}) async {
     final (curriculum, completion) = await (
       repository.curriculum(),
-      repository.completion(),
+      repository.canReadCompletion
+          ? repository.completion()
+          : Future<AccountsResult<LocalCourseCompletion>?>.value(),
     ).wait;
     if (!sameAccount) return;
     _curriculum = _data(curriculum);
@@ -262,18 +286,23 @@ final class LocalLearningController extends ChangeNotifier {
         : confirmed != null && status?.completed != true
         ? confirmed
         : status;
-    _completionIssue = _data(completion) == null
+    _completionIssue = repository.canReadCompletion && _data(completion) == null
         ? _failure(
             completion,
             'Course completion status could not be verified.',
+            repository.controlledLocal,
           )
         : null;
     if (_curriculum == null)
-      _notice = _failure(curriculum, 'Curriculum could not be verified.');
+      _notice = _failure(
+        curriculum,
+        'Curriculum could not be verified.',
+        repository.controlledLocal,
+      );
   }
 
   void _sessionChanged() {
-    if (!sameAccount) {
+    if (!sameAccount || !repository.canRead) {
       _entitled = false;
       _curriculum = null;
       _completion = null;
@@ -305,13 +334,15 @@ final class LocalLearningController extends ChangeNotifier {
 T? _data<T>(AccountsResult<T>? result) =>
     result is AccountsSuccess<T> ? result.data : null;
 
-String _lessonCompletionFailure(AccountsResult<Object?>? result) {
+String _lessonCompletionFailure(AccountsResult<Object?>? result, bool local) {
   final code = result is AccountsApiFailure<Object?> ? result.wireCode : null;
   return switch ((result?.status, code)) {
-    (503, 'DEPENDENCY_UNAVAILABLE') =>
+    (503, 'DEPENDENCY_UNAVAILABLE') when local =>
       'Lesson completion is unavailable on LocalWP (HTTP 503, DEPENDENCY_UNAVAILABLE). Check completion status before trying again.',
-    (503, _) =>
+    (503, _) when local =>
       'Lesson completion is unavailable on LocalWP. Check completion status before trying again.',
+    (503, _) =>
+      'Lesson completion is temporarily unavailable. Check completion status before trying again.',
     (403, 'CONTENT_LOCKED') =>
       'Lesson completion is blocked because this lesson is locked.',
     (403, _) => 'The server denied lesson completion.',
@@ -322,7 +353,7 @@ String _lessonCompletionFailure(AccountsResult<Object?>? result) {
   };
 }
 
-String _failure(AccountsResult<Object?>? result, String fallback) =>
+String _failure(AccountsResult<Object?>? result, String fallback, bool local) =>
     switch (result) {
       AccountsApiFailure(:final status, :final wireCode) => switch ((
         status,
@@ -334,7 +365,10 @@ String _failure(AccountsResult<Object?>? result, String fallback) =>
           'The session needs to be refreshed. No completion was retried.',
         (409, _) =>
           'Completion could not be confirmed. Refresh to check its status.',
-        (503, _) => 'The LocalWP learning service is unavailable.',
+        (503, _) =>
+          local
+              ? 'The LocalWP learning service is unavailable.'
+              : 'The learning service is temporarily unavailable.',
         _ => fallback,
       },
       _ => fallback,

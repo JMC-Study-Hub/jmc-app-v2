@@ -14,7 +14,10 @@ import '../accounts_session/secure_session_storage.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_repository/protected_learning_repository.dart';
+import '../courses_repository/protected_reading_repository.dart';
 import '../courses_repository/session_courses_repository.dart';
+import '../../shared/pilot_diagnostics.dart';
+import '../../shared/protected_reading_format.dart';
 
 enum RemoteDemoStatus {
   unconfigured,
@@ -106,15 +109,19 @@ final class RemoteDemoBackend extends ChangeNotifier
     required String suppliedBase,
     required String approvedBase,
     JsonRequest? request,
+    ProtectedReadingRequest? richRequest,
     SecureSessionStorage? sessionStorage,
     this.learningFlags,
     this.designatedPreview = false,
+    bool enableProductionRichReading = false,
   }) : _base = authorizedStagingBase(
          suppliedBase,
          approvedBase,
          designatedPreview: designatedPreview,
        ),
        _request = request ?? const JsonClient().requestResponse,
+       _richRequest = richRequest ?? _productionReadingRequest,
+       _enableProductionRichReading = enableProductionRichReading,
        _sessionStorage = sessionStorage,
        _status = suppliedBase.isEmpty && approvedBase.isEmpty
            ? RemoteDemoStatus.unconfigured
@@ -124,13 +131,34 @@ final class RemoteDemoBackend extends ChangeNotifier
 
   final Uri? _base;
   final JsonRequest _request;
+  final ProtectedReadingRequest _richRequest;
+  final bool _enableProductionRichReading;
   final SecureSessionStorage? _sessionStorage;
   final RemoteLearningFlags? learningFlags;
   final bool designatedPreview;
   static const _pilots = {'jmc_pilot_01': 8993, 'jmc_pilot_02': 8994};
+  static const _richPilotCourses = {
+    8993: (course: 178430, lessons: {178432, 178433, 178434}),
+    8994: (course: 173275, lessons: {173375, 173376, 173377}),
+  };
+
+  bool get productionRichReading =>
+      _enableProductionRichReading &&
+      designatedPreview &&
+      _base?.origin == 'https://jmcstudyhub.com';
+
+  int? get _pilotCourse =>
+      _richPilotCourses[session.presentation.identity?.id]?.course;
+
+  bool _allowsPilotLesson(int id) =>
+      _richPilotCourses[session.presentation.identity?.id]?.lessons.contains(
+        id,
+      ) ??
+      false;
   LoginOptions? _previewLoginOptions;
   int? _listedScope;
-  final _listedCourses = <int>{};
+  final _listedPages = <int, Set<int>>{};
+  final _learningRepositories = <int, _RemoteLearningRepository>{};
   RemoteDemoStatus _status;
   BootstrapResponse? _verifiedBootstrap;
   BootstrapResponse? get verifiedBootstrap => _verifiedBootstrap;
@@ -149,6 +177,9 @@ final class RemoteDemoBackend extends ChangeNotifier
           origin: _base,
           request: _courseRequest,
           onLearningPage: designatedPreview ? _recordLearningPage : null,
+          onLearningInvalidated: _invalidateLearning,
+          allowsLearning: () => myLearningAvailable,
+          productionRichReading: productionRichReading,
           learningCountsAreCandidates: !designatedPreview,
         );
 
@@ -189,31 +220,67 @@ final class RemoteDemoBackend extends ChangeNotifier
       ? null
       : 'Use an approved pilot username.';
 
-  void _recordLearningPage(int scope, int page, LearningResponse data) {
-    if (_listedScope != scope || page == 1) _listedCourses.clear();
+  void _invalidateLearning() {
+    _listedScope = null;
+    _listedPages.clear();
+    for (final repository in _learningRepositories.values) {
+      repository.invalidateAccess();
+    }
+    _learningRepositories.clear();
+  }
+
+  void _recordLearningPage(int scope, int page, LearningResponse? data) {
+    if (_listedScope != scope) _listedPages.clear();
     _listedScope = scope;
-    _listedCourses.addAll(data.items.map((item) => item.id));
+    if (data == null) {
+      _listedPages.remove(page);
+    } else {
+      _listedPages[page] = data.items.map((item) => item.id).toSet();
+    }
+    _learningRepositories.removeWhere((id, repository) {
+      if (_listed(id)) return false;
+      repository.invalidateAccess();
+      return true;
+    });
   }
 
   bool _listed(int courseId) =>
       _listedScope != null &&
       _listedScope == session.accountScope &&
-      _listedCourses.contains(courseId);
+      _listedPages.values.any((page) => page.contains(courseId));
 
   ProtectedLearningRepository? learningFor(int courseId) =>
       !_readingAvailable ||
+          session.authorizationContext == null ||
           courseId < 1 ||
           courseId > 9999999999 ||
-          (designatedPreview && !_listed(courseId))
+          (designatedPreview && !_listed(courseId)) ||
+          (productionRichReading && _pilotCourse != courseId)
       ? null
-      : _RemoteLearningRepository(this, courses!, courseId);
+      : _learningRepositories.putIfAbsent(
+          courseId,
+          () => _RemoteLearningRepository(this, courses!, courseId),
+        );
 
-  Future<void> check() async {
+  Future<void>? _checkFlight;
+
+  Future<void> check() {
+    final pending = _checkFlight;
+    if (pending != null) return pending;
+    late final Future<void> flight;
+    flight = _check().whenComplete(() {
+      if (identical(_checkFlight, flight)) _checkFlight = null;
+    });
+    return _checkFlight = flight;
+  }
+
+  Future<void> _check() async {
     final base = _base;
     if (base == null || _status == RemoteDemoStatus.checking) return;
     _capabilityRevision++;
     _status = RemoteDemoStatus.checking;
     _verifiedBootstrap = null;
+    courses?.invalidateLearning();
     try {
       final endpoint = AccountsEndpoints.bootstrapForOrigin(base);
       final response = await _request(
@@ -339,6 +406,8 @@ final class RemoteDemoBackend extends ChangeNotifier
     Map<String, Object?>? body,
     String? bearer,
     void Function(int status, Duration elapsed)? onResponse,
+    bool rich = false,
+    String? imageKey,
   }) async {
     final base = _base!;
     if (!canSignIn ||
@@ -348,28 +417,46 @@ final class RemoteDemoBackend extends ChangeNotifier
         bearer == null ||
         !isAccountsHex64(bearer) ||
         body != null ||
-        !_allowedCourseRequest(method, uri)) {
+        !_allowedCourseRequest(method, uri) ||
+        (rich &&
+            (!productionRichReading ||
+                method != 'GET' ||
+                !isProtectedReadingLessonPath(uri.path)))) {
       throw const HttpException('Unauthorized demonstration Courses request.');
     }
     final revision = _capabilityRevision;
+    final authorization = session.authorizationContext;
+    final timer = pilotTimer();
     int? status;
     Duration? elapsed;
     try {
-      final response = await _request(
-        method,
-        uri,
-        bearer: bearer,
-        onResponse: (value, time) {
-          status = value;
-          elapsed = time;
-        },
-      );
+      void capture(int value, Duration time) {
+        status = value;
+        elapsed = time;
+      }
+
+      final response = await (rich
+          ? _richRequest(
+              uri,
+              bearer: bearer,
+              imageKey: imageKey,
+              onResponse: capture,
+            )
+          : _request(method, uri, bearer: bearer, onResponse: capture));
       if (revision != _capabilityRevision ||
-          !_allowedCourseRequest(method, uri)) {
+          !_allowedCourseRequest(method, uri) ||
+          (rich && session.authorizationContext != authorization)) {
         throw const HttpException(
           'The approved learning capabilities changed.',
         );
       }
+      pilotResult(
+        timer,
+        rich
+            ? (imageKey == null ? 'wire.rich_lesson' : 'wire.rich_image')
+            : 'wire.${uri.pathSegments[3]}',
+        status: response.status,
+      );
       return response;
     } finally {
       if (revision == _capabilityRevision &&
@@ -379,6 +466,20 @@ final class RemoteDemoBackend extends ChangeNotifier
       }
     }
   }
+
+  Future<JsonResponse> richReading(
+    Uri uri, {
+    required String bearer,
+    String? imageKey,
+    void Function(int status, Duration elapsed)? onResponse,
+  }) => _courseRequest(
+    'GET',
+    uri,
+    bearer: bearer,
+    rich: true,
+    imageKey: imageKey,
+    onResponse: onResponse,
+  );
 
   bool _allowedCourseRequest(String method, Uri uri) {
     if (uri.path == '${CoursesRequest.namespace}/learning') {
@@ -393,6 +494,14 @@ final class RemoteDemoBackend extends ChangeNotifier
     if (uri.hasQuery) return false;
     final match = _courseRoute.firstMatch(uri.path);
     if (match == null) return false;
+    if (productionRichReading) {
+      final id = int.tryParse(uri.pathSegments[4]);
+      if (id == null ||
+          (match[1] == 'lessons'
+              ? !_allowsPilotLesson(id)
+              : _pilotCourse != id))
+        return false;
+    }
     return switch ((method, match[1], match[2])) {
       ('GET', 'courses', 'entitlement') =>
         !designatedPreview && myLearningAvailable,
@@ -410,7 +519,20 @@ final class RemoteDemoBackend extends ChangeNotifier
   );
 }
 
-final class _RemoteLearningRepository implements ProtectedLearningRepository {
+Future<JsonResponse> _productionReadingRequest(
+  Uri uri, {
+  required String bearer,
+  String? imageKey,
+  void Function(int status, Duration elapsed)? onResponse,
+}) => const JsonClient().getProtectedReading(
+  uri,
+  bearer: bearer,
+  imageKey: imageKey,
+  productionPilot: true,
+  onResponse: onResponse,
+);
+
+final class _RemoteLearningRepository with RichLearningAccess {
   _RemoteLearningRepository(this.backend, this.courses, this.courseId);
 
   final RemoteDemoBackend backend;
@@ -418,20 +540,43 @@ final class _RemoteLearningRepository implements ProtectedLearningRepository {
   final SessionCoursesRepository courses;
   @override
   final int courseId;
-  int? _entitledScope;
+  @override
+  late final ProtectedReadingRepository? richReader =
+      backend.productionRichReading
+      ? ProtectedReadingRepository(
+          courses: courses,
+          courseId: courseId,
+          transport: backend.richReading,
+          supportsLesson: supportsLesson,
+        )
+      : null;
+  ({int scope, int revision})? _entitledScope;
   Set<int> _readingLessons = {};
   Set<int> _incompleteReadingLessons = {};
   int? _verifiedIncompleteLesson;
   bool _courseEligible = false;
   AccountsSuccess<LocalCurriculumResponse>? _previewCurriculum;
 
+  void invalidateAccess() {
+    disposeRichReading();
+    _entitledScope = null;
+    _readingLessons = {};
+    _incompleteReadingLessons = {};
+    _verifiedIncompleteLesson = null;
+    _courseEligible = false;
+    _previewCurriculum = null;
+  }
+
   bool get _entitled =>
-      _entitledScope != null && _entitledScope == courses.session.accountScope;
+      _entitledScope != null &&
+      _entitledScope == courses.session.authorizationContext;
 
   @override
   bool get controlledLocal => false;
   @override
-  bool get canRead => backend._readingAvailable;
+  bool get canRead =>
+      backend._readingAvailable &&
+      (!backend.designatedPreview || backend._listed(courseId));
   @override
   bool get canReadProgress => backend._progressAvailable;
   @override
@@ -442,21 +587,24 @@ final class _RemoteLearningRepository implements ProtectedLearningRepository {
   bool get canSubmitCourse => _entitled && backend._courseCompletionAvailable;
   @override
   bool supportsLesson(int id) =>
-      canRead && _entitled && _readingLessons.contains(id);
+      canRead &&
+      _entitled &&
+      _readingLessons.contains(id) &&
+      (!backend.productionRichReading || backend._allowsPilotLesson(id));
 
   @override
   Future<AccountsResult<EntitlementResponse>?> entitlement() async {
     if (!canRead) return null;
-    final scope = courses.session.accountScope;
     if (backend.designatedPreview) {
       _previewCurriculum = null;
       _entitledScope = null;
-      if (scope == null || !backend._listed(courseId)) return null;
+      if (courses.session.accountScope == null || !backend._listed(courseId))
+        return null;
       final result = await courses.readProtected(
         CoursesRequests.localCurriculum(courseId),
       );
-      if (scope != courses.session.accountScope || !backend._listed(courseId))
-        return null;
+      final scope = courses.session.authorizationContext;
+      if (scope == null || !backend._listed(courseId)) return null;
       if (result is AccountsSuccess<LocalCurriculumResponse>) {
         _previewCurriculum = result;
         _entitledScope = scope;
@@ -467,6 +615,7 @@ final class _RemoteLearningRepository implements ProtectedLearningRepository {
         ));
       }
       _readingLessons = {};
+      invalidateReadingAccess();
       if (result is AccountsApiFailure<LocalCurriculumResponse>) {
         return AccountsApiFailure(
           result.status,
@@ -480,7 +629,8 @@ final class _RemoteLearningRepository implements ProtectedLearningRepository {
       return null;
     }
     final reply = await courses.entitlement(courseId);
-    if (scope != courses.session.accountScope) return null;
+    final scope = courses.session.authorizationContext;
+    if (scope == null) return null;
     final entitledScope =
         reply is AccountsSuccess<EntitlementResponse> && reply.data.entitled
         ? scope
@@ -502,8 +652,7 @@ final class _RemoteLearningRepository implements ProtectedLearningRepository {
     final result =
         _previewCurriculum ??
         await courses.readProtected(CoursesRequests.localCurriculum(courseId));
-    _previewCurriculum = null;
-    if (scope != courses.session.accountScope || !canRead) return null;
+    if (scope != courses.session.authorizationContext || !canRead) return null;
     final items = result is AccountsSuccess<LocalCurriculumResponse>
         ? result.data.curriculum.items.where(isAccessibleReading)
         : const <CurriculumItem>[];
@@ -534,9 +683,11 @@ final class _RemoteLearningRepository implements ProtectedLearningRepository {
   Future<AccountsResult<ProtectedLessonResponse>?> lesson(int id) async {
     _verifiedIncompleteLesson = null;
     if (!supportsLesson(id)) return null;
-    final result = await courses.readProtected(
-      CoursesRequests.localReadingLesson(courseId, id),
-    );
+    final result =
+        await (richReader?.lesson(id) ??
+            courses.readProtected(
+              CoursesRequests.localReadingLesson(courseId, id),
+            ));
     if (supportsLesson(id) &&
         result is AccountsSuccess<ProtectedLessonResponse> &&
         !result.data.completed) {

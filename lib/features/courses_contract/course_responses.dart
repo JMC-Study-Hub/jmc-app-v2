@@ -1,3 +1,5 @@
+import 'protected_rich_reading.dart';
+
 enum PricingType { free, paid }
 
 enum CourseItemType { lesson, quiz }
@@ -111,6 +113,7 @@ typedef ProtectedLessonResponse = ({
   String title,
   String contentHtml,
   bool completed,
+  ProtectedRichContent? richContent,
 });
 
 enum EnrollmentStatus { enrolled }

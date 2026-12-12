@@ -18,6 +18,8 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+internal const val richPilotPackage = "com.jmcstudyhub.jmc_app_v2.authenticated.richpilot"
+
 internal object SecureSessionStore {
     private const val provider = "AndroidKeyStore"
     private const val ivBytes = 12
@@ -66,7 +68,8 @@ internal object SecureSessionStore {
         require(when (environment) {
             "controlledLocal" -> context.packageName.endsWith(".local") &&
                 origin == "https://jmc-dev.local"
-            "remoteAuthenticated" -> context.packageName.endsWith(".authenticated") &&
+            "remoteAuthenticated" -> (context.packageName.endsWith(".authenticated") ||
+                context.packageName == richPilotPackage) &&
                 endpoint.host.lowercase() != "www.jmcstudyhub.com" &&
                 (endpoint.host.lowercase() != "jmcstudyhub.com" || endpoint.port in setOf(-1, 443))
             else -> false

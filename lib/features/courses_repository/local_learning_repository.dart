@@ -2,9 +2,11 @@ import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_local/controlled_accounts_repository.dart'
     show approvedLocalStudents;
 import '../../shared/debug_local_https_transport.dart';
+import '../../shared/json_client.dart';
 import '../catalogue/local_course_client.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
+import 'protected_reading_repository.dart';
 import 'protected_learning_repository.dart';
 import 'session_courses_repository.dart';
 
@@ -34,8 +36,12 @@ DebugLocalRoute _route(CoursesRequest<Object?> request) => (
   body: false,
 );
 
-final class LocalLearningRepository implements ProtectedLearningRepository {
-  LocalLearningRepository(this.courses, {required this.completionEnabled}) {
+final class LocalLearningRepository with RichLearningAccess {
+  LocalLearningRepository(
+    this.courses, {
+    required this.completionEnabled,
+    ProtectedReadingRequest? richReading,
+  }) : _richReading = richReading {
     if (courses.origin.origin != 'https://$localCoursesHost') {
       throw ArgumentError('Protected learning is limited to LocalWP.');
     }
@@ -43,7 +49,22 @@ final class LocalLearningRepository implements ProtectedLearningRepository {
 
   final SessionCoursesRepository courses;
   final bool completionEnabled;
+  final ProtectedReadingRequest? _richReading;
   bool _submitting = false;
+
+  @override
+  late final ProtectedReadingRepository? richReader = _richReading == null
+      ? null
+      : ProtectedReadingRepository(
+          courses: courses,
+          courseId: courseId,
+          transport: _richReading,
+          supportsLesson: (id) =>
+              supportsLesson(id) &&
+              approvedLocalStudents.containsValue(
+                courses.session.presentation.identity?.id,
+              ),
+        );
 
   int get courseId => _courseId;
   bool get controlledLocal => true;
@@ -67,8 +88,13 @@ final class LocalLearningRepository implements ProtectedLearningRepository {
   Future<AccountsResult<LocalCourseCompletion>?> completion() =>
       _read(CoursesRequests.localCompletion(_courseId));
 
-  Future<AccountsResult<ProtectedLessonResponse>?> lesson(int id) =>
-      _read(CoursesRequests.localReadingLesson(_courseId, _approved(id)));
+  Future<AccountsResult<ProtectedLessonResponse>?> lesson(int id) {
+    _approved(id);
+    final reader = richReader;
+    return reader == null
+        ? _read(CoursesRequests.localReadingLesson(_courseId, id))
+        : reader.lesson(id);
+  }
 
   Future<AccountsResult<T>?> _read<T>(CoursesRequest<T> request) =>
       approvedLocalStudents.containsValue(

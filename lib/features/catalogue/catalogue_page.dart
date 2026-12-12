@@ -11,6 +11,7 @@ import '../courses_repository/fixture_courses_repository.dart';
 import '../courses_contract/course_responses.dart';
 import 'course.dart';
 import 'connected_course_access.dart';
+import 'connected_guest_catalogue_repository.dart';
 import 'course_contract_presentation.dart';
 import 'course_curriculum.dart';
 import 'course_details_metadata.dart';
@@ -99,8 +100,8 @@ class CataloguePage extends StatefulWidget {
     LearningCourseCard entry,
   ) async {
     final session = learner?.session;
-    final scope = session?.accountScope;
-    if (scope == null || session!.accessTokenExpired) return;
+    final authorization = session?.authorizationContext;
+    if (authorization == null) return;
     final localLearningEntry = learner?.localLearning != null;
     Course? course;
     if (!localLearningEntry) {
@@ -114,8 +115,8 @@ class CataloguePage extends StatefulWidget {
       }
     }
     if (!context.mounted ||
-        scope != session.accountScope ||
-        session.accessTokenExpired)
+        authorization != session!.authorizationContext ||
+        learner?.courses?.hasRetainedEnrollment(entry.id) != true)
       return;
     await _openDetails(
       context,
@@ -135,7 +136,7 @@ class CataloguePage extends StatefulWidget {
             ],
           }),
       localLearningEntry: localLearningEntry,
-      enrolledAccountScope: scope,
+      enrolledAuthorization: authorization,
     );
   }
 
@@ -146,7 +147,7 @@ class CataloguePage extends StatefulWidget {
     BuildContext context,
     Course course, {
     bool localLearningEntry = false,
-    int? enrolledAccountScope,
+    ({int scope, int revision})? enrolledAuthorization,
   }) {
     final fixtureMode = source == CatalogueSource.fixture;
     final fixture = _contractFor(course);
@@ -191,7 +192,7 @@ class CataloguePage extends StatefulWidget {
               learner: learner!,
               course: course,
               localLearningEntry: localLearningEntry,
-              enrolledLearningEntry: enrolledAccountScope != null,
+              enrolledLearningEntry: enrolledAuthorization != null,
             ),
       paid: paid,
       curriculum: fixtureMode
@@ -205,12 +206,14 @@ class CataloguePage extends StatefulWidget {
     final session = learner?.session;
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => enrolledAccountScope == null || session == null
+        builder: (_) => enrolledAuthorization == null || session == null
             ? page()
             : ListenableBuilder(
-                listenable: session,
+                listenable: Listenable.merge([session, learner?.courses]),
                 builder: (context, _) =>
-                    session.accountScope == enrolledAccountScope
+                    session.authorizationContext == enrolledAuthorization &&
+                        learner?.courses?.hasRetainedEnrollment(course.id) ==
+                            true
                     ? page()
                     : Scaffold(
                         appBar: AppBar(title: const Text('Course details')),
@@ -232,11 +235,17 @@ class CataloguePageState extends State<CataloguePage> {
   String? _category;
   bool get _controlled => widget.source == CatalogueSource.controlledLive;
   bool get _cached => widget.source == CatalogueSource.cached;
+  ConnectedGuestCatalogueRepository? get _connected =>
+      widget.repository is ConnectedGuestCatalogueRepository
+      ? widget.repository as ConnectedGuestCatalogueRepository
+      : null;
 
   @override
   void initState() {
     super.initState();
-    if (_cached || widget.source == CatalogueSource.fixture) {
+    if (_connected case final connected?) {
+      connected.start().ignore();
+    } else if (_cached || widget.source == CatalogueSource.fixture) {
       _catalogue = Future<CourseCatalogue>.sync(widget.repository.fetch)
         ..ignore();
     }
@@ -325,57 +334,84 @@ class CataloguePageState extends State<CataloguePage> {
               ),
             ),
             Expanded(
-              child: FutureBuilder<CourseCatalogue>(
-                future: _catalogue,
-                builder: (context, snapshot) {
-                  if (_catalogue == null) {
-                    return Center(
-                      child: FilledButton(
-                        onPressed: _sendOnce,
-                        child: const Text('Send one catalogue request'),
-                      ),
-                    );
-                  }
-                  if (snapshot.connectionState != ConnectionState.done &&
-                      !snapshot.hasData) {
-                    return const Center(
-                      child: CircularProgressIndicator(
-                        semanticsLabel: 'Loading courses',
-                      ),
-                    );
-                  }
-                  if (snapshot.hasError) {
-                    if (_cached) {
-                      return const Center(
-                        child: Padding(
-                          padding: EdgeInsets.all(16),
-                          child: Text(savedCatalogueUnavailableMessage),
-                        ),
-                      );
-                    }
-                    if (_controlled) {
-                      return Center(
-                        child: Text(switch (snapshot.error) {
-                          FormatException() =>
-                            'Unexpected catalogue response. Test stopped.',
-                          _ => 'Catalogue request failed. Test stopped.',
-                        }),
-                      );
-                    }
-                    return _scrollable([
-                      RecoveryStatus(
-                        message: catalogueFailureMessage(snapshot.error),
-                        onRetry: _refresh,
-                      ),
-                    ]);
-                  }
+              child: _connected != null
+                  ? ListenableBuilder(
+                      listenable: _connected!,
+                      builder: (context, _) {
+                        final repository = _connected!;
+                        final snapshot = repository.snapshot;
+                        if (snapshot != null) {
+                          return _results(
+                            snapshot,
+                            refresh: () => repository.refresh(force: true),
+                          );
+                        }
+                        return repository.initialUnavailable
+                            ? _scrollable([
+                                RecoveryStatus(
+                                  message: savedCatalogueUnavailableMessage,
+                                  onRetry: () =>
+                                      repository.refresh(force: true),
+                                ),
+                              ])
+                            : const Center(
+                                child: CircularProgressIndicator(
+                                  semanticsLabel: 'Loading courses',
+                                ),
+                              );
+                      },
+                    )
+                  : FutureBuilder<CourseCatalogue>(
+                      future: _catalogue,
+                      builder: (context, snapshot) {
+                        if (_catalogue == null) {
+                          return Center(
+                            child: FilledButton(
+                              onPressed: _sendOnce,
+                              child: const Text('Send one catalogue request'),
+                            ),
+                          );
+                        }
+                        if (snapshot.connectionState != ConnectionState.done &&
+                            !snapshot.hasData) {
+                          return const Center(
+                            child: CircularProgressIndicator(
+                              semanticsLabel: 'Loading courses',
+                            ),
+                          );
+                        }
+                        if (snapshot.hasError) {
+                          if (_cached) {
+                            return const Center(
+                              child: Padding(
+                                padding: EdgeInsets.all(16),
+                                child: Text(savedCatalogueUnavailableMessage),
+                              ),
+                            );
+                          }
+                          if (_controlled) {
+                            return Center(
+                              child: Text(switch (snapshot.error) {
+                                FormatException() =>
+                                  'Unexpected catalogue response. Test stopped.',
+                                _ => 'Catalogue request failed. Test stopped.',
+                              }),
+                            );
+                          }
+                          return _scrollable([
+                            RecoveryStatus(
+                              message: catalogueFailureMessage(snapshot.error),
+                              onRetry: _refresh,
+                            ),
+                          ]);
+                        }
 
-                  return _results(
-                    snapshot.requireData,
-                    refresh: _controlled || _cached ? null : _refresh,
-                  );
-                },
-              ),
+                        return _results(
+                          snapshot.requireData,
+                          refresh: _controlled || _cached ? null : _refresh,
+                        );
+                      },
+                    ),
             ),
           ],
         ),

@@ -76,6 +76,7 @@ void main() {
   testWidgets(
     'LocalWP learning renders the server card and isolates an overlapping public ID',
     (tester) async {
+      var learningReads = 0;
       final accounts = ControlledAccountsRepository((
         _,
         uri, {
@@ -107,6 +108,7 @@ void main() {
           expect(uri.host, 'jmc-dev.local');
           expect(bearer, fixture.session()['access_token']);
           if (uri.path.endsWith('/learning')) {
+            learningReads++;
             expect(uri.query, 'page=1&per_page=20');
             return _ok({
               'items': [
@@ -194,6 +196,16 @@ void main() {
       expect(find.text('LocalWP enrolled course'), findsOneWidget);
       expect(find.text('Local class'), findsOneWidget);
       expect(find.text('Public course with an overlapping ID'), findsNothing);
+      final initialReads = learningReads;
+      await _tab(tester, 'Account');
+      await tester.tap(
+        find.widgetWithText(NavigationDestination, 'My Learning'),
+      );
+      await tester.pump();
+      expect(find.text('LocalWP enrolled course'), findsOneWidget);
+      expect(find.bySemanticsLabel('Loading My Learning'), findsNothing);
+      await tester.pumpAndSettle();
+      expect(learningReads, initialReads);
       final publicReads = catalogue.reads;
       await tester.tap(find.text('LocalWP enrolled course'));
       await tester.pumpAndSettle();

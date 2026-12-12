@@ -3,12 +3,16 @@ param(
     [ValidateSet('Courses', 'Accounts', 'Integration', 'Unified')]
     [string]$Mode = 'Courses',
     [switch]$EnableCompletion,
+    [switch]$EnableRichReading,
     [switch]$KeepReverse
 )
 
 $ErrorActionPreference = 'Stop'
 if ($EnableCompletion -and $Mode -notin @('Integration', 'Unified')) {
     throw 'Completion is available only in controlled Integration or Unified mode.'
+}
+if ($EnableRichReading -and $Mode -ne 'Unified') {
+    throw 'Rich reading is available only in controlled Unified mode.'
 }
 $project = Split-Path -Parent $PSScriptRoot
 $certificatePath = Join-Path $env:APPDATA 'Local\run\router\nginx\certs\jmc-dev.local.crt'
@@ -52,7 +56,8 @@ try {
 
     $localCheck = $Mode.ToLowerInvariant()
     $completion = $EnableCompletion.IsPresent.ToString().ToLowerInvariant()
-    flutter run --debug --no-pub -d $DeviceId -t lib/main_local_courses.dart "--dart-define=JMC_LOCAL_CHECK=$localCheck" "--dart-define=JMC_LOCAL_COMPLETION=$completion"
+    $richReading = $EnableRichReading.IsPresent.ToString().ToLowerInvariant()
+    flutter run --debug --no-pub -d $DeviceId -t lib/main_local_courses.dart "--dart-define=JMC_LOCAL_CHECK=$localCheck" "--dart-define=JMC_LOCAL_COMPLETION=$completion" "--dart-define=JMC_LOCAL_RICH_READING=$richReading"
     if ($LASTEXITCODE -ne 0) { throw 'Flutter could not launch controlled local mode.' }
 } finally {
     if ($addedReverse -and -not $KeepReverse) {

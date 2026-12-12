@@ -25,7 +25,9 @@ final class ConnectedLearner {
     this.openPreviewTerms,
     this.validateIdentifier,
     this.acceptedLifecycle = const {},
-  }) : _readBootstrap = bootstrap {
+    DateTime Function()? clock,
+  }) : _readBootstrap = bootstrap,
+       _clock = clock ?? DateTime.now {
     session.addListener(_scheduleExpiry);
     capabilityChanges?.addListener(session.recheckClockExpiry);
     _scheduleExpiry();
@@ -42,7 +44,12 @@ final class ConnectedLearner {
   final String? Function(String)? validateIdentifier;
   final Set<AccountLifecycle> acceptedLifecycle;
   final Future<BootstrapResponse?> Function() _readBootstrap;
+  final DateTime Function() _clock;
+  static const _bootstrapFreshness = Duration(minutes: 5);
+  static const _bootstrapFailureCooldown = Duration(seconds: 20);
   Future<BootstrapResponse?>? _bootstrap;
+  DateTime? _bootstrapAt;
+  bool _bootstrapAvailable = false;
   Timer? _expiry;
 
   Future<BootstrapResponse?>? _bootstrapFlight;
@@ -50,11 +57,36 @@ final class ConnectedLearner {
 
   Future<BootstrapResponse?> bootstrap({bool retry = false}) {
     if (_bootstrapFlight case final flight?) return flight;
-    if (_bootstrap case final saved? when !retry) return saved;
+    final age = _bootstrapAt == null
+        ? null
+        : _clock().difference(_bootstrapAt!);
+    if (!retry &&
+        _bootstrap != null &&
+        age != null &&
+        !age.isNegative &&
+        age <
+            (_bootstrapAvailable
+                ? _bootstrapFreshness
+                : _bootstrapFailureCooldown)) {
+      return _bootstrap!;
+    }
     late final Future<BootstrapResponse?> flight;
-    flight = Future<BootstrapResponse?>.sync(_readBootstrap).whenComplete(() {
-      if (identical(_bootstrapFlight, flight)) _bootstrapFlight = null;
-    });
+    flight = Future<BootstrapResponse?>.microtask(_readBootstrap)
+        .then(
+          (value) {
+            _bootstrapAt = _clock();
+            _bootstrapAvailable = value != null;
+            return value;
+          },
+          onError: (Object _) {
+            _bootstrapAt = _clock();
+            _bootstrapAvailable = false;
+            return null;
+          },
+        )
+        .whenComplete(() {
+          if (identical(_bootstrapFlight, flight)) _bootstrapFlight = null;
+        });
     return _bootstrap = _bootstrapFlight = flight;
   }
 
@@ -72,15 +104,17 @@ final class ConnectedLearner {
 
   /// Native verification and reset links are handled in the browser. On
   /// return, Accounts owns the authoritative session validity decision.
-  Future<void> revalidateOnResume() async {
+  Future<void> revalidateOnResume({bool explicit = false}) async {
     if (_revalidating ||
-        (capabilityChanges == null &&
+        (!explicit &&
+            capabilityChanges == null &&
             !acceptedLifecycle.contains(AccountLifecycle.passwordRecovery)) ||
         session.accountScope == null) {
       return;
     }
     _revalidating = true;
     try {
+      session.suspendAuthorization();
       if (capabilityChanges != null) {
         final config = await bootstrap(retry: true);
         if (config?.features[AccountsFeature.emailLogin] != true) return;
@@ -106,6 +140,10 @@ final class ConnectedLearner {
     _expiry?.cancel();
     capabilityChanges?.removeListener(session.recheckClockExpiry);
     session.removeListener(_scheduleExpiry);
+    if (localLearning case final RichLearningRepository reader) {
+      reader.disposeRichReading();
+    }
+    courses?.dispose();
     session.dispose();
   }
 }

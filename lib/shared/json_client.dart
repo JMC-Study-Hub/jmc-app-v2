@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'protected_reading_format.dart';
+
 typedef JsonResponse = ({int status, Object? payload});
 
 typedef JsonRequest =
@@ -10,6 +12,14 @@ typedef JsonRequest =
       Uri uri, {
       Map<String, Object?>? body,
       String? bearer,
+      void Function(int status, Duration elapsed)? onResponse,
+    });
+
+typedef ProtectedReadingRequest =
+    Future<JsonResponse> Function(
+      Uri uri, {
+      required String bearer,
+      String? imageKey,
       void Function(int status, Duration elapsed)? onResponse,
     });
 
@@ -68,10 +78,55 @@ class JsonClient {
     void Function(int status, Duration elapsed)? onResponse,
   }) async => (await _get(uri, onResponse: onResponse)).payload;
 
+  Future<({Object? payload, int? totalPages})> getWordPressPage(Uri uri) async {
+    int? totalPages;
+    final response = await _get(
+      uri,
+      onResponse: null,
+      onHeaders: (headers) {
+        totalPages = int.tryParse(headers.value('x-wp-totalpages') ?? '');
+      },
+    );
+    return (payload: response.payload, totalPages: totalPages);
+  }
+
   Future<JsonResponse> getResponse(
     Uri uri, {
     void Function(int status, Duration elapsed)? onResponse,
   }) => _get(uri, onResponse: onResponse, readHttpErrors: true);
+
+  Future<JsonResponse> getProtectedReading(
+    Uri uri, {
+    required String bearer,
+    String? imageKey,
+    bool productionPilot = false,
+    void Function(int status, Duration elapsed)? onResponse,
+  }) {
+    if (uri.scheme != 'https' ||
+        uri.host !=
+            (productionPilot
+                ? protectedReadingProductionHost
+                : protectedReadingLocalHost) ||
+        uri.port != 443 ||
+        uri.authority.contains('@') ||
+        uri.hasQuery ||
+        uri.hasFragment ||
+        !isProtectedReadingLessonPath(uri.path) ||
+        (imageKey != null && !isProtectedReadingImageKey(imageKey))) {
+      throw ArgumentError('Invalid protected reading request.');
+    }
+    return _get(
+      uri,
+      bearer: bearer,
+      onResponse: onResponse,
+      readHttpErrors: true,
+      headers: {
+        protectedReadingFormatHeader: protectedReadingFormat,
+        if (imageKey != null) protectedReadingImageHeader: imageKey,
+      },
+      maxBytes: imageKey == null ? maxResponseBytes : 3 * 1024 * 1024,
+    );
+  }
 
   Future<JsonResponse> requestResponse(
     String method,
@@ -95,9 +150,22 @@ class JsonClient {
     String method = 'GET',
     Map<String, Object?>? body,
     String? bearer,
+    void Function(HttpHeaders)? onHeaders,
+    Map<String, String> headers = const {},
+    int maxBytes = maxResponseBytes,
   }) => _withClient(
-    (client) =>
-        _read(client, uri, onResponse, readHttpErrors, method, body, bearer),
+    (client) => _read(
+      client,
+      uri,
+      onResponse,
+      readHttpErrors,
+      method,
+      body,
+      bearer,
+      onHeaders,
+      headers,
+      maxBytes,
+    ),
   );
 
   Future<T> _withClient<T>(Future<T> Function(HttpClient) operation) async {
@@ -120,12 +188,16 @@ class JsonClient {
     String method,
     Map<String, Object?>? payload,
     String? bearer,
+    void Function(HttpHeaders)? onHeaders,
+    Map<String, String> headers,
+    int maxBytes,
   ) async {
     final stopwatch = Stopwatch()..start();
     final request = await client.openUrl(method, uri);
     request.followRedirects = false;
     request.persistentConnection = false;
     request.headers.set(HttpHeaders.acceptHeader, 'application/json');
+    headers.forEach((name, value) => request.headers.set(name, value));
     if (bearer != null) {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
     }
@@ -136,6 +208,7 @@ class JsonClient {
       request.contentLength = 0;
     }
     final response = await request.close();
+    onHeaders?.call(response.headers);
     final status = response.statusCode;
     if (status != HttpStatus.ok &&
         (!readHttpErrors || status < 400 || status >= 600)) {
@@ -147,7 +220,7 @@ class JsonClient {
       );
     }
     try {
-      final body = await _readBytes(response, maxResponseBytes, 'Catalogue');
+      final body = await _readBytes(response, maxBytes, 'Catalogue');
       return (status: status, payload: jsonDecode(utf8.decode(body)));
     } finally {
       onResponse?.call(status, stopwatch.elapsed);

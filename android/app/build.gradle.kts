@@ -15,6 +15,11 @@ val localDevelopmentTarget = flutterTarget == "lib/main_local_courses.dart" ||
 val authenticatedTarget = flutterTarget == "lib/main_authenticated.dart" ||
     flutterTarget?.endsWith("/lib/main_authenticated.dart") == true
 val previewSigningTarget = remoteDemoTarget || authenticatedTarget
+val richPilotInstall = authenticatedTarget &&
+    providers.gradleProperty("dart-defines").orNull.orEmpty().split(',').any {
+        runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() ==
+            "JMC_AUTH_PILOT_INSTALL=true"
+    }
 
 val signingNames = listOf(
     "JMC_DEMO_KEYSTORE", "JMC_DEMO_STORE_PASSWORD", "JMC_DEMO_KEY_ALIAS", "JMC_DEMO_KEY_PASSWORD"
@@ -31,6 +36,7 @@ if (authenticatedTarget) {
     val encodedDefines = providers.gradleProperty("dart-defines").orNull.orEmpty()
     val verifyPreview = tasks.register("verifyAuthenticatedPreviewRelease") {
         doLast {
+            if (richPilotInstall) throw GradleException("The pilot install package is debug-only.")
             val definitions = encodedDefines.split(',').filter { it.isNotEmpty() }.mapNotNull {
                 val parts = String(Base64.getDecoder().decode(it), Charsets.UTF_8).split('=', limit = 2)
                 if (parts.size == 2) parts[0] to parts[1] else null
@@ -112,6 +118,7 @@ android {
     buildTypes {
         debug {
             if (localDevelopmentTarget) applicationIdSuffix = ".local"
+            if (richPilotInstall) applicationIdSuffix = ".richpilot"
         }
         release {
             signingConfig = signingConfigs.getByName(if (previewSigningTarget) "remoteDemo" else "debug")

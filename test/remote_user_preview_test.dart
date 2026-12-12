@@ -11,6 +11,7 @@ import 'package:jmc_app_v2/features/accounts_session/connected_learner.dart';
 import 'package:jmc_app_v2/features/auth/auth_presentation.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/courses_access/local_learning_controller.dart';
+import 'package:jmc_app_v2/features/courses_repository/protected_learning_repository.dart';
 import 'package:jmc_app_v2/features/remote_demo/remote_demo_backend.dart';
 import 'package:jmc_app_v2/main.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
@@ -54,7 +55,19 @@ class _Store implements SecureSessionStorage {
 }
 
 class _PreviewBackend {
-  _PreviewBackend({this.origin = _origin, this.designatedPreview = false});
+  _PreviewBackend({
+    this.origin = _origin,
+    this.designatedPreview = false,
+    this.course = _course,
+    this.lesson = _lesson,
+    this.pilotId = 8993,
+    this.pilotIdentifier = _pilot,
+  });
+
+  final int course;
+  final int lesson;
+  final int pilotId;
+  final String pilotIdentifier;
 
   final String origin;
   final bool designatedPreview;
@@ -72,15 +85,20 @@ class _PreviewBackend {
   final calls = <(String, String)>[];
   final _store = _Store();
 
-  RemoteDemoBackend create({RemoteLearningFlags flags = _flagNames}) =>
-      RemoteDemoBackend(
-        suppliedBase: '$origin/wp-json/jmc-mobile/v1',
-        approvedBase: '$origin/wp-json/jmc-mobile/v1',
-        designatedPreview: designatedPreview,
-        request: request,
-        learningFlags: flags,
-        sessionStorage: _store,
-      );
+  RemoteDemoBackend create({
+    RemoteLearningFlags flags = _flagNames,
+    bool rich = false,
+    ProtectedReadingRequest? richRequest,
+  }) => RemoteDemoBackend(
+    suppliedBase: '$origin/wp-json/jmc-mobile/v1',
+    approvedBase: '$origin/wp-json/jmc-mobile/v1',
+    designatedPreview: designatedPreview,
+    request: request,
+    enableProductionRichReading: rich,
+    richRequest: richRequest,
+    learningFlags: flags,
+    sessionStorage: _store,
+  );
 
   ConnectedLearner learner(RemoteDemoBackend api) => ConnectedLearner(
     accounts: api,
@@ -123,7 +141,7 @@ class _PreviewBackend {
       expect((method, bearer), ('POST', null));
       expect(
         body?['identifier'],
-        designatedPreview ? _pilot : fixture.fixtureIdentifier,
+        designatedPreview ? pilotIdentifier : fixture.fixtureIdentifier,
       );
       if (designatedPreview) {
         expect(body?['consent_version'], 'fixture-consent-$consentRevision');
@@ -141,7 +159,7 @@ class _PreviewBackend {
         ...fixture.session(),
         'session_expires_at': '2099-01-02T09:00:00+00:00',
         if (designatedPreview)
-          'user': {'id': 8993, 'display_name': 'Pilot One'},
+          'user': {'id': pilotId, 'display_name': 'Pilot One'},
       });
     }
     if (path == 'auth/login/options') {
@@ -162,7 +180,7 @@ class _PreviewBackend {
         ],
       });
     }
-    if (curriculumUnavailable && path == 'courses/$_course/curriculum') {
+    if (curriculumUnavailable && path == 'courses/$course/curriculum') {
       return (
         status: 503,
         payload: jsonDecode(fixture.jmcError('DEPENDENCY_UNAVAILABLE')),
@@ -174,38 +192,39 @@ class _PreviewBackend {
       ('GET', 'auth/me') => _ok(
         designatedPreview
             ? {
-                'user': {'id': 8993, 'display_name': 'Pilot One'},
+                'user': {'id': pilotId, 'display_name': 'Pilot One'},
               }
             : fixture.currentUser,
       ),
       ('POST', 'auth/logout') => _ok(fixture.revoked),
       ('GET', 'learning') => _learning(uri),
-      ('GET', 'courses/$_course/entitlement') => _ok({
-        'course_id': _course,
-        'entitled': true,
-        'reason': null,
-      }),
-      ('GET', 'courses/$_course/curriculum') => _ok({
-        'course_id': _course,
-        'access_mode': 'enrolled',
-        'topics': [
-          {
-            'id': 713,
-            'title': 'Verified curriculum',
-            'items': [_item()],
-          },
-        ],
-        'next_item_id': lessonCompleted ? null : _lesson,
-        'progress': _progress(),
-      }),
-      ('GET', 'lessons/$_lesson') => _ok({
+      ('GET', final resource) when resource == 'courses/$course/entitlement' =>
+        _ok({'course_id': course, 'entitled': true, 'reason': null}),
+      ('GET', final resource) when resource == 'courses/$course/curriculum' =>
+        _ok({
+          'course_id': course,
+          'access_mode': 'enrolled',
+          'topics': [
+            {
+              'id': 713,
+              'title': 'Verified curriculum',
+              'items': [_item()],
+            },
+          ],
+          'next_item_id': lessonCompleted ? null : lesson,
+          'progress': _progress(),
+        }),
+      ('GET', final resource) when resource == 'lessons/$lesson' => _ok({
         ..._item(),
-        'course_id': _course,
+        'course_id': course,
         'content_html': '<p>Authoritative remote reading.</p>',
       }),
-      ('GET', 'courses/$_course/completion') => _completion(),
-      ('POST', 'lessons/$_lesson/complete') => _completeLesson(),
-      ('POST', 'courses/$_course/complete') => _completeCourse(),
+      ('GET', final resource) when resource == 'courses/$course/completion' =>
+        _completion(),
+      ('POST', final resource) when resource == 'lessons/$lesson/complete' =>
+        _completeLesson(),
+      ('POST', final resource) when resource == 'courses/$course/complete' =>
+        _completeCourse(),
       _ => throw StateError('Unexpected fixture route'),
     };
   }
@@ -215,7 +234,7 @@ class _PreviewBackend {
     return _ok({
       'items': [
         {
-          'id': _course,
+          'id': course,
           'title': 'Verified remote enrolment',
           'slug': 'remote-enrolment',
           'thumbnail_url': null,
@@ -235,7 +254,7 @@ class _PreviewBackend {
   }
 
   Map<String, Object?> _item() => {
-    'id': _lesson,
+    'id': lesson,
     'title': 'Verified remote lesson',
     'type': 'lesson',
     'lesson_type': 'reading',
@@ -250,7 +269,7 @@ class _PreviewBackend {
   };
 
   JsonResponse _completion() => _ok({
-    'course_id': _course,
+    'course_id': course,
     'completed': courseCompleted,
     'can_complete': (courseEligibility ?? lessonCompleted) && !courseCompleted,
     'progress': _progress(),
@@ -258,7 +277,7 @@ class _PreviewBackend {
 
   JsonResponse _completeLesson() {
     lessonCompleted = true;
-    return _ok({'course_id': _course, 'lesson_id': _lesson, 'completed': true});
+    return _ok({'course_id': course, 'lesson_id': lesson, 'completed': true});
   }
 
   JsonResponse _completeCourse() {
@@ -268,7 +287,10 @@ class _PreviewBackend {
   }
 }
 
-Future<void> _loginPilot(RemoteDemoBackend api) async {
+Future<void> _loginPilot(
+  RemoteDemoBackend api, {
+  String identifier = _pilot,
+}) async {
   final result = await api.send(
     AccountsEndpoints.loginOptions,
     const NoAccountsBody(),
@@ -276,7 +298,7 @@ Future<void> _loginPilot(RemoteDemoBackend api) async {
   final options = (result as AccountsSuccess<LoginOptions>).data;
   await api.session.login(
     LoginRequest(
-      identifier: _pilot,
+      identifier: identifier,
       password: fixture.fixturePassword,
       consent: ConsentSubmission(
         options: options,
@@ -287,6 +309,149 @@ Future<void> _loginPilot(RemoteDemoBackend api) async {
 }
 
 void main() {
+  for (final (pilot, identity, course, lesson, otherCourse, otherLesson) in [
+    ('jmc_pilot_01', 8993, 178430, 178432, 173275, 173375),
+    ('jmc_pilot_02', 8994, 173275, 173375, 178430, 178432),
+  ]) {
+    test(
+      'production rich reading is scoped to approved pilot $identity',
+      () async {
+        final fixtureBackend = _PreviewBackend(
+          origin: _designatedOrigin,
+          designatedPreview: true,
+          pilotId: identity,
+          pilotIdentifier: pilot,
+          course: course,
+          lesson: lesson,
+        );
+        var status = 200;
+        var richReads = 0;
+        var imageReads = 0;
+        var malformed = false;
+        const imageKey = 'approvedImage';
+        const png =
+            'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAAD0lEQVR4nGP4z8DA8J8BAAf/Af8Bf4mnAAAAAElFTkSuQmCC';
+        final api = fixtureBackend.create(
+          rich: true,
+          flags: const RemoteLearningFlags(),
+          richRequest: (uri, {required bearer, imageKey, onResponse}) async {
+            expect(
+              uri,
+              Uri.parse(
+                '$_designatedOrigin/wp-json/jmc-mobile/v1/lessons/$lesson',
+              ),
+            );
+            expect(bearer, fixture.session()['access_token']);
+            if (imageKey != null) {
+              imageReads++;
+              expect(imageKey, 'approvedImage');
+              return _ok({
+                'lesson_id': lesson,
+                'image': {
+                  'key': imageKey,
+                  'mime_type': 'image/png',
+                  'width': 2,
+                  'height': 1,
+                  'content_base64': png,
+                },
+              });
+            }
+            richReads++;
+            if (status != 200)
+              return (
+                status: status,
+                payload: jsonDecode(
+                  fixture.jmcError(
+                    status == 403 ? 'CONTENT_LOCKED' : 'UNSUPPORTED_FORMAT',
+                  ),
+                ),
+              );
+            return _ok({
+              ...fixtureBackend._item(),
+              'course_id': malformed ? otherCourse : course,
+              'content_format': 'rich_html_v1',
+              'content_html':
+                  '<p>समाचार और English</p><img src="jmc-image:approvedImage">',
+              'images': [
+                {
+                  'key': 'approvedImage',
+                  'mime_type': 'image/png',
+                  'width': 2,
+                  'height': 1,
+                },
+              ],
+            });
+          },
+        );
+        final learner = fixtureBackend.learner(api);
+        addTearDown(learner.dispose);
+        await api.check();
+        await _loginPilot(api, identifier: pilot);
+        expect(api.learningFor(course), isNull);
+        await api.courses!.learning();
+        expect(api.learningFor(otherCourse), isNull);
+        final repository = api.learningFor(course)! as RichLearningRepository;
+        final controller = LocalLearningController(repository);
+        addTearDown(controller.dispose);
+        await controller.openLesson(lesson);
+        final reading = controller.lesson!;
+        expect(reading.richContent?.images.keys, [imageKey]);
+        expect(await repository.lesson(otherLesson), isNull);
+        expect(await controller.loadReadingImage('unissued'), isNull);
+        final data = await Future.wait([
+          controller.loadReadingImage(imageKey),
+          controller.loadReadingImage(imageKey),
+        ]);
+        expect(data[0], base64Decode(png));
+        expect(data[1], base64Decode(png));
+        expect(imageReads, 1);
+        expect(await repository.completeLesson(lesson), isNull);
+        expect(await repository.completeCourse(), isNull);
+
+        status = 403;
+        await controller.openLesson(lesson);
+        expect(controller.lesson, isNull);
+        expect(await repository.image(reading, imageKey), isNull);
+        expect(
+          fixtureBackend.calls.where((call) => call.$2 == 'lessons/$lesson'),
+          isEmpty,
+        );
+
+        status = 200;
+        malformed = true;
+        await controller.openLesson(lesson);
+        expect(controller.lesson, isNull);
+        expect(
+          fixtureBackend.calls.where((call) => call.$2 == 'lessons/$lesson'),
+          isEmpty,
+        );
+
+        status = 406;
+        await controller.openLesson(lesson);
+        expect(controller.lesson?.richContent, isNull);
+        expect(
+          controller.lesson?.contentHtml,
+          contains('Authoritative remote reading.'),
+        );
+        expect(richReads, 4);
+        expect(
+          fixtureBackend.calls.where((call) => call.$2 == 'lessons/$lesson'),
+          hasLength(1),
+        );
+
+        await api.session.signOut();
+        expect(controller.lesson, isNull);
+        expect(await repository.image(reading, imageKey), isNull);
+        expect(
+          fixtureBackend.calls
+              .where((call) => call.$1 == 'POST')
+              .map((call) => call.$2),
+          ['auth/login', 'auth/logout'],
+        );
+      },
+    );
+  }
+
   test(
     'designated pilot restores via Accounts and logout removes its secure slot',
     () async {

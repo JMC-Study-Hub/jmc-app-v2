@@ -9,25 +9,48 @@ class LocalLearningActions extends StatefulWidget {
     required this.courseTitle,
     required this.repository,
     this.resumeOnly = false,
+    this.active = true,
+    this.requiresListedEnrollment = false,
   });
 
   final String courseTitle;
   final ProtectedLearningRepository repository;
   final bool resumeOnly;
+  final bool active;
+  final bool requiresListedEnrollment;
 
   @override
   State<LocalLearningActions> createState() => _LocalLearningActionsState();
 }
 
 class _LocalLearningActionsState extends State<LocalLearningActions> {
-  late final _controller = LocalLearningController(widget.repository);
+  late LocalLearningController _controller;
   bool _navigating = false;
 
   @override
   void initState() {
     super.initState();
-    unawaited(_controller.refresh());
+    _controller = _makeController();
+    if (widget.active) unawaited(_controller.refresh(force: false));
   }
+
+  @override
+  void didUpdateWidget(LocalLearningActions oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository ||
+        oldWidget.requiresListedEnrollment != widget.requiresListedEnrollment) {
+      _controller.dispose();
+      _controller = _makeController();
+      if (widget.active) unawaited(_controller.refresh(force: false));
+    } else if (widget.active && !oldWidget.active) {
+      unawaited(_controller.refresh(force: false));
+    }
+  }
+
+  LocalLearningController _makeController() => LocalLearningController(
+    widget.repository,
+    requiresListedEnrollment: widget.requiresListedEnrollment,
+  );
 
   Future<void> _open(Widget page) async {
     if (_navigating || _controller.busy || !_controller.sameAccount) return;
@@ -37,7 +60,9 @@ class _LocalLearningActionsState extends State<LocalLearningActions> {
     ).push<void>(MaterialPageRoute(builder: (_) => page));
     if (!mounted) return;
     setState(() => _navigating = false);
-    await _controller.refresh();
+    await (page is _LocalReading
+        ? _controller.afterReading()
+        : _controller.refresh());
   }
 
   @override
@@ -60,7 +85,7 @@ class _LocalLearningActionsState extends State<LocalLearningActions> {
           children: [
             if (_controller.progress case final progress?)
               Text(_progressLabel(progress)),
-            if (_controller.busy)
+            if (_controller.busy && _controller.curriculum == null)
               const LinearProgressIndicator(
                 semanticsLabel: 'Checking learning progress',
               ),
@@ -136,7 +161,18 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
     ).push<void>(MaterialPageRoute(builder: (_) => page));
     if (!mounted) return;
     setState(() => _navigating = false);
-    await controller.refresh();
+    final timer = pilotTimer();
+    if (page is _LocalReading) {
+      final retained = controller.curriculum != null;
+      pilotFrame(
+        timer,
+        retained ? 'curriculum.return_retained' : 'curriculum.return_waiting',
+        valid: () => mounted,
+      );
+      await controller.afterReading();
+    } else {
+      await controller.refresh();
+    }
   }
 
   void _read(int id, {bool resume = false}) => unawaited(
@@ -156,7 +192,7 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         sessionBound: true,
         localCurriculum: controller.curriculum,
         showNativeProgress: controller.repository.canReadProgress,
-        loading: controller.busy,
+        loading: controller.busy && controller.curriculum == null,
         message: controller.sameAccount
             ? controller.notice
             : 'Sign in again and reopen the curriculum.',
@@ -201,9 +237,12 @@ class _LocalReading extends StatefulWidget {
 }
 
 class _LocalReadingState extends State<_LocalReading> {
+  ScrollController? _readingScroll;
+  Stopwatch? _pilotOpening;
   @override
   void initState() {
     super.initState();
+    _pilotOpening = pilotTimer();
     unawaited(
       Future<void>.microtask(
         () => widget.controller.openLesson(
@@ -222,18 +261,10 @@ class _LocalReadingState extends State<_LocalReading> {
       builder: (context, _) => PopScope<void>(
         canPop: !controller.busy,
         child: switch (controller.lesson) {
-          final lesson? when lesson.id == widget.lessonId =>
-            ReadingLessonPreview.guarded(
-              lesson: lesson,
-              local: true,
-              completionAction: controller.canCompleteLesson
-                  ? controller.completeLesson
-                  : null,
-              completionCheckAction: controller.canCheckLessonCompletion
-                  ? controller.checkLessonCompletion
-                  : null,
-              completionNotice: controller.notice,
-            ),
+          final lesson? when lesson.id == widget.lessonId => _reading(
+            controller,
+            lesson,
+          ),
           _ => Scaffold(
             appBar: AppBar(title: const Text('Reading lesson')),
             body: Padding(
@@ -251,6 +282,54 @@ class _LocalReadingState extends State<_LocalReading> {
         },
       ),
     );
+  }
+
+  Widget _reading(
+    LocalLearningController controller,
+    ProtectedLessonResponse lesson,
+  ) {
+    final rich = lesson.richContent;
+    if (_pilotOpening case final timer?) {
+      _pilotOpening = null;
+      pilotFrame(
+        timer,
+        rich == null ? 'reader.legacy' : 'reader.rich',
+        valid: () => mounted,
+      );
+    }
+    if (rich != null) {
+      _readingScroll ??=
+          ScrollController(initialScrollOffset: controller.readingOffset)
+            ..addListener(
+              () => controller.saveReadingOffset(_readingScroll!.offset),
+            );
+    }
+    return ReadingLessonPreview.guarded(
+      key: rich == null ? null : ObjectKey(rich),
+      lesson: lesson,
+      local: true,
+      completionAction: controller.canCompleteLesson
+          ? controller.completeLesson
+          : null,
+      completionCheckAction: controller.canCheckLessonCompletion
+          ? controller.checkLessonCompletion
+          : null,
+      completionNotice: controller.notice,
+      scrollController: rich == null ? null : _readingScroll,
+      loadReadingImage: rich == null ? null : controller.loadReadingImage,
+      protectedImageAccess: rich == null
+          ? null
+          : (
+              changes: controller,
+              allowed: () => identical(controller.lesson?.richContent, rich),
+            ),
+    );
+  }
+
+  @override
+  void dispose() {
+    _readingScroll?.dispose();
+    super.dispose();
   }
 }
 

@@ -34,6 +34,9 @@ class FileCatalogueStorage implements CatalogueStorage {
 
   static Future<Directory> guestDirectory() => _directoryFor('guestDirectory');
 
+  static Future<Directory> articleDirectory() =>
+      _directoryFor('articleDirectory');
+
   static Future<Directory> _directoryFor(String method) async {
     final path = await _androidChannel.invokeMethod<String>(method);
     if (path == null || path.isEmpty) {

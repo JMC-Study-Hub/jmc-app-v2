@@ -7,6 +7,7 @@ import 'features/catalogue/connected_guest_catalogue_repository.dart';
 import 'features/catalogue/course_thumbnail.dart';
 import 'features/catalogue/guest_thumbnail_cache.dart';
 import 'features/catalogue/public_course_details_repository.dart';
+import 'features/student_resources/article_repository.dart';
 import 'main.dart' show ApplicationStartup, JmcApp;
 
 void main() => runApp(
@@ -21,6 +22,7 @@ void main() => runApp(
         );
         return JmcApp.guestDemo(
           repository: catalogue,
+          articles: ArticleRepository.production(),
           publicCourseDetails: PublicCourseDetailsRepository(
             catalogue: catalogue,
             directory: FileCatalogueStorage.guestDirectory,

@@ -1,5 +1,6 @@
 import 'course_fixture_adapter.dart';
 import 'course_responses.dart';
+import 'protected_rich_reading.dart';
 
 enum CoursesOperation {
   outline,
@@ -87,12 +88,32 @@ abstract final class CoursesRequests {
 
   static CoursesRequest<ProtectedLessonResponse> localReadingLesson(
     int courseId,
+    int lessonId, {
+    bool rich = false,
+  }) => CoursesRequest._(
+    CoursesOperation.protectedLesson,
+    '/lessons/$lessonId',
+    (adapter) => adapter.localReadingLesson(
+      courseId: courseId,
+      lessonId: lessonId,
+      rich: rich,
+    ),
+    courseId: courseId,
+    lessonId: lessonId,
+  );
+
+  static CoursesRequest<ProtectedReadingImage> protectedReadingImage(
+    int courseId,
     int lessonId,
+    ProtectedImageMetadata metadata,
   ) => CoursesRequest._(
     CoursesOperation.protectedLesson,
     '/lessons/$lessonId',
-    (adapter) =>
-        adapter.localReadingLesson(courseId: courseId, lessonId: lessonId),
+    (adapter) => adapter.protectedReadingImage(
+      courseId: courseId,
+      lessonId: lessonId,
+      metadata: metadata,
+    ),
     courseId: courseId,
     lessonId: lessonId,
   );

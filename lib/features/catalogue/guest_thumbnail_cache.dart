@@ -10,6 +10,7 @@ final class GuestThumbnailCache {
     required Future<Directory> Function() directory,
     Future<Uint8List> Function(Uri)? download,
     DateTime Function()? clock,
+    this.failureCooldown,
   }) : _directory = directory,
        _download = download ?? const JsonClient().getPublicImage,
        _clock = clock ?? DateTime.now;
@@ -18,8 +19,9 @@ final class GuestThumbnailCache {
   final Future<Directory> Function() _directory;
   final Future<Uint8List> Function(Uri) _download;
   final DateTime Function() _clock;
+  final Duration? failureCooldown;
   final _inFlight = <Uri, Future<Uint8List?>>{};
-  final _unavailable = <Uri>{};
+  final _unavailable = <Uri, DateTime>{};
 
   Future<Uint8List?> load(Uri url) {
     final verified = verifiedCatalogueThumbnail(url.toString());
@@ -51,7 +53,14 @@ final class GuestThumbnailCache {
       // Unreadable cache entries are treated as misses.
     }
 
-    if (_unavailable.contains(url)) return stale;
+    final lastFailure = _unavailable[url];
+    if (lastFailure != null) {
+      final cooldown = failureCooldown;
+      if (cooldown == null || _clock().difference(lastFailure) < cooldown) {
+        return stale;
+      }
+      _unavailable.remove(url);
+    }
     try {
       final bytes = await _download(url);
       if (bytes.isEmpty || bytes.length > JsonClient.maxImageBytes) {
@@ -65,14 +74,14 @@ final class GuestThumbnailCache {
           await temporary.rename(target.path);
         } on Exception {
           // A cache failure should not hide a successfully downloaded image.
-          _unavailable.add(url);
+          _unavailable[url] = _clock();
         }
       } else {
-        _unavailable.add(url);
+        _unavailable[url] = _clock();
       }
       return bytes;
     } on Exception {
-      _unavailable.add(url);
+      _unavailable[url] = _clock();
       return stale;
     }
   }

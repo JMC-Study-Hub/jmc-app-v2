@@ -94,6 +94,7 @@ class AccountContent extends StatelessWidget {
     this.guestDemo = false,
     this.connected = false,
     this.onSwitchAccount,
+    this.identityVerified = true,
   });
 
   final LearnerPresentation presentation;
@@ -109,6 +110,7 @@ class AccountContent extends StatelessWidget {
   final bool guestDemo;
   final bool connected;
   final VoidCallback? onSwitchAccount;
+  final bool identityVerified;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -149,7 +151,10 @@ class AccountContent extends StatelessWidget {
       ] else if (fixtureSession?.identity case final identity?) ...[
         Text(
           connected
-              ? (fixtureSession?.status == FixtureSessionStatus.expired
+              ? (!identityVerified &&
+                        fixtureSession?.status != FixtureSessionStatus.expired
+                    ? 'Your account needs to be verified.'
+                    : fixtureSession?.status == FixtureSessionStatus.expired
                     ? 'Session expired'
                     : identity.displayName)
               : controlledLocal

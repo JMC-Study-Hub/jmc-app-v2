@@ -14,6 +14,37 @@ const _archive = 'assets/catalogue/jmc_catalogue_snapshot.json';
 
 void main() {
   test(
+    'startup exposes the bundled catalogue while one background check runs',
+    () async {
+      final archive = File(_archive).readAsStringSync();
+      final pending = Completer<Object?>();
+      final dispatched = Completer<void>();
+      var calls = 0;
+      final repository = ConnectedGuestCatalogueRepository(
+        storage: _MemoryStorage(),
+        offlineCatalogue: CachedCatalogueRepository(
+          readCache: () async => null,
+          readBundledSnapshot: () async => archive,
+        ),
+        get: (_) {
+          calls++;
+          dispatched.complete();
+          return pending.future;
+        },
+      );
+      await repository.start();
+      expect(repository.snapshot?.courses, hasLength(12));
+      final refresh = repository.refresh(force: true);
+      expect(repository.snapshot?.courses, hasLength(12));
+      await dispatched.future;
+      pending.completeError(const SocketException('Offline fixture'));
+      await refresh;
+      expect(calls, 1);
+      expect(repository.snapshot?.courses, hasLength(12));
+    },
+  );
+
+  test(
     'connected catalogue shares requests and reuses the sanitized cache',
     () async {
       final archive = File(_archive).readAsStringSync();

@@ -1,4 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
+
+import 'package:flutter/foundation.dart';
 
 import '../../app_config.dart';
 import '../../shared/json_client.dart';
@@ -8,7 +11,8 @@ import 'course.dart';
 import 'repository.dart';
 
 /// The connected demo uses its own cache and attempt history.
-final class ConnectedGuestCatalogueRepository implements CourseRepository {
+final class ConnectedGuestCatalogueRepository extends ChangeNotifier
+    implements CourseRepository {
   ConnectedGuestCatalogueRepository({
     required CatalogueStorage storage,
     required CourseRepository offlineCatalogue,
@@ -26,21 +30,88 @@ final class ConnectedGuestCatalogueRepository implements CourseRepository {
   final CourseRepository _offlineCatalogue;
   final Future<Object?> Function(Uri) _get;
   final DateTime Function() _clock;
-  Future<CourseCatalogue>? _snapshot;
+  CourseCatalogue? _snapshot;
+  CourseCatalogue? get snapshot => _snapshot;
+  bool initialUnavailable = false;
+  Future<void>? _startup;
+  Future<CourseCatalogue>? _network;
+  DateTime? _checkedAt;
 
   @override
-  Future<CourseCatalogue> fetch() => _snapshot ??= _load();
+  Future<CourseCatalogue> fetch() {
+    final saved = _snapshot;
+    return saved == null ? _request(force: false) : Future.value(saved);
+  }
 
-  Future<CourseCatalogue> _load() async {
+  Future<void> start() => _startup ??= _showSaved();
+
+  Future<void> _showSaved() async {
+    try {
+      final saved = await _readCache();
+      if (_snapshot == null) {
+        final snapshot = saved?.$1 ?? await _offlineCatalogue.fetch();
+        if (_snapshot == null) _publish(snapshot);
+      }
+    } on Exception {
+      if (_snapshot == null) {
+        initialUnavailable = true;
+        notifyListeners();
+      }
+    }
+    unawaited(refresh());
+  }
+
+  Future<void> refresh({bool force = false}) async {
+    final age = _checkedAt == null ? null : _clock().difference(_checkedAt!);
+    if (!force &&
+        _snapshot != null &&
+        age != null &&
+        !age.isNegative &&
+        age < retryInterval)
+      return;
+    try {
+      await _request(force: force);
+    } on Exception {
+      if (_snapshot == null) {
+        initialUnavailable = true;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<CourseCatalogue> _request({required bool force}) {
+    if (_network case final pending?) return pending;
+    late final Future<CourseCatalogue> flight;
+    flight = _load(force: force)
+        .then((catalogue) {
+          _checkedAt = _clock();
+          _publish(catalogue);
+          return catalogue;
+        })
+        .whenComplete(() {
+          if (identical(_network, flight)) _network = null;
+        });
+    return _network = flight;
+  }
+
+  void _publish(CourseCatalogue catalogue) {
+    if (identical(_snapshot, catalogue)) return;
+    _snapshot = catalogue;
+    initialUnavailable = false;
+    notifyListeners();
+  }
+
+  Future<CourseCatalogue> _load({required bool force}) async {
     var cached = await _readCache();
     try {
       final result = await _storage.withRequestLock(() async {
         cached = await _readCache() ?? cached;
         final now = _clock().toUtc();
         if (cached case (final catalogue, final savedAt)?
-            when !now.isBefore(savedAt) &&
+            when !force &&
+                !now.isBefore(savedAt) &&
                 now.difference(savedAt) < freshness) {
-          return catalogue;
+          return _snapshot ?? catalogue;
         }
 
         final history =
@@ -48,7 +119,11 @@ final class ConnectedGuestCatalogueRepository implements CourseRepository {
         final entries = const LineSplitter().convert(history);
         if (entries.isNotEmpty) {
           final previous = DateTime.parse(entries.last);
-          if (now.difference(previous) < retryInterval) return null;
+          final successfulAttempt =
+              cached != null && !cached!.$2.isBefore(previous);
+          if (now.difference(previous) < retryInterval &&
+              !(force && successfulAttempt))
+            return null;
         }
         // Reserve and record the attempt before sending it, including failures.
         await _storage.write(
@@ -74,7 +149,7 @@ final class ConnectedGuestCatalogueRepository implements CourseRepository {
     } on Exception {
       // A failed request or unavailable cache must leave guest discovery usable.
     }
-    return cached?.$1 ?? await _offlineCatalogue.fetch();
+    return _snapshot ?? cached?.$1 ?? await _offlineCatalogue.fetch();
   }
 
   Future<(CourseCatalogue, DateTime)?> _readCache() async {

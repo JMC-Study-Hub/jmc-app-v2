@@ -28,17 +28,17 @@ class AuthenticatedMyLearning extends StatefulWidget {
   final Future<void> Function(LearningCourseCard)? onOpenCourse;
 
   @override
-  State<AuthenticatedMyLearning> createState() =>
-      _AuthenticatedMyLearningState();
+  AuthenticatedMyLearningState createState() => AuthenticatedMyLearningState();
 }
 
-class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
+class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
   int? _scope;
+  ({int scope, int revision})? _authorization;
   int _revision = 0;
   int _page = 1;
   bool _loading = false;
-  LearningResponse? _listing;
   String? _failure;
+  Timer? _revalidate;
 
   @override
   void initState() {
@@ -49,7 +49,8 @@ class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
   void _attach() {
     final session = widget.repository.session;
     _scope = session.accountScope;
-    session.addListener(_sessionChanged);
+    _authorization = session.authorizationContext;
+    widget.repository.addListener(_repositoryChanged);
     if (widget.active && _scope != null) unawaited(_load(1));
   }
 
@@ -57,69 +58,92 @@ class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
   void didUpdateWidget(AuthenticatedMyLearning oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.repository != widget.repository) {
-      oldWidget.repository.session.removeListener(_sessionChanged);
+      oldWidget.repository.removeListener(_repositoryChanged);
       _clear();
       _attach();
-    } else if (widget.active != oldWidget.active) {
-      _clear();
-      if (widget.active && _scope != null) unawaited(_load(1));
+    } else if (widget.active && !oldWidget.active && _scope != null) {
+      unawaited(_load(_page));
+    } else if (!widget.active) {
+      _revalidate?.cancel();
     }
   }
 
-  void _sessionChanged() {
+  void _repositoryChanged() {
     if (!mounted) return;
-    final scope = widget.repository.session.accountScope;
-    if (scope == _scope) return;
+    final session = widget.repository.session;
+    final scope = session.accountScope;
+    final authorization = session.authorizationContext;
+    final changedAccount = scope != _scope;
+    final recovered = authorization != null && authorization != _authorization;
     setState(() {
       _scope = scope;
-      _clear();
+      _authorization = authorization;
+      if (changedAccount) _clear();
     });
-    if (widget.active && scope != null) unawaited(_load(1));
+    if (widget.active && scope != null && (changedAccount || recovered)) {
+      unawaited(_load(_page));
+    }
   }
 
   void _clear() {
+    _revalidate?.cancel();
     _revision++;
     _page = 1;
     _loading = false;
-    _listing = null;
     _failure = null;
   }
 
-  Future<void> _load(int page) async {
+  Future<void> refresh() => _load(_page, force: true);
+  Future<void> revalidate() => _load(_page);
+
+  Future<void> _load(int page, {bool force = false}) async {
     final scope = widget.repository.session.accountScope;
     if (!widget.active || _loading || scope == null || scope != _scope) return;
     final revision = ++_revision;
     setState(() {
       _page = page;
       _loading = true;
-      _listing = null;
       _failure = null;
     });
-    final result = await widget.repository.learning(page: page);
+    _revalidate?.cancel();
+    final session = widget.repository.session;
+    if (force && session.authorizationSuspended) {
+      await session.currentUser();
+    }
+    final result = await widget.repository.learning(page: page, force: force);
     if (!mounted ||
         revision != _revision ||
         scope != widget.repository.session.accountScope)
       return;
     setState(() {
       _loading = false;
-      if (result case AccountsSuccess<LearningResponse>(:final data)) {
-        _listing = data;
-      } else {
+      if (result is! AccountsSuccess<LearningResponse>) {
         _failure = result?.status == 503
             ? 'My Learning is temporarily unavailable.'
             : 'My Learning could not be loaded.';
       }
     });
+    if (widget.active && result is AccountsSuccess<LearningResponse>) {
+      _revalidate = Timer(
+        SessionCoursesRepository.learningFreshness,
+        () => unawaited(_load(_page)),
+      );
+    }
   }
 
   Future<void> _openCourse(LearningCourseCard course) async {
+    if (!(widget.repository.cachedLearning(_page)?.items.contains(course) ??
+        false)) {
+      return;
+    }
     await widget.onOpenCourse?.call(course);
     if (mounted && widget.active) await _load(_page);
   }
 
   @override
   void dispose() {
-    widget.repository.session.removeListener(_sessionChanged);
+    _revalidate?.cancel();
+    widget.repository.removeListener(_repositoryChanged);
     super.dispose();
   }
 
@@ -127,7 +151,7 @@ class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
   Widget build(BuildContext context) {
     final session = widget.repository.session;
     final signedIn = _scope != null && session.accountScope == _scope;
-    final listing = session.accessTokenExpired ? null : _listing;
+    final listing = widget.repository.cachedLearning(_page);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -138,7 +162,7 @@ class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
               onPressed: widget.onSignIn,
               child: const Text('Sign in'),
             ),
-        ] else if (_loading)
+        ] else if (_loading && listing == null)
           const LinearProgressIndicator(semanticsLabel: 'Loading My Learning')
         else if (listing == null) ...[
           Semantics(
@@ -148,7 +172,7 @@ class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
             ),
           ),
           OutlinedButton(
-            onPressed: () => _load(_page),
+            onPressed: refresh,
             child: const Text('Refresh My Learning'),
           ),
         ] else if (widget.resumeOnly) ...[
@@ -205,7 +229,7 @@ class _AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
             ),
           ],
           TextButton(
-            onPressed: () => _load(_page),
+            onPressed: _loading ? null : refresh,
             child: const Text('Refresh My Learning'),
           ),
         ],

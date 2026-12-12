@@ -3,22 +3,36 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 
 import '../../shared/plain_fixture_text.dart';
+import '../../shared/rich_content.dart' show richContentPlainText;
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_session/fixture_session_controller.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_repository/protected_learning_repository.dart';
 
 final class LocalLearningController extends ChangeNotifier {
-  LocalLearningController(this.repository)
-    : session = repository.courses.session,
-      _scope = repository.courses.session.accountScope {
+  LocalLearningController(
+    this.repository, {
+    DateTime Function()? clock,
+    this.requiresListedEnrollment = false,
+  }) : session = repository.courses.session,
+       _scope = repository.courses.session.accountScope,
+       _clock = clock ?? DateTime.now {
     session.addListener(_sessionChanged);
+    repository.courses.addListener(_sessionChanged);
     _scheduleExpiry();
   }
 
   final ProtectedLearningRepository repository;
   final FixtureSessionController session;
   final int? _scope;
+  final DateTime Function() _clock;
+  final bool requiresListedEnrollment;
+  bool get _listed =>
+      !requiresListedEnrollment ||
+      repository.courses.hasRetainedEnrollment(repository.courseId);
+  static const _summaryFreshness = Duration(seconds: 45);
+  DateTime? _summaryVerifiedAt;
+  ({int scope, int revision})? _entitlementContext;
   Timer? _expiry;
   bool _disposed = false;
   bool _busy = false;
@@ -35,19 +49,23 @@ final class LocalLearningController extends ChangeNotifier {
   bool get active =>
       sameAccount &&
       repository.canRead &&
-      !session.accessTokenExpired &&
-      session.presentation.status != FixtureSessionStatus.refreshing;
+      _listed &&
+      session.authorizationContext != null;
+  bool get _authorizedCourse =>
+      active &&
+      _entitled &&
+      _entitlementContext == session.authorizationContext;
   bool get busy => _busy && sameAccount;
   LocalCurriculumResponse? get curriculum =>
-      active && _entitled ? _curriculum : null;
+      _authorizedCourse ? _curriculum : null;
   LocalCourseCompletion? get completion =>
-      active && _entitled && repository.canReadCompletion ? _completion : null;
+      _authorizedCourse && repository.canReadCompletion ? _completion : null;
   LearningProgress? get progress => repository.canReadProgress
       ? curriculum?.progress ?? completion?.progress
       : null;
-  ProtectedLessonResponse? get lesson => active && _entitled ? _lesson : null;
+  ProtectedLessonResponse? get lesson => _authorizedCourse ? _lesson : null;
   String? get notice => sameAccount ? _notice : null;
-  String? get completionIssue => active && _entitled ? _completionIssue : null;
+  String? get completionIssue => _authorizedCourse ? _completionIssue : null;
   int? get nextLessonId {
     final next = curriculum?.curriculum.nextLessonId;
     return next != null && canOpenLesson(next) ? next : null;
@@ -76,17 +94,63 @@ final class LocalLearningController extends ChangeNotifier {
       !_lessonCompletionNeedsCheck &&
       repository.canSubmitLesson &&
       lesson?.completed == false &&
-      plainFixtureText(lesson!.contentHtml, localReading: true) != null &&
+      _hasLessonReading(lesson!) &&
       _availableReading(lesson!.id, incomplete: true);
+
+  bool _hasLessonReading(ProtectedLessonResponse reading) {
+    if (reading.richContent case final rich?) {
+      return rich.images.isNotEmpty ||
+          richContentPlainText(reading.contentHtml).isNotEmpty;
+    }
+    return plainFixtureText(reading.contentHtml, localReading: true) != null;
+  }
+
+  Future<Uint8List?> loadReadingImage(String key) {
+    final reading = lesson;
+    final provider = repository;
+    return reading != null && provider is RichLearningRepository
+        ? provider.image(reading, key)
+        : Future.value(null);
+  }
+
+  double get readingOffset {
+    final reading = lesson;
+    final provider = repository;
+    return reading != null && provider is RichLearningRepository
+        ? provider.readingOffset(reading)
+        : 0;
+  }
+
+  void saveReadingOffset(double offset) {
+    final reading = lesson;
+    final provider = repository;
+    if (reading != null && provider is RichLearningRepository) {
+      provider.saveReadingOffset(reading, offset);
+    }
+  }
 
   bool get canCheckLessonCompletion =>
       !busy && lesson != null && _lessonCompletionNeedsCheck;
 
-  Future<void> refresh() => _run(() async {
-    _lesson = null;
-    _lessonCompletionNeedsCheck = false;
-    if (await _confirmEntitlement()) await _readCourse();
-  });
+  Future<void> refresh({bool force = true}) {
+    final verified = _summaryVerifiedAt;
+    if (!force && curriculum != null && verified != null) {
+      final age = _clock().difference(verified);
+      if (!age.isNegative && age < _summaryFreshness) return Future.value();
+    }
+    return _run(() async {
+      _lesson = null;
+      _lessonCompletionNeedsCheck = false;
+      if (await _confirmEntitlement()) await _readCourse();
+    });
+  }
+
+  Future<void> afterReading() => refresh(
+    force:
+        lesson?.richContent == null ||
+        repository.canSubmitLesson ||
+        repository.canSubmitCourse,
+  );
 
   Future<void> openLesson(int id, {bool resume = false}) => _run(() async {
     _lesson = null;
@@ -95,6 +159,7 @@ final class LocalLearningController extends ChangeNotifier {
     final result = await repository.curriculum();
     if (!sameAccount) return;
     _curriculum = _data(result);
+    _recordCurriculumAuthorization(result);
     if (!_availableReading(id, incomplete: resume) ||
         (resume && _curriculum?.curriculum.nextLessonId != id)) {
       _notice = _curriculum == null
@@ -108,7 +173,8 @@ final class LocalLearningController extends ChangeNotifier {
     }
     final response = await repository.lesson(id);
     if (!sameAccount) return;
-    _lesson = _data(response);
+    _lesson = _authorizedCourse ? _data(response) : null;
+    if (_courseAccessDenied(response)) _invalidateCourse();
     if (_lesson == null)
       _notice = _failure(
         response,
@@ -125,6 +191,7 @@ final class LocalLearningController extends ChangeNotifier {
       final result = await repository.curriculum();
       if (!sameAccount) return;
       _curriculum = _data(result);
+      _recordCurriculumAuthorization(result);
       if (_curriculum?.curriculum.items.any(
             (item) => item.id == reading.id && item.completed == true,
           ) ==
@@ -194,6 +261,7 @@ final class LocalLearningController extends ChangeNotifier {
       title: reading.title,
       contentHtml: reading.contentHtml,
       completed: true,
+      richContent: reading.richContent,
     );
     _lessonCompletionNeedsCheck = false;
   }
@@ -231,7 +299,7 @@ final class LocalLearningController extends ChangeNotifier {
   }
 
   Future<void> _run(Future<void> Function() operation) async {
-    if (!sameAccount || _busy || !repository.canRead) return;
+    if (!sameAccount || _busy || !repository.canRead || !_listed) return;
     _busy = true;
     _notice = null;
     notifyListeners();
@@ -255,12 +323,10 @@ final class LocalLearningController extends ChangeNotifier {
           'Lesson completion could not be checked. Course access could not be reverified.';
       return false;
     }
-    _entitled = entitlement?.entitled == true;
+    _entitlementContext = session.authorizationContext;
+    _entitled = entitlement?.entitled == true && _entitlementContext != null;
     if (!_entitled) {
-      _curriculum = null;
-      _completion = null;
-      _completionIssue = null;
-      _lesson = null;
+      _invalidateCourse();
       _notice = _failure(
         result,
         'Course entitlement was not confirmed.',
@@ -279,6 +345,7 @@ final class LocalLearningController extends ChangeNotifier {
     ).wait;
     if (!sameAccount) return;
     _curriculum = _data(curriculum);
+    _recordCurriculumAuthorization(curriculum);
     // A confirmed mutation can supply completion when the refresh is unavailable.
     final status = _data(completion);
     _completion = completion?.status == 403
@@ -301,12 +368,40 @@ final class LocalLearningController extends ChangeNotifier {
       );
   }
 
+  static bool _courseAccessDenied(AccountsResult<Object?>? result) =>
+      result?.status == 403 || result?.status == 404;
+
+  void _recordCurriculumAuthorization(
+    AccountsResult<LocalCurriculumResponse>? result,
+  ) {
+    if (_authorizedCourse && _data(result) != null) {
+      _summaryVerifiedAt = _clock();
+    } else {
+      _summaryVerifiedAt = null;
+      if (_courseAccessDenied(result)) _invalidateCourse();
+    }
+  }
+
+  void _invalidateCourse() {
+    _entitlementContext = null;
+    _summaryVerifiedAt = null;
+    _entitled = false;
+    _curriculum = null;
+    _completion = null;
+    _completionIssue = null;
+    _lesson = null;
+    if (repository case final RichLearningRepository rich) {
+      rich.invalidateReadingAccess();
+    }
+  }
+
   void _sessionChanged() {
-    if (!sameAccount || !repository.canRead) {
-      _entitled = false;
-      _curriculum = null;
-      _completion = null;
-      _lesson = null;
+    if (!sameAccount ||
+        !_listed ||
+        !repository.canRead ||
+        (_entitlementContext != null &&
+            _entitlementContext != session.authorizationContext)) {
+      _invalidateCourse();
     }
     _scheduleExpiry();
     if (!_disposed) notifyListeners();
@@ -325,8 +420,10 @@ final class LocalLearningController extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    _lesson = null;
     _expiry?.cancel();
     session.removeListener(_sessionChanged);
+    repository.courses.removeListener(_sessionChanged);
     super.dispose();
   }
 }

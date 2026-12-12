@@ -199,6 +199,32 @@ final class FixtureSessionController extends ChangeNotifier {
   /// Identifies the local account session for route isolation across sign-in.
   int? get accountScope => presentation.identity == null ? null : _generation;
 
+  int _authorizationRevision = 0;
+  bool _authorizationSuspended = false;
+
+  bool get authorizationSuspended => _authorizationSuspended;
+
+  ({int scope, int revision})? get authorizationContext {
+    final scope = accountScope;
+    if (scope == null ||
+        _session == null ||
+        accessTokenExpired ||
+        _authorizationSuspended ||
+        _status == FixtureSessionStatus.refreshing) {
+      return null;
+    }
+    return (scope: scope, revision: _authorizationRevision);
+  }
+
+  /// Hide previously authorized content while foreground identity checks run.
+  void suspendAuthorization() {
+    if (accountScope == null || _authorizationSuspended) return;
+    _authorizationSuspended = true;
+    _profile = null;
+    _authorizationRevision++;
+    notifyListeners();
+  }
+
   bool get accessTokenExpired {
     final session = _session;
     return session != null && !_clock().isBefore(session.accessExpiresAt);
@@ -303,7 +329,11 @@ final class FixtureSessionController extends ChangeNotifier {
     replayRead: true,
     allowRefresh: allowRefresh,
     validate: (data, user) => data.user.id == user.id,
-    onSuccess: (data) => _identity = data.user,
+    onSuccess: (data) {
+      _identity = data.user;
+      _authorizationSuspended = false;
+    },
+    onFailure: suspendAuthorization,
   );
 
   Future<AccountsResult<ProfileResponse>?> loadProfile() => _protected(
@@ -402,23 +432,28 @@ final class FixtureSessionController extends ChangeNotifier {
     bool allowRefresh = true,
     bool Function(Response, AccountIdentity)? validate,
     void Function(Response)? onSuccess,
+    VoidCallback? onFailure,
   }) => _readSession(
     (token) => _send(endpoint, request, accessToken: token),
     replayRead: replayRead,
     allowRefresh: allowRefresh,
     validate: validate,
     onSuccess: onSuccess,
+    onFailure: onFailure,
+    requireCurrentToken: onFailure != null,
   );
 
   /// A separately authorized read uses the same session and single-flight
   /// refresh. Results for a replaced access token cannot authorize this read.
   Future<AccountsResult<Response>?> readWithSession<Response>(
-    Future<AccountsResult<Response>> Function(String token) read,
-  ) => _readSession(
+    Future<AccountsResult<Response>> Function(String token) read, {
+    VoidCallback? onVerified,
+  }) => _readSession(
     read,
     replayRead: true,
     allowRefresh: true,
     requireCurrentToken: true,
+    onVerified: onVerified,
   );
 
   /// May rotate an expired session after rejection. The caller must never
@@ -439,12 +474,15 @@ final class FixtureSessionController extends ChangeNotifier {
     bool requireCurrentToken = false,
     bool Function(Response, AccountIdentity)? validate,
     void Function(Response)? onSuccess,
+    VoidCallback? onFailure,
+    VoidCallback? onVerified,
   }) async {
     if (_disposed || _expireAbsoluteSession()) return null;
     final previous = _session;
     if (previous == null) return null;
 
     final generation = _generation;
+    var authorization = _authorizationRevision;
     var used = previous;
     var result = await send(used.pair.accessToken);
     if (!_hasSession(generation)) return null;
@@ -455,11 +493,16 @@ final class FixtureSessionController extends ChangeNotifier {
       }
       if (!replayRead) return result;
       used = _session!;
+      authorization = _authorizationRevision;
       result = await send(used.pair.accessToken);
       if (!_hasSession(generation)) return null;
     }
 
-    if (requireCurrentToken && !identical(used, _session)) return null;
+    if (requireCurrentToken &&
+        (!identical(used, _session) ||
+            authorization != _authorizationRevision)) {
+      return null;
+    }
     if (identical(used, _session)) {
       if (result case AccountsSuccess<Response>(:final data)) {
         if (validate != null && !validate(data, used.pair.user)) {
@@ -467,6 +510,7 @@ final class FixtureSessionController extends ChangeNotifier {
           return null;
         }
         onSuccess?.call(data);
+        onVerified?.call();
         if (_refreshFlight == null &&
             (onSuccess != null ||
                 _status == FixtureSessionStatus.dependencyUnavailable)) {
@@ -479,6 +523,9 @@ final class FixtureSessionController extends ChangeNotifier {
                   ? AccountsErrorCode.authRequired
                   : null),
         );
+        if (_hasSession(generation) && identical(used, _session)) {
+          onFailure?.call();
+        }
       }
     }
     return result;
@@ -520,6 +567,8 @@ final class FixtureSessionController extends ChangeNotifier {
 
   Future<bool> _rotate(int generation, _HeldSession previous) async {
     if (!_hasSession(generation)) return false;
+    _authorizationRevision++;
+    _profile = null;
     _publish(FixtureSessionStatus.refreshing);
     if (!_hasSession(generation)) return false;
     final startedAt = _clock();
@@ -648,6 +697,7 @@ final class FixtureSessionController extends ChangeNotifier {
   bool _isCurrent(int generation) => !_disposed && generation == _generation;
 
   int _clear() {
+    _authorizationSuspended = false;
     _session = null;
     _identity = null;
     _profile = null;

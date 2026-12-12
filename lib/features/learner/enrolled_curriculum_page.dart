@@ -4,6 +4,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../accounts_session/fixture_session_controller.dart';
+import '../../shared/pilot_diagnostics.dart';
 import '../courses_access/fixture_course_access_controller.dart';
 import '../courses_access/local_learning_controller.dart';
 import '../courses_contract/course_fixture_adapter.dart';

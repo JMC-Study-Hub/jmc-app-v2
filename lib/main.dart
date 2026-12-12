@@ -27,6 +27,7 @@ import 'features/learner/enrolled_curriculum_page.dart';
 import 'features/learner/learner_presentation.dart';
 import 'features/learner/order_history_page.dart';
 import 'features/notifications/notification_page.dart';
+import 'features/student_resources/article_repository.dart';
 import 'navigation_shell.dart';
 import 'shared/json_client.dart';
 import 'shared/recovery_status.dart';
@@ -63,6 +64,9 @@ JmcApp _initializeApplication() {
   return JmcApp(
     repository: repository,
     source: config.catalogueSource,
+    articles: config.catalogueSource == CatalogueSource.cached
+        ? ArticleRepository.production()
+        : null,
     orderHistoryPresentation: kDebugMode
         ? OrderHistoryPresentation.fromEnvironment()
         : OrderHistoryPresentation.populated,
@@ -101,6 +105,7 @@ class JmcApp extends StatelessWidget {
     this.authFixtureScenario,
     this.courseAccessScenario,
     this.nativeDetails,
+    this.articles,
   }) : guestDemo = false,
        connectedLearner = null,
        publicCourseDetails = null;
@@ -111,6 +116,7 @@ class JmcApp extends StatelessWidget {
     this.nativeDetails,
     this.publicCourseDetails,
     this.connectedLearner,
+    this.articles,
   }) : source = CatalogueSource.cached,
        guestDemo = connectedLearner == null,
        syntheticDetailsByCourseId = const {},
@@ -140,6 +146,7 @@ class JmcApp extends StatelessWidget {
   final NativeCourseDetailsRepository? nativeDetails;
   final PublicCourseDetailsRepository? publicCourseDetails;
   final ConnectedLearner? connectedLearner;
+  final ArticleRepository? articles;
 
   @override
   Widget build(BuildContext context) => buildJmcApplication(_buildHome());
@@ -174,6 +181,7 @@ class JmcApp extends StatelessWidget {
             buildCatalogue: catalogue,
             guestDemo: guestDemo,
             connectedLearner: connectedLearner,
+            articles: articles,
             fixtureMode: fixtureMode,
             learnerPresentation: learnerPresentation,
             notificationPresentation: notificationPresentation,

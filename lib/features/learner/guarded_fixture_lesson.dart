@@ -263,6 +263,7 @@ class _GuardedFixtureLessonState extends State<GuardedFixtureLesson> {
             title: reading.title,
             contentHtml: reading.contentHtml,
             completed: completed,
+            richContent: reading.richContent,
           ),
         );
       }

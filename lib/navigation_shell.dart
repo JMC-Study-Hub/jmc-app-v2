@@ -8,10 +8,13 @@ import 'features/accounts_session/connected_learner.dart';
 import 'features/auth/auth_presentation.dart';
 import 'features/auth/connected_login.dart';
 import 'features/catalogue/catalogue_page.dart';
+import 'features/catalogue/catalogue_storage.dart';
+import 'features/catalogue/connected_guest_catalogue_repository.dart';
 import 'features/catalogue/course.dart';
 import 'features/catalogue/course_access_scenario.dart';
 import 'features/catalogue/dynamic_catalogue_repository.dart';
 import 'features/catalogue/dynamic_catalogue_status.dart';
+import 'features/catalogue/guest_thumbnail_cache.dart';
 import 'features/catalogue/repository.dart';
 import 'features/courses_contract/course_fixture_adapter.dart';
 import 'features/courses_contract/course_responses.dart';
@@ -26,8 +29,11 @@ import 'features/learner/learner_presentation.dart';
 import 'features/learner/order_history_page.dart';
 import 'features/notifications/notification_page.dart';
 import 'features/student_resources/articles_page.dart';
+import 'features/student_resources/article_repository.dart';
 import 'features/student_resources/certificates_page.dart';
 import 'features/student_resources/live_class_schedule_page.dart';
+import 'features/student_resources/live_articles_page.dart';
+import 'shared/pilot_diagnostics.dart';
 
 enum _Destination {
   home('Home', Icons.home_outlined),
@@ -57,6 +63,7 @@ class NavigationShell extends StatefulWidget {
     this.courseAccessScenario,
     this.guestDemo = false,
     this.connectedLearner,
+    this.articles,
   });
 
   final CataloguePage Function(
@@ -76,6 +83,7 @@ class NavigationShell extends StatefulWidget {
   final CourseAccessScenario? courseAccessScenario;
   final bool guestDemo;
   final ConnectedLearner? connectedLearner;
+  final ArticleRepository? articles;
 
   @override
   State<NavigationShell> createState() => _NavigationShellState();
@@ -86,23 +94,32 @@ class _NavigationShellState extends State<NavigationShell>
   _Destination _selected = _Destination.home;
   bool _openedCourses = false;
   final _catalogueKey = GlobalKey<CataloguePageState>();
+  final _myLearningKey = GlobalKey<AuthenticatedMyLearningState>();
+  final _homeLearningKey = GlobalKey<AuthenticatedMyLearningState>();
   final _notificationInbox = FixtureNotificationInbox();
+  final _articleFeed = ArticleBrowseSession();
+  late final _articleImages = GuestThumbnailCache(
+    directory: FileCatalogueStorage.articleDirectory,
+    failureCooldown: const Duration(seconds: 30),
+  );
   Future<CourseCatalogue>? _savedCatalogue;
   FixtureAuthFlow? _authFixture;
   CoursesRepository? _accessRepository;
   int _signOutAttempt = 0;
-  int _homeLearningRevision = 0;
   String? _signOutNotice;
 
   @override
   void initState() {
     super.initState();
-    if (widget.connectedLearner != null)
+    if (widget.connectedLearner != null ||
+        widget.savedCatalogue is ConnectedGuestCatalogueRepository)
       WidgetsBinding.instance.addObserver(this);
     widget.connectedLearner?.restoreSession().ignore();
     widget.dynamicCatalogue?.restore();
     final savedCatalogue = widget.savedCatalogue;
-    if (savedCatalogue != null) {
+    if (savedCatalogue is ConnectedGuestCatalogueRepository) {
+      savedCatalogue.start().ignore();
+    } else if (savedCatalogue != null) {
       _savedCatalogue = Future<CourseCatalogue>.sync(savedCatalogue.fetch)
         ..ignore();
     }
@@ -128,17 +145,33 @@ class _NavigationShellState extends State<NavigationShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) {
       widget.connectedLearner?.revalidateOnResume().ignore();
+      if (widget.savedCatalogue
+          case final ConnectedGuestCatalogueRepository catalogue) {
+        catalogue.refresh().ignore();
+      }
     }
   }
 
   void _select(_Destination destination) {
     if (destination == _selected) return;
+    final timer = pilotTimer();
     if (destination == _Destination.courses) widget.dynamicCatalogue?.start();
+    if (widget.savedCatalogue
+        case final ConnectedGuestCatalogueRepository catalogue
+        when destination == _Destination.courses ||
+            destination == _Destination.home) {
+      catalogue.refresh().ignore();
+    }
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {
       _selected = destination;
       if (destination == _Destination.courses) _openedCourses = true;
     });
+    pilotFrame(
+      timer,
+      'tab.${destination.name}',
+      valid: () => mounted && _selected == destination,
+    );
   }
 
   void _openPage(Widget page) {
@@ -307,7 +340,8 @@ class _NavigationShellState extends State<NavigationShell>
     final fixtureSession = _authFixture?.session;
     final connected = widget.connectedLearner;
     final connectedCourses = connected?.courses;
-    final identity = connected?.session.accessTokenExpired == true
+    final identity =
+        connected != null && connected.session.authorizationContext == null
         ? null
         : session?.identity;
     final learnerPreview = widget.fixtureMode
@@ -335,6 +369,10 @@ class _NavigationShellState extends State<NavigationShell>
         repository: learning,
         courseTitle: course.title,
         resumeOnly: resumeOnly,
+        requiresListedEnrollment: true,
+        active:
+            _selected ==
+            (resumeOnly ? _Destination.home : _Destination.myLearning),
       );
     }
 
@@ -348,15 +386,11 @@ class _NavigationShellState extends State<NavigationShell>
               (connected?.localLearning != null ||
                   connected?.remoteMyLearningAvailable?.call() == true) &&
               !connectedCourses.accountOutsideLearningScope &&
-              identity != null &&
-              _selected == _Destination.home
+              identity != null
           ? AuthenticatedMyLearning(
-              key: ValueKey((
-                connected?.session.accountScope,
-                _homeLearningRevision,
-              )),
+              key: _homeLearningKey,
               repository: connectedCourses,
-              active: true,
+              active: _selected == _Destination.home,
               resumeOnly: true,
               courseActions: (course) =>
                   learningActions(course, resumeOnly: true),
@@ -365,7 +399,6 @@ class _NavigationShellState extends State<NavigationShell>
       fixtureResume:
           access != null &&
               fixtureSession != null &&
-              _selected == _Destination.home &&
               fixtureSession.accountScope != null &&
               access.presentation(101)?.offerHomeResume == true
           ? FixtureContinueLearning(
@@ -396,14 +429,18 @@ class _NavigationShellState extends State<NavigationShell>
       onTests: () => _select(_Destination.tests),
       onCourse: (course) async {
         await catalogue.openDetails(context, course);
-        if (mounted && connected?.session.accountScope != null) {
-          setState(() => _homeLearningRevision++);
-        }
+        if (mounted) await _homeLearningKey.currentState?.revalidate();
       },
       showCourseWebsiteInformation: catalogue.showDiscoveryNotice,
       onArticles: () => _openPage(
         widget.fixtureMode
             ? const ArticlesPage.fixture()
+            : widget.articles != null
+            ? ArticlesPage.live(
+                repository: widget.articles!,
+                session: _articleFeed,
+                images: _articleImages,
+              )
             : const ArticlesPage(),
       ),
     );
@@ -419,189 +456,227 @@ class _NavigationShellState extends State<NavigationShell>
           index: _selected.index,
           children: [
             for (final destination in _Destination.values)
-              ExcludeFocus(
-                excluding: destination != _selected,
-                child: switch (destination) {
-                  _Destination.home =>
-                    _savedCatalogue != null
-                        ? FutureBuilder<CourseCatalogue>(
-                            future: _savedCatalogue,
-                            builder: (_, snapshot) => home(
-                              snapshot.data,
-                              status: Text(
-                                snapshot.hasData
-                                    ? 'Saved JMC Study Hub catalogue'
-                                    : snapshot.hasError
-                                    ? savedCatalogueUnavailableMessage
-                                    : 'Loading saved catalogue.',
+              TickerMode(
+                enabled: destination == _selected,
+                child: ExcludeFocus(
+                  excluding: destination != _selected,
+                  child: switch (destination) {
+                    _Destination.home =>
+                      widget.savedCatalogue is ConnectedGuestCatalogueRepository
+                          ? ListenableBuilder(
+                              listenable:
+                                  widget.savedCatalogue!
+                                      as ConnectedGuestCatalogueRepository,
+                              builder: (_, _) {
+                                final repository =
+                                    widget.savedCatalogue!
+                                        as ConnectedGuestCatalogueRepository;
+                                return home(
+                                  repository.snapshot,
+                                  status: Text(
+                                    repository.snapshot != null
+                                        ? 'Saved JMC Study Hub catalogue'
+                                        : repository.initialUnavailable
+                                        ? savedCatalogueUnavailableMessage
+                                        : 'Loading saved catalogue.',
+                                  ),
+                                );
+                              },
+                            )
+                          : _savedCatalogue != null
+                          ? FutureBuilder<CourseCatalogue>(
+                              future: _savedCatalogue,
+                              builder: (_, snapshot) => home(
+                                snapshot.data,
+                                status: Text(
+                                  snapshot.hasData
+                                      ? 'Saved JMC Study Hub catalogue'
+                                      : snapshot.hasError
+                                      ? savedCatalogueUnavailableMessage
+                                      : 'Loading saved catalogue.',
+                                ),
+                              ),
+                            )
+                          : dynamicCatalogue != null
+                          ? ListenableBuilder(
+                              listenable: dynamicCatalogue,
+                              builder: (_, _) => home(
+                                dynamicCatalogue.catalogue,
+                                status: DynamicCatalogueStatus(
+                                  repository: dynamicCatalogue,
+                                  showRefresh: false,
+                                ),
+                              ),
+                            )
+                          : widget.fixtureMode
+                          ? home(FixtureCourseRepository.snapshot)
+                          : home(
+                              null,
+                              status: const Text(
+                                savedCatalogueUnavailableMessage,
                               ),
                             ),
-                          )
-                        : dynamicCatalogue != null
-                        ? ListenableBuilder(
-                            listenable: dynamicCatalogue,
-                            builder: (_, _) => home(
-                              dynamicCatalogue.catalogue,
-                              status: DynamicCatalogueStatus(
-                                repository: dynamicCatalogue,
-                                showRefresh: false,
-                              ),
-                            ),
-                          )
-                        : widget.fixtureMode
-                        ? home(FixtureCourseRepository.snapshot)
-                        : home(
-                            null,
-                            status: const Text(
-                              savedCatalogueUnavailableMessage,
-                            ),
-                          ),
-                  _Destination.courses =>
-                    _openedCourses ? catalogue : const SizedBox.shrink(),
-                  _Destination.tests => const _LandingPage(
-                    title: 'Tests',
-                    child: _TestsComingSoon(),
-                  ),
-                  _Destination.myLearning => _LandingPage(
-                    title: 'My Learning',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (fixtureSession != null &&
-                            hasCertificateFixture(fixtureSession))
-                          ListTile(
-                            title: const Text('Certificates'),
-                            trailing: const Icon(Icons.chevron_right),
-                            onTap: () => _openCertificates(fixtureSession),
-                          ),
-                        if (widget.guestDemo)
-                          const Text(
-                            'My Learning is unavailable in Guest Mode.',
-                          )
-                        else if (connectedCourses
-                                ?.accountOutsideLearningScope ==
-                            true)
-                          const Text(
-                            'My Learning is unavailable for this LocalWP account.',
-                          )
-                        else if (connected?.remoteMyLearningAvailable?.call() ==
-                                false &&
-                            session?.identity != null)
-                          const Text(
-                            'My Learning is unavailable in this environment.',
-                          )
-                        else if (connectedCourses != null)
-                          AuthenticatedMyLearning(
-                            active: _selected == _Destination.myLearning,
-                            repository: connectedCourses,
-                            courseActions: learningActions,
-                            onOpenCourse: (course) =>
-                                catalogue.openEnrolledDetails(context, course),
-                            onSignIn: _openLogin,
-                            onBrowseCourses: () =>
-                                _select(_Destination.courses),
-                          )
-                        else if (connected != null) ...[
-                          const Text(
-                            'Sign-in and My Learning are unavailable in this environment.',
-                          ),
-                          FilledButton(
-                            onPressed: _openLogin,
-                            child: const Text('Sign in'),
-                          ),
-                        ] else if (access != null &&
-                            fixtureSession != null &&
-                            learnerPreview != LearnerPresentation.enrolled)
-                          FixtureMyLearningContent(
-                            active: _selected == _Destination.myLearning,
-                            session: fixtureSession,
-                            repository: access,
-                            onBrowseCourses: () =>
-                                _select(_Destination.courses),
-                            onSignIn: _openLogin,
-                          )
-                        else
-                          MyLearningContent(
-                            presentation: learningPresentation,
-                            simulationEnabled: session != null,
-                            onBrowseCourses: () =>
-                                _select(_Destination.courses),
-                            onSignIn: _openLogin,
-                            onCurriculumPreview: _openCurriculumPreview,
-                          ),
-                      ],
+                    _Destination.courses =>
+                      _openedCourses ? catalogue : const SizedBox.shrink(),
+                    _Destination.tests => const _LandingPage(
+                      title: 'Tests',
+                      child: _TestsComingSoon(),
                     ),
-                  ),
-                  _Destination.account => _LandingPage(
-                    title: 'Account',
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                        if (connected?.session.restoring == true)
-                          const Text('Checking your saved sign-in.'),
-                        if (connected?.session.restorationPending == true) ...[
-                          const Text(
-                            'Your saved sign-in could not be verified.',
-                          ),
-                          TextButton(
-                            onPressed: () =>
-                                connected!.restoreSession(retry: true),
-                            child: const Text('Retry saved sign-in'),
-                          ),
-                        ],
-                        if (connected?.session.persistenceUnavailable == true &&
-                            session?.identity != null)
-                          const Text(
-                            'Secure session storage is unavailable. You may need to sign in again when you reopen the app.',
-                          ),
-                        if (connected != null &&
-                            session?.identity == null &&
-                            (connected.session.restorationPending ||
-                                connected.session.persistenceUnavailable))
-                          TextButton(
-                            onPressed: () async {
-                              await connected.session.signOut();
-                              if (mounted &&
-                                  !connected.session.persistenceUnavailable) {
-                                setState(() => _signOutNotice = null);
-                              }
-                            },
-                            child: const Text('Clear saved sign-in'),
-                          ),
-                        AccountContent(
-                          presentation: accountPresentation,
-                          fixtureSession: session,
-                          signOutNotice: _signOutNotice,
-                          onSignOut: _signOut,
-                          onSignIn: widget.guestDemo ? null : _openLogin,
-                          guestDemo: widget.guestDemo,
-                          connected: connected != null,
-                          onSwitchAccount: connected != null
-                              ? _switchAccount
-                              : null,
-                          onRegister: _openRegistration,
-                          onOpenDestination: _openAccountDestination,
-                          onOrderHistory:
+                    _Destination.myLearning => _LandingPage(
+                      title: 'My Learning',
+                      onRefresh:
+                          connectedCourses == null ||
+                              _session?.accountScope == null
+                          ? null
+                          : () async => _myLearningKey.currentState?.refresh(),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (fixtureSession != null &&
+                              hasCertificateFixture(fixtureSession))
+                            ListTile(
+                              title: const Text('Certificates'),
+                              trailing: const Icon(Icons.chevron_right),
+                              onTap: () => _openCertificates(fixtureSession),
+                            ),
+                          if (widget.guestDemo)
+                            const Text(
+                              'My Learning is unavailable in Guest Mode.',
+                            )
+                          else if (connectedCourses
+                                  ?.accountOutsideLearningScope ==
+                              true)
+                            const Text(
+                              'My Learning is unavailable for this LocalWP account.',
+                            )
+                          else if (connected?.remoteMyLearningAvailable
+                                      ?.call() ==
+                                  false &&
+                              session?.identity != null)
+                            const Text(
+                              'My Learning is unavailable in this environment.',
+                            )
+                          else if (connectedCourses != null)
+                            AuthenticatedMyLearning(
+                              key: _myLearningKey,
+                              active: _selected == _Destination.myLearning,
+                              repository: connectedCourses,
+                              courseActions: learningActions,
+                              onOpenCourse: (course) => catalogue
+                                  .openEnrolledDetails(context, course),
+                              onSignIn: _openLogin,
+                              onBrowseCourses: () =>
+                                  _select(_Destination.courses),
+                            )
+                          else if (connected != null) ...[
+                            const Text(
+                              'Sign-in and My Learning are unavailable in this environment.',
+                            ),
+                            FilledButton(
+                              onPressed: _openLogin,
+                              child: const Text('Sign in'),
+                            ),
+                          ] else if (access != null &&
                               fixtureSession != null &&
-                                  session?.status ==
-                                      FixtureSessionStatus.authenticated
-                              ? () => _openOrderHistory(fixtureSession)
-                              : null,
-                          onLiveClassSchedule: () => _openPage(
-                            LiveClassSchedulePage(
-                              showFixtures: widget.fixtureMode,
+                              learnerPreview != LearnerPresentation.enrolled)
+                            FixtureMyLearningContent(
+                              active: _selected == _Destination.myLearning,
+                              session: fixtureSession,
+                              repository: access,
+                              onBrowseCourses: () =>
+                                  _select(_Destination.courses),
+                              onSignIn: _openLogin,
+                            )
+                          else
+                            MyLearningContent(
+                              presentation: learningPresentation,
+                              simulationEnabled: session != null,
+                              onBrowseCourses: () =>
+                                  _select(_Destination.courses),
+                              onSignIn: _openLogin,
+                              onCurriculumPreview: _openCurriculumPreview,
+                            ),
+                        ],
+                      ),
+                    ),
+                    _Destination.account => _LandingPage(
+                      title: 'Account',
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          if (connected?.session.restoring == true)
+                            const Text('Checking your saved sign-in.'),
+                          if (connected?.session.restorationPending ==
+                              true) ...[
+                            const Text(
+                              'Your saved sign-in could not be verified.',
+                            ),
+                            TextButton(
+                              onPressed: () =>
+                                  connected!.restoreSession(retry: true),
+                              child: const Text('Retry saved sign-in'),
+                            ),
+                          ],
+                          if (connected?.session.persistenceUnavailable ==
+                                  true &&
+                              session?.identity != null)
+                            const Text(
+                              'Secure session storage is unavailable. You may need to sign in again when you reopen the app.',
+                            ),
+                          if (connected != null &&
+                              session?.identity == null &&
+                              (connected.session.restorationPending ||
+                                  connected.session.persistenceUnavailable))
+                            TextButton(
+                              onPressed: () async {
+                                await connected.session.signOut();
+                                if (mounted &&
+                                    !connected.session.persistenceUnavailable) {
+                                  setState(() => _signOutNotice = null);
+                                }
+                              },
+                              child: const Text('Clear saved sign-in'),
+                            ),
+                          AccountContent(
+                            presentation: accountPresentation,
+                            fixtureSession: session,
+                            identityVerified:
+                                connected == null ||
+                                connected.session.authorizationContext != null,
+                            signOutNotice: _signOutNotice,
+                            onSignOut: _signOut,
+                            onSignIn: widget.guestDemo ? null : _openLogin,
+                            guestDemo: widget.guestDemo,
+                            connected: connected != null,
+                            onSwitchAccount: connected != null
+                                ? _switchAccount
+                                : null,
+                            onRegister: _openRegistration,
+                            onOpenDestination: _openAccountDestination,
+                            onOrderHistory:
+                                fixtureSession != null &&
+                                    session?.status ==
+                                        FixtureSessionStatus.authenticated
+                                ? () => _openOrderHistory(fixtureSession)
+                                : null,
+                            onLiveClassSchedule: () => _openPage(
+                              LiveClassSchedulePage(
+                                showFixtures: widget.fixtureMode,
+                              ),
                             ),
                           ),
-                        ),
-                        if (connected?.session.accessTokenExpired == true)
-                          TextButton(
-                            onPressed: () => connected!.session.currentUser(),
-                            child: const Text('Refresh session'),
-                          ),
-                      ],
+                          if (connected?.session.accessTokenExpired == true ||
+                              connected?.session.authorizationSuspended == true)
+                            TextButton(
+                              onPressed: () =>
+                                  connected!.revalidateOnResume(explicit: true),
+                              child: const Text('Refresh session'),
+                            ),
+                        ],
+                      ),
                     ),
-                  ),
-                },
+                  },
+                ),
               ),
           ],
         ),
@@ -665,16 +740,29 @@ class _TestsComingSoon extends StatelessWidget {
 }
 
 class _LandingPage extends StatelessWidget {
-  const _LandingPage({required this.title, required this.child});
+  const _LandingPage({
+    required this.title,
+    required this.child,
+    this.onRefresh,
+  });
 
   final String title;
   final Widget child;
+  final Future<void> Function()? onRefresh;
 
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: Text(title)),
     body: SafeArea(
-      child: ListView(padding: const EdgeInsets.all(16), children: [child]),
+      child: onRefresh == null
+          ? _list()
+          : RefreshIndicator(onRefresh: onRefresh!, child: _list()),
     ),
+  );
+
+  Widget _list() => ListView(
+    physics: onRefresh == null ? null : const AlwaysScrollableScrollPhysics(),
+    padding: const EdgeInsets.all(16),
+    children: [child],
   );
 }

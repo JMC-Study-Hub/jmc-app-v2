@@ -2,12 +2,14 @@
 import 'package:flutter/material.dart';
 
 import '../../shared/plain_fixture_text.dart';
+import '../../shared/rich_content.dart';
 import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_responses.dart';
 
 enum ReadingLessonScenario { preview, enrolled }
 
-/// SCR-15 uses the same inert text renderer for both reading contracts.
+/// SCR-15 keeps the legacy projection and uses the shared native rich reader
+/// for authorized rich lessons.
 class ReadingLessonPreview extends StatelessWidget {
   const ReadingLessonPreview({
     super.key,
@@ -19,7 +21,11 @@ class ReadingLessonPreview extends StatelessWidget {
        local = false,
        completionAction = null,
        completionCheckAction = null,
-       completionNotice = null;
+       completionNotice = null,
+       loadReadingImage = null,
+       protectedImageAccess = null,
+       scrollController = null,
+       _rich = false;
 
   ReadingLessonPreview.guarded({
     super.key,
@@ -28,10 +34,14 @@ class ReadingLessonPreview extends StatelessWidget {
     this.completionCheckAction,
     this.completionNotice,
     this.local = false,
+    this.loadReadingImage,
+    this.protectedImageAccess,
+    this.scrollController,
   }) : scenario = ReadingLessonScenario.enrolled,
        courseId = lesson.courseId,
        lessonId = lesson.id,
        fixture = null,
+       _rich = lesson.richContent != null,
        _verified = (
          title: lesson.title,
          html: lesson.contentHtml,
@@ -49,6 +59,10 @@ class ReadingLessonPreview extends StatelessWidget {
        completionAction = null,
        completionCheckAction = null,
        completionNotice = null,
+       loadReadingImage = null,
+       protectedImageAccess = null,
+       scrollController = null,
+       _rich = false,
        _verified = (
          title: lesson.title,
          html: lesson.contentHtml,
@@ -63,6 +77,10 @@ class ReadingLessonPreview extends StatelessWidget {
   final VoidCallback? completionCheckAction;
   final bool local;
   final String? completionNotice;
+  final RichProtectedImages? loadReadingImage;
+  final RichImageAccess? protectedImageAccess;
+  final ScrollController? scrollController;
+  final bool _rich;
   final ({String title, String html, bool? completed})? _verified;
 
   @override
@@ -70,6 +88,7 @@ class ReadingLessonPreview extends StatelessWidget {
     appBar: AppBar(title: const Text('Reading lesson')),
     body: SafeArea(
       child: ListView(
+        controller: scrollController,
         padding: const EdgeInsets.all(16),
         children: [
           if (!local)
@@ -136,6 +155,20 @@ class ReadingLessonPreview extends StatelessWidget {
     BuildContext context,
     ({String title, String html, bool? completed}) lesson,
   ) {
+    if (_rich) {
+      return [
+        ..._lessonHeader(context, lesson.title, lesson.completed, true),
+        const SizedBox(height: 16),
+        SelectionArea(
+          child: RichContent(
+            markup: lesson.html,
+            loadProtectedImage: loadReadingImage,
+            protectedImageAccess: protectedImageAccess,
+            openLink: openRichContentLink,
+          ),
+        ),
+      ];
+    }
     final body = plainFixtureText(lesson.html, localReading: local);
     return [
       ..._lessonHeader(context, lesson.title, lesson.completed, body != null),

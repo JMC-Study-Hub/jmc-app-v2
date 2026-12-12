@@ -55,6 +55,7 @@ Future<void> main() async {
       defaultValue: 'courses',
     );
     const completionEnabled = bool.fromEnvironment('JMC_LOCAL_COMPLETION');
+    const richReading = bool.fromEnvironment('JMC_LOCAL_RICH_READING');
     final authorizedPaths = switch (check) {
       'accounts' => LocalAccountsClient.authorizedPaths,
       'courses' => LocalCourseClient.authorizedPaths,
@@ -69,6 +70,7 @@ Future<void> main() async {
         asset.lengthInBytes,
       ),
       authorizedPaths: authorizedPaths,
+      richReadingEnabled: check == 'unified' && richReading,
       authorizedRoutes: check == 'integration' || check == 'unified'
           ? {
               ...ControlledAccountsRepository.routesFor(
@@ -119,6 +121,7 @@ Future<void> main() async {
             localLearning: LocalLearningRepository(
               courses,
               completionEnabled: completionEnabled,
+              richReading: richReading ? transport.getProtectedReading : null,
             ),
             bootstrap: () async {
               await transport.verifyHttps();

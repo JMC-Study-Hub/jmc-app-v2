@@ -6,8 +6,9 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart' show kDebugMode, listEquals;
 
 import 'json_client.dart';
+import 'protected_reading_format.dart';
 
-const localCoursesHost = 'jmc-dev.local';
+const localCoursesHost = protectedReadingLocalHost;
 
 typedef DebugLocalRoute = ({
   String path,
@@ -24,6 +25,7 @@ final class DebugLocalHttpsTransport {
     required Uint8List certificate,
     Set<String> authorizedPaths = const {},
     Set<DebugLocalRoute> authorizedRoutes = const {},
+    bool richReadingEnabled = false,
   }) {
     if (!kDebugMode) {
       throw UnsupportedError('Controlled local HTTPS requires a debug build.');
@@ -35,13 +37,19 @@ final class DebugLocalHttpsTransport {
         for (final path in authorizedPaths)
           (path: path, method: 'GET', query: null, bearer: false, body: false),
       }),
+      richReadingEnabled,
     );
   }
 
-  DebugLocalHttpsTransport._(this._certificate, this._paths);
+  DebugLocalHttpsTransport._(
+    this._certificate,
+    this._paths,
+    this._richReadingEnabled,
+  );
 
   final Uint8List _certificate;
   final Set<DebugLocalRoute> _paths;
+  final bool _richReadingEnabled;
   static const _timeout = Duration(seconds: 8);
   late final _context = _isolatedTrust();
   late final _json = JsonClient(connectionFactory: _connectHttp);
@@ -91,6 +99,26 @@ final class DebugLocalHttpsTransport {
       uri,
       body: body,
       bearer: bearer,
+      onResponse: onResponse,
+    );
+  }
+
+  Future<JsonResponse> getProtectedReading(
+    Uri uri, {
+    required String bearer,
+    String? imageKey,
+    void Function(int status, Duration elapsed)? onResponse,
+  }) {
+    _checkRequest('GET', uri, bearer: bearer);
+    if (!_richReadingEnabled || !isProtectedReadingLessonPath(uri.path)) {
+      throw ArgumentError(
+        'Rich reading is outside the controlled lesson scope.',
+      );
+    }
+    return _json.getProtectedReading(
+      uri,
+      bearer: bearer,
+      imageKey: imageKey,
       onResponse: onResponse,
     );
   }

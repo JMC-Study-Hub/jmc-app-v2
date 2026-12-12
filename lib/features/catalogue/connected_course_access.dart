@@ -40,6 +40,7 @@ class ConnectedCourseAccess extends StatelessWidget {
                 key: ValueKey((scope, course.id)),
                 courseTitle: course.title,
                 repository: local,
+                requiresListedEnrollment: enrolledLearningEntry,
               )
             : const Text(
                 'Learning access is unavailable for this course in LocalWP.',
@@ -51,6 +52,7 @@ class ConnectedCourseAccess extends StatelessWidget {
           key: ValueKey((scope, course.id)),
           courseTitle: course.title,
           repository: learning,
+          requiresListedEnrollment: true,
         );
       }
       if (learner.openPreviewTerms != null) {

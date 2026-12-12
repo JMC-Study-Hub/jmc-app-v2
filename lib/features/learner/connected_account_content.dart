@@ -24,6 +24,7 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
       widget.accountScope != null &&
       widget.accountScope == _session.accountScope;
   late Future<ProfileResponse?> _profile = _loadProfile();
+  ({int scope, int revision})? _profileAuthorization;
   bool _signingOut = false;
 
   Future<ProfileResponse?> _loadProfile() async {
@@ -34,7 +35,12 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
     if (!_current || bootstrap?.features[AccountsFeature.profile] != true)
       return null;
     final profile = await _session.loadProfile();
-    if (!_current || profile is! AccountsSuccess<ProfileResponse>) return null;
+    final authorization = _session.authorizationContext;
+    if (!_current ||
+        authorization == null ||
+        profile is! AccountsSuccess<ProfileResponse>)
+      return null;
+    _profileAuthorization = authorization;
     return profile.data;
   }
 
@@ -49,7 +55,7 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: _session,
     builder: (context, _) {
-      final identity = _current && !_session.accessTokenExpired
+      final identity = _current && _session.authorizationContext != null
           ? _session.presentation.identity
           : null;
       return ListView(
@@ -71,7 +77,10 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
             FutureBuilder<ProfileResponse?>(
               future: _profile,
               builder: (context, snapshot) {
-                final profile = _current && !_session.accessTokenExpired
+                final profile =
+                    _current &&
+                        _profileAuthorization != null &&
+                        _profileAuthorization == _session.authorizationContext
                     ? snapshot.data?.profile
                     : null;
                 return Column(

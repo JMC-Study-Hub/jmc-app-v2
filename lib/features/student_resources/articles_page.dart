@@ -2,6 +2,9 @@
 import 'package:flutter/material.dart';
 
 import '../../shared/recovery_status.dart';
+import '../catalogue/guest_thumbnail_cache.dart';
+import 'article_repository.dart';
+import 'live_articles_page.dart';
 import 'resource_page.dart';
 
 typedef ArticleFixture = ({
@@ -44,10 +47,26 @@ const _articleFixtures = <ArticleFixture>[
 Future<List<ArticleFixture>> _loadArticles() async => _articleFixtures;
 
 class ArticlesPage extends StatefulWidget {
-  const ArticlesPage({super.key, this.loadArticles});
-  const ArticlesPage.fixture({super.key}) : loadArticles = _loadArticles;
+  const ArticlesPage({super.key, this.loadArticles})
+    : repository = null,
+      session = null,
+      images = null;
+  const ArticlesPage.fixture({super.key})
+    : loadArticles = _loadArticles,
+      repository = null,
+      session = null,
+      images = null;
+  const ArticlesPage.live({
+    super.key,
+    required this.repository,
+    required this.session,
+    required this.images,
+  }) : loadArticles = null;
 
   final Future<List<ArticleFixture>> Function()? loadArticles;
+  final ArticleRepository? repository;
+  final ArticleBrowseSession? session;
+  final GuestThumbnailCache? images;
 
   @override
   State<ArticlesPage> createState() => _ArticlesPageState();
@@ -78,7 +97,13 @@ class _ArticlesPageState extends State<ArticlesPage> {
   }
 
   @override
-  Widget build(BuildContext context) => _articles == null
+  Widget build(BuildContext context) => widget.repository != null
+      ? LiveArticlesPage(
+          repository: widget.repository!,
+          session: widget.session!,
+          images: widget.images!,
+        )
+      : _articles == null
       ? const ResourcePage(
           title: 'Blog and articles',
           children: [Text('Articles are currently unavailable.')],

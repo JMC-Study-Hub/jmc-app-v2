@@ -12,6 +12,7 @@ import 'features/catalogue/course_thumbnail.dart';
 import 'features/catalogue/guest_thumbnail_cache.dart';
 import 'features/catalogue/public_course_details_repository.dart';
 import 'features/remote_demo/remote_demo_backend.dart';
+import 'features/student_resources/article_repository.dart';
 import 'main.dart' show JmcApp;
 
 void main() {
@@ -20,6 +21,9 @@ void main() {
     suppliedBase: const String.fromEnvironment('JMC_AUTH_API_BASE'),
     approvedBase: const String.fromEnvironment('JMC_APPROVED_AUTH_API_BASE'),
     designatedPreview: designatedPreview,
+    enableProductionRichReading: const bool.fromEnvironment(
+      'JMC_AUTH_RICH_PILOT',
+    ),
     learningFlags: const RemoteLearningFlags(
       listing: String.fromEnvironment('JMC_AUTH_LEARNING_FLAG'),
       reading: String.fromEnvironment('JMC_AUTH_READING_FLAG'),
@@ -84,6 +88,7 @@ Widget buildAuthenticatedApplication(ConnectedLearner learner) {
     cache: GuestThumbnailCache(directory: FileCatalogueStorage.guestDirectory),
     child: JmcApp.guestDemo(
       repository: catalogue,
+      articles: ArticleRepository.production(),
       publicCourseDetails: PublicCourseDetailsRepository(
         catalogue: catalogue,
         directory: FileCatalogueStorage.guestDirectory,

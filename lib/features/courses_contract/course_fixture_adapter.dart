@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import '../../shared/protected_reading_format.dart';
+import 'protected_rich_reading.dart';
+
 import 'course_responses.dart';
 
 final class CoursesIdentityMismatch extends FormatException {
@@ -257,17 +260,41 @@ class CoursesFixtureAdapter {
   CoursesResult<ProtectedLessonResponse> localReadingLesson({
     required int courseId,
     required int lessonId,
+    bool rich = false,
   }) => _parse((data) {
     data.fixed('type', 'lesson', true);
     data.fixed('access', 'available', true);
     data.fixed('lesson_type', 'reading', true);
+    final format = rich && data.has('content_format')
+        ? data.read<Object?>('content_format')
+        : null;
+    final images = rich && data.has('images')
+        ? data.read<Object?>('images')
+        : null;
     return (
       id: data.matchId('id', lessonId),
       courseId: data.matchId('course_id', courseId),
       title: data.read<String>('title'),
       contentHtml: data.read<String>('content_html'),
       completed: data.read<bool>('completed'),
+      richContent: format == protectedReadingFormat
+          ? ProtectedRichContent(images)
+          : null,
     );
+  });
+
+  CoursesResult<ProtectedReadingImage> protectedReadingImage({
+    required int courseId,
+    required int lessonId,
+    required ProtectedImageMetadata metadata,
+  }) => _parse((data) {
+    if (data.has('id')) data.matchId('id', lessonId);
+    if (data.has('lesson_id')) data.matchId('lesson_id', lessonId);
+    if (data.has('course_id')) data.matchId('course_id', courseId);
+    if (data.has('content_format')) {
+      data.fixed('content_format', protectedReadingFormat, true);
+    }
+    return ProtectedReadingImage.parse(data.read<Object?>('image'), metadata);
   });
 
   CoursesResult<LocalCourseCompletion> localCourseCompletion({
@@ -403,6 +430,7 @@ class CoursesFixtureAdapter {
       title: data.read<String>('title'),
       contentHtml: data.read<String>('content_html'),
       completed: data.read<bool>('completed'),
+      richContent: null,
     ),
   );
 

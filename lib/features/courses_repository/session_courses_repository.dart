@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
+
 import '../../shared/json_client.dart';
+import '../../shared/protected_reading_format.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_session/fixture_session_controller.dart';
@@ -10,42 +13,134 @@ import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
 
 /// Sends typed requests through the caller's scoped transport and session.
-final class SessionCoursesRepository {
-  const SessionCoursesRepository({
+final class SessionCoursesRepository extends ChangeNotifier {
+  SessionCoursesRepository({
     required this.session,
     required this.origin,
     required JsonRequest request,
     this.allowsStudent,
     this.onLearningPage,
+    this.onLearningInvalidated,
+    this.allowsLearning,
+    this.productionRichReading = false,
     this.learningCountsAreCandidates = true,
-  }) : _request = request;
+    DateTime Function()? clock,
+  }) : _request = request,
+       _clock = clock ?? DateTime.now {
+    _authorization = session.authorizationContext;
+    session.addListener(_sessionChanged);
+  }
 
   final FixtureSessionController session;
   final Uri origin;
   final JsonRequest _request;
   final bool Function(int studentId)? allowsStudent;
-  final void Function(int scope, int page, LearningResponse data)?
+  final bool Function()? allowsLearning;
+  final bool productionRichReading;
+  final void Function(int scope, int page, LearningResponse? data)?
   onLearningPage;
+  final VoidCallback? onLearningInvalidated;
   final bool learningCountsAreCandidates;
+  final DateTime Function() _clock;
+  static const learningFreshness = Duration(seconds: 45);
+  static const _retention = Duration(minutes: 2);
+  ({int scope, int revision})? _authorization;
+  final _pages =
+      <int, ({AccountsSuccess<LearningResponse> result, DateTime at})>{};
+  final _learningFlights =
+      <
+        ({int scope, int? revision, int page}),
+        Future<AccountsResult<LearningResponse>?>
+      >{};
+  final _reads = <Object, Future<AccountsResult<Object?>?>>{};
+  bool _disposed = false;
 
   bool get accountOutsideLearningScope {
     final id = session.presentation.identity?.id;
     return id != null && allowsStudent?.call(id) == false;
   }
 
-  Future<AccountsResult<LearningResponse>?> learning({int page = 1}) async {
+  bool get _learningAllowed =>
+      !_disposed &&
+      !accountOutsideLearningScope &&
+      (allowsLearning?.call() ?? true);
+
+  LearningResponse? cachedLearning(int page) => _cached(page, _retention)?.data;
+
+  bool hasRetainedEnrollment(int id) => _pages.keys.any(
+    (page) =>
+        cachedLearning(page)?.items.any((course) => course.id == id) == true,
+  );
+
+  AccountsSuccess<LearningResponse>? _cached(int page, Duration limit) {
+    if (!_learningAllowed ||
+        _authorization == null ||
+        _authorization != session.authorizationContext)
+      return null;
+    final entry = _pages[page];
+    if (entry == null) return null;
+    final age = _clock().difference(entry.at);
+    return age.isNegative || age >= limit ? null : entry.result;
+  }
+
+  Future<AccountsResult<LearningResponse>?> learning({
+    int page = 1,
+    bool force = true,
+  }) {
     final scope = session.accountScope;
+    if (!_learningAllowed || scope == null || session.authorizationSuspended) {
+      return Future.value(null);
+    }
+    final key = (
+      scope: scope,
+      revision: session.authorizationContext?.revision,
+      page: page,
+    );
+    if (_learningFlights[key] case final pending?) return pending;
+    if (_cached(page, learningFreshness) case final saved? when !force) {
+      return Future.value(saved);
+    }
+    late final Future<AccountsResult<LearningResponse>?> flight;
+    flight = _loadLearning(scope, page).whenComplete(() {
+      if (identical(_learningFlights[key], flight))
+        _learningFlights.remove(key);
+    });
+    return _learningFlights[key] = flight;
+  }
+
+  Future<AccountsResult<LearningResponse>?> _loadLearning(
+    int scope,
+    int page,
+  ) async {
+    final started = session.authorizationContext;
     final result = await readProtected(
       CoursesRequests.learning(
         page: page,
         countsAreCandidates: learningCountsAreCandidates,
       ),
     );
-    if (scope != null &&
-        scope == session.accountScope &&
-        result is AccountsSuccess<LearningResponse>) {
-      onLearningPage?.call(scope, page, result.data);
+    if (!_learningAllowed ||
+        scope != session.accountScope ||
+        session.authorizationContext == null)
+      return null;
+    if (result == null && started != session.authorizationContext) return null;
+    if (result is AccountsSuccess<LearningResponse>) {
+      _pages.remove(page);
+      _pages[page] = (result: result, at: _clock());
+      if (_pages.length > 12) {
+        final evicted = _pages.keys.first;
+        _pages.remove(evicted);
+        onLearningPage?.call(scope, evicted, null);
+      }
+    } else {
+      _pages.remove(page);
     }
+    onLearningPage?.call(
+      scope,
+      page,
+      result is AccountsSuccess<LearningResponse> ? result.data : null,
+    );
+    notifyListeners();
     return result;
   }
 
@@ -56,8 +151,92 @@ final class SessionCoursesRepository {
     if (!request.operation.requiresActor || request.operation.isWrite) {
       throw ArgumentError('Expected an authenticated read.');
     }
-    if (accountOutsideLearningScope) return Future.value(null);
-    return session.readWithSession((token) => _read(request, token));
+    return _singleFlight(request);
+  }
+
+  Future<AccountsResult<T>?> readProtectedReading<T>(
+    CoursesRequest<T> request,
+    ProtectedReadingRequest transport, {
+    String? imageKey,
+  }) {
+    final allowedOrigin = productionRichReading
+        ? 'https://$protectedReadingProductionHost'
+        : 'https://$protectedReadingLocalHost';
+    if (origin.origin != allowedOrigin ||
+        request.operation != CoursesOperation.protectedLesson ||
+        request.path != '/lessons/${request.lessonId}') {
+      throw ArgumentError(
+        'Rich reading is outside its configured origin or lesson route.',
+      );
+    }
+    return _singleFlight(request, reading: transport, imageKey: imageKey);
+  }
+
+  Future<AccountsResult<T>?> _singleFlight<T>(
+    CoursesRequest<T> request, {
+    ProtectedReadingRequest? reading,
+    String? imageKey,
+  }) {
+    final scope = session.accountScope;
+    if (_disposed ||
+        accountOutsideLearningScope ||
+        scope == null ||
+        session.authorizationSuspended)
+      return Future.value(null);
+    final key = (
+      scope,
+      session.authorizationContext?.revision,
+      request.fixtureKey,
+      T,
+      reading != null,
+      imageKey,
+    );
+    if (_reads[key] case final pending?) {
+      return pending as Future<AccountsResult<T>?>;
+    }
+    late final Future<AccountsResult<T>?> flight;
+    ({int scope, int revision})? verified;
+    flight = session
+        .readWithSession(
+          (token) =>
+              _read(request, token, reading: reading, imageKey: imageKey),
+          onVerified: () => verified = session.authorizationContext,
+        )
+        .then(
+          (result) =>
+              result is AccountsSuccess<T> &&
+                  (verified == null || verified != session.authorizationContext)
+              ? null
+              : result,
+        )
+        .whenComplete(() {
+          if (identical(_reads[key], flight)) _reads.remove(key);
+        });
+    _reads[key] = flight;
+    return flight;
+  }
+
+  void _sessionChanged() {
+    final authorization = session.authorizationContext;
+    if (_authorization == authorization) return;
+    _authorization = authorization;
+    invalidateLearning();
+  }
+
+  void invalidateLearning() {
+    _pages.clear();
+    onLearningInvalidated?.call();
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    session.removeListener(_sessionChanged);
+    _reads.clear();
+    _learningFlights.clear();
+    invalidateLearning();
+    super.dispose();
   }
 
   Future<AccountsResult<T>?> submitCompletion<T>(CoursesRequest<T> request) {
@@ -65,26 +244,40 @@ final class SessionCoursesRepository {
         request.operation != CoursesOperation.completeCourse) {
       throw ArgumentError('Expected a completion operation.');
     }
-    if (accountOutsideLearningScope) return Future.value(null);
+    if (_disposed ||
+        accountOutsideLearningScope ||
+        session.authorizationContext == null)
+      return Future.value(null);
     return session.writeWithSession((token) => _read(request, token));
   }
 
   Future<AccountsResult<T>> _read<T>(
     CoursesRequest<T> request,
-    String token,
-  ) async {
+    String token, {
+    ProtectedReadingRequest? reading,
+    String? imageKey,
+  }) async {
     var status = 0;
     try {
-      final response = await _request(
-        request.method,
-        origin.replace(
-          path: request.route,
-          queryParameters: request.query.isEmpty ? null : request.query,
-        ),
-        body: request.body,
-        bearer: token,
-        onResponse: (value, _) => status = value,
+      final uri = origin.replace(
+        path: request.route,
+        queryParameters: request.query.isEmpty ? null : request.query,
       );
+      void onResponse(int value, Duration _) => status = value;
+      final response = await (reading == null
+          ? _request(
+              request.method,
+              uri,
+              body: request.body,
+              bearer: token,
+              onResponse: onResponse,
+            )
+          : reading(
+              uri,
+              bearer: token,
+              imageKey: imageKey,
+              onResponse: onResponse,
+            ));
       status = response.status;
       if (status == HttpStatus.ok) {
         return courseSessionResult(

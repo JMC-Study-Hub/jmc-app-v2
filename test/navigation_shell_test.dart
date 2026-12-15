@@ -13,6 +13,8 @@ import 'package:jmc_app_v2/features/learner/learner_presentation.dart';
 import 'package:jmc_app_v2/features/notifications/notification_page.dart';
 import 'package:jmc_app_v2/main.dart' as app;
 
+import 'fixtures/tab_header_finder.dart';
+
 class _CountingFixtureRepository implements CourseRepository {
   int loads = 0;
 
@@ -52,7 +54,10 @@ Future<void> _platformBack(WidgetTester tester) async {
 const _progressEntry = 'Learning progress preview (development fixture)';
 
 Future<void> _openProgress(WidgetTester tester) async {
-  await tester.tap(find.widgetWithText(OutlinedButton, _progressEntry));
+  final target = find.widgetWithText(OutlinedButton, _progressEntry);
+  await tester.ensureVisible(target);
+  await tester.pumpAndSettle();
+  await tester.tap(target);
   await tester.pumpAndSettle();
 }
 
@@ -99,6 +104,8 @@ void main() {
         'Curriculum preview (development fixture)',
       );
       expect(entries, findsNWidgets(2));
+      await tester.ensureVisible(entries.first);
+      await tester.pumpAndSettle();
       await tester.tap(entries.first);
       await tester.pumpAndSettle();
       expect(
@@ -200,7 +207,7 @@ void main() {
         findsOneWidget,
       );
       await _platformBack(tester);
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
+      expect(findTabHeader('My Learning'), findsOneWidget);
       expect(entries, findsNWidgets(2));
       expect(
         tester
@@ -343,7 +350,7 @@ void main() {
     );
     expect(find.byType(Card), findsNothing);
     await _platformBack(tester);
-    expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
+    expect(find.text('Welcome to JMC Study Hub'), findsOneWidget);
     expect(entry, findsOneWidget);
   });
 
@@ -383,10 +390,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Read'), findsNWidgets(2));
       await _platformBack(tester);
-      expect(
-        find.text('Welcome back. Explore the course catalogue.'),
-        findsOneWidget,
-      );
+      expect(find.text('Welcome back'), findsOneWidget);
       expect(repository.loads, 0);
     },
   );
@@ -412,32 +416,25 @@ void main() {
     );
     expect(find.text('No notifications yet.'), findsNothing);
     await _platformBack(tester);
-    expect(
-      find.text('Welcome back. Explore courses and sample learning progress.'),
-      findsOneWidget,
-    );
+    expect(find.text('Welcome back'), findsOneWidget);
     expect(repository.loads, 0);
   });
 
   testWidgets(
     'guest entry points open offline routes and Back restores the tab',
     (tester) async {
-      app.main();
+      await tester.pumpWidget(
+        const app.JmcApp(
+          repository: FixtureCourseRepository(),
+          source: CatalogueSource.fixture,
+        ),
+      );
       await tester.pumpAndSettle();
       await _select(tester, 'My Learning');
-      expect(
-        find.text(
-          'Sign in to view your courses. Sign-in is currently unavailable.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Sign-in is currently unavailable.'), findsOneWidget);
       final signIn = find.widgetWithText(FilledButton, 'Sign in');
-      await tester.tap(signIn);
-      await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
-      await _platformBack(tester);
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
-      expect(signIn, findsOneWidget);
+      expect(findTabHeader('My Learning'), findsOneWidget);
+      expect(signIn, findsNothing);
 
       await _select(tester, 'Account');
       expect(
@@ -450,14 +447,14 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
       await _platformBack(tester);
-      expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+      expect(findTabHeader('Account'), findsOneWidget);
 
       final register = find.widgetWithText(OutlinedButton, 'Register');
       await tester.tap(register);
       await tester.pumpAndSettle();
       expect(find.widgetWithText(AppBar, 'Registration'), findsOneWidget);
       await _platformBack(tester);
-      expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+      expect(findTabHeader('Account'), findsOneWidget);
       expect(register, findsOneWidget);
       expect(find.text('Synthetic learning data'), findsNothing);
     },
@@ -470,7 +467,7 @@ void main() {
     await tester.pumpWidget(
       app.JmcApp(repository: repository, source: CatalogueSource.fixture),
     );
-    await _select(tester, 'My Learning');
+    await _select(tester, 'Account');
     final signIn = find.widgetWithText(FilledButton, 'Sign in');
     await tester.tap(signIn);
     await tester.pumpAndSettle();
@@ -493,7 +490,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
+    expect(findTabHeader('Account'), findsOneWidget);
     expect(signIn, findsOneWidget);
     expect(find.text('Continue Learning'), findsNothing);
     expect(repository.loads, 0);
@@ -536,7 +533,7 @@ void main() {
     await _platformBack(tester);
     expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+    expect(findTabHeader('Account'), findsOneWidget);
   });
 
   testWidgets('direct Registration can switch to Login and return to Account', (
@@ -555,7 +552,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+    expect(findTabHeader('Account'), findsOneWidget);
   });
 
   testWidgets('registered Browse courses reuses the filtered catalogue', (
@@ -578,7 +575,7 @@ void main() {
     final browse = find.widgetWithText(FilledButton, 'Browse courses');
     await tester.tap(browse);
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, 'Course catalogue'), findsOneWidget);
+    expect(findTabHeader('Courses'), findsOneWidget);
     await tester.enterText(find.byType(TextFormField), 'biology');
     final science = find.widgetWithText(ChoiceChip, 'Science');
     await tester.tap(science);
@@ -627,7 +624,7 @@ void main() {
       }
       await tester.tap(actions.first);
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
+      expect(findTabHeader('My Learning'), findsOneWidget);
       expect(repository.loads, 0);
 
       await _select(tester, 'Courses');
@@ -731,7 +728,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Where can I start password recovery?'), findsOneWidget);
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+    expect(findTabHeader('Account'), findsOneWidget);
     expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
     expect(find.widgetWithText(ListTile, 'Student Profile'), findsNothing);
     expect(repository.loads, 0);
@@ -772,7 +769,7 @@ void main() {
     expect(find.text('Copied to clipboard.'), findsOneWidget);
     expect(find.widgetWithText(AppBar, 'Legal and Privacy'), findsOneWidget);
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+    expect(findTabHeader('Account'), findsOneWidget);
     expect(find.widgetWithText(OutlinedButton, 'Register'), findsOneWidget);
   });
 
@@ -823,9 +820,8 @@ void main() {
       );
       await tester.pumpAndSettle();
 
-      expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
-      expect(find.text('JMC Study Hub'), findsOneWidget);
-      expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
+      expect(findTabHeader('Home'), findsOneWidget);
+      expect(find.text('Welcome to JMC Study Hub'), findsOneWidget);
       expect(find.text('Synthetic promotion'), findsNothing);
       expect(find.text('Discover New Courses'), findsOneWidget);
       expect(find.text('Saved JMC Study Hub catalogue'), findsOneWidget);
@@ -850,7 +846,7 @@ void main() {
 
       await tester.tap(find.widgetWithText(ActionChip, 'AI & Creativity'));
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'Course catalogue'), findsOneWidget);
+      expect(findTabHeader('Courses'), findsOneWidget);
       expect(
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         1,
@@ -895,21 +891,16 @@ void main() {
         learnerPresentation: LearnerPresentation.registered,
       ),
     );
-    expect(
-      find.text('Welcome back. Explore the course catalogue.'),
-      findsOneWidget,
-    );
+    expect(find.text('Welcome back'), findsOneWidget);
     expect(find.text('Discover New Courses'), findsOneWidget);
     expect(find.text('My Enrolled Courses'), findsNothing);
     expect(find.text('Continue Learning'), findsNothing);
-    final quickLink = find.widgetWithText(OutlinedButton, 'My Learning');
-    await tester.tap(quickLink);
-    await tester.pumpAndSettle();
+    await _select(tester, 'My Learning');
     expect(find.text('No courses in this fixture.'), findsOneWidget);
     expect(repository.loads, 0);
   });
 
-  testWidgets('enrolled Home shows synthetic progress and inactive learning', (
+  testWidgets('Home omits progress without a verified enrolment', (
     tester,
   ) async {
     await tester.binding.setSurfaceSize(const Size(400, 1200));
@@ -922,21 +913,11 @@ void main() {
         learnerPresentation: LearnerPresentation.enrolled,
       ),
     );
-    expect(
-      find.text('Welcome back. Explore courses and sample learning progress.'),
-      findsOneWidget,
-    );
-    expect(find.text('My Enrolled Courses'), findsOneWidget);
-    expect(find.text('Synthetic learning data'), findsOneWidget);
-    expect(find.text('Sample learning course A'), findsOneWidget);
-    expect(find.text('Sample progress 25%'), findsOneWidget);
-    final course = find.widgetWithText(ListTile, 'Sample learning course A');
-    expect(tester.widget<ListTile>(course).onTap, isNull);
-    final action = find.widgetWithText(FilledButton, 'Continue Learning');
-    expect(tester.widget<FilledButton>(action).onPressed, isNull);
-    await tester.tap(action);
-    await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+    expect(find.text('Welcome back'), findsOneWidget);
+    expect(find.text('Continue learning'), findsNothing);
+    expect(find.text('Sample learning course A'), findsNothing);
+    expect(find.textContaining('Sample progress'), findsNothing);
+    expect(findTabHeader('Home'), findsOneWidget);
     expect(repository.loads, 0);
   });
 
@@ -953,7 +934,16 @@ void main() {
     expect(tester.widget<EditableText>(search).focusNode.hasFocus, isTrue);
     await tester.enterText(find.byType(TextFormField), 'algebra');
     await _select(tester, 'Home');
-    await tester.tap(find.widgetWithText(ActionChip, 'Science'));
+    final scienceCategory = find.widgetWithText(ActionChip, 'Science');
+    await tester.scrollUntilVisible(
+      scienceCategory,
+      200,
+      scrollable: find.descendant(
+        of: find.byKey(const PageStorageKey('home')),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(scienceCategory);
     await tester.pumpAndSettle();
     expect(tester.widget<EditableText>(search).controller.text, isEmpty);
     final science = find.widgetWithText(ChoiceChip, 'Science');
@@ -979,7 +969,7 @@ void main() {
         contractFixtures: courseContractFixtures,
       ),
     );
-    await tester.tap(find.widgetWithText(ListTile, 'Algebra & Functions'));
+    await tester.tap(find.text('Algebra & Functions'));
     await tester.pumpAndSettle();
     expect(find.widgetWithText(AppBar, 'Course details'), findsOneWidget);
     expect(find.text('Synthetic contract fixtures'), findsOneWidget);
@@ -993,9 +983,12 @@ void main() {
       isNull,
     );
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+    expect(findTabHeader('Home'), findsOneWidget);
     expect(repository.loads, 0);
-    expect(find.byType(Image), findsNothing);
+    expect(
+      find.descendant(of: findTabHeader('Home'), matching: find.byType(Image)),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -1009,7 +1002,7 @@ void main() {
       );
 
       await _select(tester, 'Tests');
-      expect(find.widgetWithText(AppBar, 'Tests'), findsOneWidget);
+      expect(findTabHeader('Tests'), findsOneWidget);
       expect(find.text('Coming Soon'), findsOneWidget);
       expect(
         find.text('Practice tests are currently unavailable.'),
@@ -1018,15 +1011,10 @@ void main() {
       expect(find.byType(FilledButton), findsNothing);
       expect(find.byType(OutlinedButton), findsNothing);
       await _select(tester, 'My Learning');
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
-      expect(
-        find.text(
-          'Sign in to view your courses. Sign-in is currently unavailable.',
-        ),
-        findsOneWidget,
-      );
+      expect(findTabHeader('My Learning'), findsOneWidget);
+      expect(find.text('Sign-in is currently unavailable.'), findsOneWidget);
       await _select(tester, 'Account');
-      expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+      expect(findTabHeader('Account'), findsOneWidget);
       expect(
         find.text(
           'Guest account. Sign-in and registration are currently unavailable.',
@@ -1036,9 +1024,9 @@ void main() {
       expect(repository.loads, 0);
 
       await _select(tester, 'Courses');
-      expect(find.widgetWithText(AppBar, 'Course catalogue'), findsOneWidget);
+      expect(findTabHeader('Courses'), findsOneWidget);
       await _select(tester, 'Home');
-      expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+      expect(findTabHeader('Home'), findsOneWidget);
       expect(repository.loads, 1);
     },
   );
@@ -1078,7 +1066,7 @@ void main() {
 
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.widgetWithText(AppBar, 'Course catalogue'), findsOneWidget);
+      expect(findTabHeader('Courses'), findsOneWidget);
       expect(
         tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
         1,
@@ -1090,7 +1078,7 @@ void main() {
       );
       expect(tester.testTextInput.isVisible, isFalse);
       await _platformBack(tester);
-      expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+      expect(findTabHeader('Home'), findsOneWidget);
       await _select(tester, 'Courses');
       expect(tester.widget<ChoiceChip>(science).selected, isTrue);
       expect(
@@ -1127,6 +1115,6 @@ void main() {
     expect(route.transitionDuration, Duration.zero);
     expect(route.reverseTransitionDuration, Duration.zero);
     await _platformBack(tester);
-    expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+    expect(findTabHeader('Home'), findsOneWidget);
   });
 }

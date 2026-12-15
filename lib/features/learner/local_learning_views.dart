@@ -11,6 +11,7 @@ class LocalLearningActions extends StatefulWidget {
     this.resumeOnly = false,
     this.active = true,
     this.requiresListedEnrollment = false,
+    this.enrolledCard = false,
   });
 
   final String courseTitle;
@@ -18,12 +19,16 @@ class LocalLearningActions extends StatefulWidget {
   final bool resumeOnly;
   final bool active;
   final bool requiresListedEnrollment;
+  final bool enrolledCard;
 
   @override
   State<LocalLearningActions> createState() => _LocalLearningActionsState();
 }
 
-class _LocalLearningActionsState extends State<LocalLearningActions> {
+class _LocalLearningActionsState extends State<LocalLearningActions>
+    with
+        WidgetsBindingObserver,
+        _NativeProgressLifecycle<LocalLearningActions> {
   late LocalLearningController _controller;
   bool _navigating = false;
 
@@ -31,7 +36,21 @@ class _LocalLearningActionsState extends State<LocalLearningActions> {
   void initState() {
     super.initState();
     _controller = _makeController();
-    if (widget.active) unawaited(_controller.refresh(force: false));
+    if (widget.active) unawaited(_refreshCard());
+  }
+
+  Future<void> _refreshCard() => _controller.refresh(
+    force: false,
+    summary:
+        widget.repository.controlledLocal ||
+        widget.repository.courses.productionRichReading,
+  );
+
+  @override
+  void syncNativeProgress() {
+    if (widget.active && !_navigating) {
+      unawaited(_controller.syncNativeProgress());
+    }
   }
 
   @override
@@ -41,28 +60,55 @@ class _LocalLearningActionsState extends State<LocalLearningActions> {
         oldWidget.requiresListedEnrollment != widget.requiresListedEnrollment) {
       _controller.dispose();
       _controller = _makeController();
-      if (widget.active) unawaited(_controller.refresh(force: false));
+      if (widget.active) unawaited(_refreshCard());
     } else if (widget.active && !oldWidget.active) {
-      unawaited(_controller.refresh(force: false));
+      unawaited(_refreshCard());
     }
   }
 
   LocalLearningController _makeController() => LocalLearningController(
     widget.repository,
     requiresListedEnrollment: widget.requiresListedEnrollment,
+    useNativeSummary: widget.repository.controlledLocal,
   );
 
-  Future<void> _open(Widget page) async {
+  Future<void> _open(
+    Widget Function(LocalLearningController) buildPage, {
+    bool opensLesson = false,
+  }) async {
     if (_navigating || _controller.busy || !_controller.sameAccount) return;
     setState(() => _navigating = true);
-    await Navigator.of(
-      context,
-    ).push<void>(MaterialPageRoute(builder: (_) => page));
+    final repository = widget.repository;
+    final ownsRoute =
+        repository.controlledLocal || repository.courses.productionRichReading;
+    final requiresListing = widget.requiresListedEnrollment;
+    final page = ownsRoute ? null : buildPage(_controller);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => ownsRoute
+            ? _ProtectedLearningRoute(
+                repository: repository,
+                requiresListedEnrollment: requiresListing,
+                buildPage: buildPage,
+              )
+            : page!,
+      ),
+    );
     if (!mounted) return;
     setState(() => _navigating = false);
+    if (repository.courses.productionRichReading) return;
+    if (repository.controlledLocal) {
+      await _controller.refresh(force: opensLesson, summary: true);
+      return;
+    }
     await (page is _LocalReading
         ? _controller.afterReading()
-        : _controller.refresh());
+        : _controller.refresh(
+            force:
+                !ownsRoute ||
+                repository.canSubmitLesson ||
+                repository.canSubmitCourse,
+          ));
   }
 
   @override
@@ -78,13 +124,42 @@ class _LocalLearningActionsState extends State<LocalLearningActions> {
       final next = _controller.nextLessonId;
       final ready =
           !_navigating && !_controller.busy && _controller.sameAccount;
+      final curriculumButton = OutlinedButton(
+        onPressed: ready
+            ? () => _open(
+                (controller) => _LocalCurriculum(
+                  courseTitle: widget.courseTitle,
+                  controller: controller,
+                ),
+              )
+            : null,
+        child: Text(
+          widget.enrolledCard ? 'View Curriculum' : 'Open curriculum',
+        ),
+      );
+      final continueButton = FilledButton(
+        onPressed: ready && next != null
+            ? () => _open(
+                (controller) => _LocalReading(
+                  controller: controller,
+                  lessonId: next,
+                  resume: true,
+                ),
+                opensLesson: true,
+              )
+            : null,
+        child: const Text('Continue Learning'),
+      );
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (_controller.progress case final progress?)
-              Text(_progressLabel(progress)),
+              if (widget.enrolledCard)
+                _EnrolledCourseProgress(progress: progress)
+              else
+                Text(_progressLabel(progress)),
             if (_controller.busy && _controller.curriculum == null)
               const LinearProgressIndicator(
                 semanticsLabel: 'Checking learning progress',
@@ -97,40 +172,132 @@ class _LocalLearningActionsState extends State<LocalLearningActions> {
                 onPressed: _controller.refresh,
                 child: const Text('Refresh session and progress'),
               ),
-            Wrap(
-              spacing: 8,
-              children: [
-                if (!widget.resumeOnly)
-                  OutlinedButton(
-                    onPressed: ready
-                        ? () => _open(
-                            _LocalCurriculum(
-                              courseTitle: widget.courseTitle,
-                              controller: _controller,
-                            ),
-                          )
-                        : null,
-                    child: const Text('Open curriculum'),
-                  ),
-                FilledButton(
-                  onPressed: ready && next != null
-                      ? () => _open(
-                          _LocalReading(
-                            controller: _controller,
-                            lessonId: next,
-                            resume: true,
-                          ),
-                        )
-                      : null,
-                  child: const Text('Continue Learning'),
-                ),
-              ],
-            ),
+            if (widget.enrolledCard)
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  const SizedBox(height: 12),
+                  continueButton,
+                  if (!widget.resumeOnly) ...[
+                    const SizedBox(height: 8),
+                    curriculumButton,
+                  ],
+                ],
+              )
+            else
+              Wrap(
+                spacing: 8,
+                children: [
+                  if (!widget.resumeOnly) curriculumButton,
+                  continueButton,
+                ],
+              ),
           ],
         ),
       );
     },
   );
+}
+
+class _EnrolledCourseProgress extends StatelessWidget {
+  const _EnrolledCourseProgress({required this.progress});
+
+  final LearningProgress progress;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Row(
+        children: [
+          const Expanded(child: Text('Course progress')),
+          Text('${progress.percent}%'),
+        ],
+      ),
+      const SizedBox(height: 6),
+      LinearProgressIndicator(
+        value: (progress.percent / 100).clamp(0.0, 1.0),
+        semanticsLabel: 'Course progress',
+        minHeight: 6,
+      ),
+      const SizedBox(height: 6),
+      Text(
+        '${progress.completedItems} of ${progress.totalItems} items completed',
+      ),
+    ],
+  );
+}
+
+// My Learning can drop its cards during revalidation while this route is open.
+class _ProtectedLearningRoute extends StatefulWidget {
+  const _ProtectedLearningRoute({
+    required this.repository,
+    required this.requiresListedEnrollment,
+    required this.buildPage,
+  });
+
+  final ProtectedLearningRepository repository;
+  final bool requiresListedEnrollment;
+  final Widget Function(LocalLearningController) buildPage;
+
+  @override
+  State<_ProtectedLearningRoute> createState() =>
+      _ProtectedLearningRouteState();
+}
+
+class _ProtectedLearningRouteState extends State<_ProtectedLearningRoute>
+    with
+        WidgetsBindingObserver,
+        _NativeProgressLifecycle<_ProtectedLearningRoute> {
+  late final _controller = LocalLearningController(
+    widget.repository,
+    requiresListedEnrollment: widget.requiresListedEnrollment,
+    recoverNavigation: true,
+  );
+
+  @override
+  Widget build(BuildContext context) => widget.buildPage(_controller);
+
+  @override
+  void syncNativeProgress() {
+    unawaited(_controller.syncNativeProgress());
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+}
+
+mixin _NativeProgressLifecycle<T extends StatefulWidget>
+    on State<T>, WidgetsBindingObserver {
+  bool _wasBackgrounded = false;
+
+  void syncNativeProgress();
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      _wasBackgrounded = true;
+    } else if (state == AppLifecycleState.resumed && _wasBackgrounded) {
+      _wasBackgrounded = false;
+      syncNativeProgress();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
 }
 
 class _LocalCurriculum extends StatefulWidget {
@@ -150,8 +317,13 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
   @override
   void initState() {
     super.initState();
-    unawaited(Future<void>.microtask(controller.refresh));
+    unawaited(Future<void>.microtask(() => _refresh(force: false)));
   }
+
+  Future<void> _refresh({bool force = true}) => controller.refresh(
+    force: force,
+    summary: controller.repository.courses.productionRichReading,
+  );
 
   Future<void> _open(Widget page) async {
     if (_navigating || controller.busy || !controller.sameAccount) return;
@@ -170,7 +342,8 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         valid: () => mounted,
       );
       await controller.afterReading();
-    } else {
+    } else if (!controller.repository.courses.productionRichReading &&
+        !controller.repository.controlledLocal) {
       await controller.refresh();
     }
   }
@@ -201,9 +374,34 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         courseCompletionAction: ready && controller.canCompleteCourse
             ? controller.completeCourse
             : null,
-        retry: ready && controller.curriculum == null
-            ? controller.refresh
+        retry: ready && controller.curriculum == null ? controller.retry : null,
+        refreshAccess:
+            ready &&
+                (controller.repository.controlledLocal ||
+                    controller.repository.courses.productionRichReading)
+            ? _refresh
             : null,
+        isLocked: controller.isLessonLocked,
+        lessonAvailable: (item) =>
+            isAccessibleReading(item) &&
+            controller.repository.supportsLesson(item.id),
+        lessonMedia: (item) {
+          final repository = controller.repository;
+          final reading = item.mobileAvailable;
+          final video =
+              item.accessible &&
+              !controller.isLessonLocked(item) &&
+              repository is VideoLearningRepository &&
+              controller.lesson?.id == item.id &&
+              controller.lesson?.videoPlayback?.canPlay == true &&
+              repository.canPlayVideo(item.id);
+          return switch ((reading, video)) {
+            (true, true) => CurriculumLessonMedia.readingAndVideo,
+            (true, false) => CurriculumLessonMedia.reading,
+            (false, true) => CurriculumLessonMedia.video,
+            (false, false) => null,
+          };
+        },
         lessonAction: (item) => ready && controller.canOpenLesson(item.id)
             ? () => _read(item.id)
             : null,
@@ -237,8 +435,51 @@ class _LocalReading extends StatefulWidget {
 }
 
 class _LocalReadingState extends State<_LocalReading> {
+  late int _lessonId = widget.lessonId;
+  late bool _resume = widget.resume;
+
+  @override
+  Widget build(BuildContext context) => _LessonPage(
+    key: ValueKey(_lessonId),
+    controller: widget.controller,
+    lessonId: _lessonId,
+    resume: _resume,
+    navigate: (id) {
+      final adjacent = widget.controller.adjacentLessons;
+      if (id != adjacent.previous && id != adjacent.next) return;
+      setState(() {
+        _lessonId = id;
+        _resume = false;
+      });
+    },
+  );
+}
+
+class _LessonPage extends StatefulWidget {
+  const _LessonPage({
+    super.key,
+    required this.controller,
+    required this.lessonId,
+    required this.resume,
+    required this.navigate,
+  });
+
+  final LocalLearningController controller;
+  final int lessonId;
+  final bool resume;
+  final ValueChanged<int> navigate;
+
+  @override
+  State<_LessonPage> createState() => _LessonPageState();
+}
+
+class _LessonPageState extends State<_LessonPage> {
   ScrollController? _readingScroll;
   Stopwatch? _pilotOpening;
+  VimeoRedemption? _video;
+  ProtectedLessonResponse? _renderedLesson;
+  Future<void> _refreshAccess() =>
+      widget.controller.retry(lessonId: widget.lessonId, resume: widget.resume);
   @override
   void initState() {
     super.initState();
@@ -266,16 +507,38 @@ class _LocalReadingState extends State<_LocalReading> {
             lesson,
           ),
           _ => Scaffold(
-            appBar: AppBar(title: const Text('Reading lesson')),
+            appBar: AppBar(
+              title: const Text('Lesson'),
+              actions: [
+                if (controller.sameAccount)
+                  IconButton(
+                    tooltip: 'Refresh lesson access',
+                    onPressed: controller.busy ? null : _refreshAccess,
+                    icon: const Icon(Icons.refresh),
+                  ),
+              ],
+            ),
             body: Padding(
               padding: const EdgeInsets.all(16),
               child: controller.busy
                   ? const LinearProgressIndicator(
                       semanticsLabel: 'Loading reading lesson',
                     )
-                  : Text(
-                      controller.notice ??
-                          'Reopen the lesson from the curriculum.',
+                  : Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          controller.notice ??
+                              (controller.sameAccount
+                                  ? 'Lesson access could not be verified.'
+                                  : 'Sign in again and reopen the lesson.'),
+                        ),
+                        if (controller.sameAccount)
+                          OutlinedButton(
+                            onPressed: _refreshAccess,
+                            child: const Text('Retry lesson'),
+                          ),
+                      ],
                     ),
             ),
           ),
@@ -289,6 +552,24 @@ class _LocalReadingState extends State<_LocalReading> {
     ProtectedLessonResponse lesson,
   ) {
     final rich = lesson.richContent;
+    _renderedLesson = lesson;
+    final repository = controller.repository;
+    final video =
+        repository is VideoLearningRepository &&
+            lesson.videoPlayback?.canPlay == true &&
+            repository.canPlayVideo(lesson.id)
+        ? _video ??= _videoRedemption(controller, repository, lesson.id)
+        : null;
+    final videoUnavailable =
+        video == null &&
+        lesson.videoPlayback?.hasVideo != false &&
+        repository is VideoLearningRepository &&
+        repository.supportsVideoPlayback(lesson.id);
+    final topic = controller.curriculum?.topics
+        .where((topic) => topic.items.any((item) => item.id == lesson.id))
+        .firstOrNull
+        ?.title;
+    final adjacent = controller.adjacentLessons;
     if (_pilotOpening case final timer?) {
       _pilotOpening = null;
       pilotFrame(
@@ -305,9 +586,37 @@ class _LocalReadingState extends State<_LocalReading> {
             );
     }
     return ReadingLessonPreview.guarded(
-      key: rich == null ? null : ObjectKey(rich),
       lesson: lesson,
       local: true,
+      topic: topic,
+      refreshAccess: repository.controlledLocal && !controller.busy
+          ? _refreshAccess
+          : null,
+      inlineVideo: video != null
+          ? ProtectedVimeoView.redeem(
+              key: ValueKey(controller.session.authorizationContext),
+              session: controller.session,
+              redemption: video,
+              startManually: true,
+              revalidateBeforeGrant: () =>
+                  controller.refreshVideoEligibility(lesson.id, forGrant: true),
+              onPlaybackFailure: () async {
+                if (mounted)
+                  await controller.refreshVideoEligibility(lesson.id);
+              },
+            )
+          : videoUnavailable
+          ? Semantics(
+              liveRegion: true,
+              child: const Card(
+                margin: EdgeInsets.zero,
+                child: ListTile(
+                  leading: Icon(Icons.videocam_off_outlined),
+                  title: Text('Video is currently unavailable.'),
+                ),
+              ),
+            )
+          : null,
       completionAction: controller.canCompleteLesson
           ? controller.completeLesson
           : null,
@@ -315,6 +624,14 @@ class _LocalReadingState extends State<_LocalReading> {
           ? controller.checkLessonCompletion
           : null,
       completionNotice: controller.notice,
+      savingCompletion: controller.submittingLesson,
+      checkingCompletion: controller.checkingLessonSubmission,
+      onPrevious: adjacent.previous == null
+          ? null
+          : () => widget.navigate(adjacent.previous!),
+      onNext: adjacent.next == null
+          ? null
+          : () => widget.navigate(adjacent.next!),
       scrollController: rich == null ? null : _readingScroll,
       loadReadingImage: rich == null ? null : controller.loadReadingImage,
       protectedImageAccess: rich == null
@@ -326,8 +643,51 @@ class _LocalReadingState extends State<_LocalReading> {
     );
   }
 
+  VimeoRedemption _videoRedemption(
+    LocalLearningController controller,
+    VideoLearningRepository repository,
+    int lessonId,
+  ) {
+    bool authorized() =>
+        mounted &&
+        controller.lesson?.id == lessonId &&
+        repository.canPlayVideo(lessonId);
+    return (
+      page: repository.videoPlayerPage(lessonId),
+      issue: () async {
+        if (!authorized()) return null;
+        final timer = repository.courses.productionRichReading
+            ? pilotTimer()
+            : null;
+        final response = await repository.issueVideoGrant(lessonId);
+        if (LocalLearningController.isContentLocked(response)) {
+          await controller.lockOpenLesson(lessonId);
+        }
+        pilotResult(
+          timer,
+          response is AccountsSuccess<VideoGrant>
+              ? 'video.grant_accepted'
+              : 'video.grant_unavailable',
+          status: response?.status,
+        );
+        return response is AccountsSuccess<VideoGrant> ? response.data : null;
+      },
+      authorized: authorized,
+      changes: controller,
+    );
+  }
+
   @override
   void dispose() {
+    if (widget.controller.repository case final VideoLearningRepository video) {
+      video.clearVideoEligibility();
+    }
+    if (_renderedLesson case final lesson?) {
+      if (widget.controller.repository
+          case final RichLearningRepository reader) {
+        reader.releaseReading(lesson);
+      }
+    }
     _readingScroll?.dispose();
     super.dispose();
   }
@@ -347,7 +707,7 @@ class _LocalProgressState extends State<_LocalProgress> {
   @override
   void initState() {
     super.initState();
-    unawaited(Future<void>.microtask(widget.controller.refresh));
+    unawaited(Future<void>.microtask(widget.controller.refreshProgress));
   }
 
   @override
@@ -363,7 +723,9 @@ class _LocalProgressState extends State<_LocalProgress> {
           local: true,
           sessionBound: true,
           loading: controller.busy,
-          nativeProgress: controller.progress,
+          nativeProgress: controller.repository.courses.productionRichReading
+              ? controller.detailedProgress
+              : controller.progress,
           nativeCompletion: controller.completion,
           nativeCourseCompletionEnabled:
               controller.repository.controlledLocal ||
@@ -376,7 +738,7 @@ class _LocalProgressState extends State<_LocalProgress> {
               : null,
           completionNotice: controller.notice,
           refresh: !controller.busy && controller.sameAccount
-              ? controller.refresh
+              ? controller.refreshProgress
               : null,
         ),
       ),

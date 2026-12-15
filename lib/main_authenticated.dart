@@ -13,14 +13,27 @@ import 'features/catalogue/guest_thumbnail_cache.dart';
 import 'features/catalogue/public_course_details_repository.dart';
 import 'features/remote_demo/remote_demo_backend.dart';
 import 'features/student_resources/article_repository.dart';
-import 'main.dart' show JmcApp;
+import 'main.dart' show ApplicationStartup, JmcApp;
 
-void main() {
+Future<void> main() async {
   const designatedPreview = bool.fromEnvironment('JMC_AUTH_DESIGNATED_PREVIEW');
+  const videoPilotBuild =
+      kDebugMode &&
+      bool.fromEnvironment('JMC_AUTH_PILOT_INSTALL') &&
+      bool.fromEnvironment('JMC_AUTH_VIDEO_PILOT');
+  const standaloneVideo =
+      kReleaseMode &&
+      designatedPreview &&
+      bool.fromEnvironment('JMC_AUTH_STANDALONE_VIDEO');
+  final enableVideo =
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      (standaloneVideo || (videoPilotBuild && await _videoPilotArmed()));
   final backend = RemoteDemoBackend(
     suppliedBase: const String.fromEnvironment('JMC_AUTH_API_BASE'),
     approvedBase: const String.fromEnvironment('JMC_APPROVED_AUTH_API_BASE'),
     designatedPreview: designatedPreview,
+    enableProductionVideoPilot: enableVideo,
     enableProductionRichReading: const bool.fromEnvironment(
       'JMC_AUTH_RICH_PILOT',
     ),
@@ -66,6 +79,20 @@ void main() {
   );
 }
 
+Future<bool> _videoPilotArmed() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  try {
+    return await const MethodChannel(
+          'jmc/video_pilot',
+        ).invokeMethod<bool>('isArmed') ==
+        true;
+  } on PlatformException {
+    return false;
+  } on MissingPluginException {
+    return false;
+  }
+}
+
 Future<bool> _openPreviewTerms() async {
   try {
     return await const MethodChannel(
@@ -80,20 +107,25 @@ Future<bool> _openPreviewTerms() async {
 }
 
 Widget buildAuthenticatedApplication(ConnectedLearner learner) {
-  final catalogue = ConnectedGuestCatalogueRepository(
-    storage: FileCatalogueStorage.guestDemo(),
-    offlineCatalogue: CachedCatalogueRepository.bundled(),
-  );
   return CourseThumbnailScope(
     cache: GuestThumbnailCache(directory: FileCatalogueStorage.guestDirectory),
-    child: JmcApp.guestDemo(
-      repository: catalogue,
-      articles: ArticleRepository.production(),
-      publicCourseDetails: PublicCourseDetailsRepository(
-        catalogue: catalogue,
-        directory: FileCatalogueStorage.guestDirectory,
-      ),
-      connectedLearner: learner,
+    child: ApplicationStartup(
+      initialize: () async {
+        final catalogue = ConnectedGuestCatalogueRepository(
+          storage: FileCatalogueStorage.guestDemo(),
+          offlineCatalogue: CachedCatalogueRepository.bundled(),
+        );
+        await catalogue.start();
+        return JmcApp.guestDemo(
+          repository: catalogue,
+          articles: ArticleRepository.production(),
+          publicCourseDetails: PublicCourseDetailsRepository(
+            catalogue: catalogue,
+            directory: FileCatalogueStorage.guestDirectory,
+          ),
+          connectedLearner: learner,
+        );
+      },
     ),
   );
 }

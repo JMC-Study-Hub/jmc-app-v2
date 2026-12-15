@@ -6,6 +6,7 @@ import '../accounts_contract/account_lifecycle.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_repository/accounts_repository.dart';
 import '../courses_repository/protected_learning_repository.dart';
+import '../courses_repository/local_quiz_repository.dart';
 import '../courses_repository/session_courses_repository.dart';
 import 'fixture_session_controller.dart';
 
@@ -19,12 +20,15 @@ final class ConnectedLearner {
     this.courses,
     required Future<BootstrapResponse?> Function() bootstrap,
     this.localLearning,
+    this.additionalLocalLearning = const [],
+    this.localQuiz,
     this.remoteLearning,
     this.remoteMyLearningAvailable,
     this.capabilityChanges,
     this.openPreviewTerms,
     this.validateIdentifier,
     this.acceptedLifecycle = const {},
+    this.accountMutationStudent,
     DateTime Function()? clock,
   }) : _readBootstrap = bootstrap,
        _clock = clock ?? DateTime.now {
@@ -37,12 +41,25 @@ final class ConnectedLearner {
   final FixtureSessionController session;
   final SessionCoursesRepository? courses;
   final ProtectedLearningRepository? localLearning;
+  final List<ProtectedLearningRepository> additionalLocalLearning;
+  final LocalQuizRepository? localQuiz;
   final ProtectedLearningRepository? Function(int courseId)? remoteLearning;
   final bool Function()? remoteMyLearningAvailable;
+  ProtectedLearningRepository? localLearningFor(int courseId) {
+    final primary = localLearning;
+    if (primary?.courseId == courseId && primary!.canRead) return primary;
+    return additionalLocalLearning
+        .where(
+          (repository) => repository.courseId == courseId && repository.canRead,
+        )
+        .firstOrNull;
+  }
+
   final Listenable? capabilityChanges;
   final Future<bool> Function()? openPreviewTerms;
   final String? Function(String)? validateIdentifier;
   final Set<AccountLifecycle> acceptedLifecycle;
+  final int? accountMutationStudent;
   final Future<BootstrapResponse?> Function() _readBootstrap;
   final DateTime Function() _clock;
   static const _bootstrapFreshness = Duration(minutes: 5);
@@ -102,6 +119,15 @@ final class ConnectedLearner {
     BootstrapResponse? bootstrap,
   ) => capability.available(acceptedLifecycle, bootstrap);
 
+  bool canManageAccount(
+    AccountLifecycle capability,
+    BootstrapResponse? bootstrap,
+  ) =>
+      accountMutationStudent != null &&
+      session.authorizationContext != null &&
+      session.presentation.identity?.id == accountMutationStudent &&
+      lifecycleAvailable(capability, bootstrap);
+
   /// Native verification and reset links are handled in the browser. On
   /// return, Accounts owns the authoritative session validity decision.
   Future<void> revalidateOnResume({bool explicit = false}) async {
@@ -143,6 +169,12 @@ final class ConnectedLearner {
     if (localLearning case final RichLearningRepository reader) {
       reader.disposeRichReading();
     }
+    for (final repository in additionalLocalLearning) {
+      if (repository case final RichLearningRepository reader) {
+        reader.disposeRichReading();
+      }
+    }
+    localQuiz?.dispose();
     courses?.dispose();
     session.dispose();
   }

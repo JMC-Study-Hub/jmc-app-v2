@@ -1,6 +1,8 @@
 import 'course_fixture_adapter.dart';
 import 'course_responses.dart';
 import 'protected_rich_reading.dart';
+import 'quiz_overview.dart';
+import 'video_grant.dart';
 
 enum CoursesOperation {
   outline,
@@ -10,13 +12,18 @@ enum CoursesOperation {
   learning,
   curriculum,
   protectedLesson,
+  videoGrant,
   completeLesson,
   completion,
-  completeCourse;
+  completeCourse,
+  quizOverview;
 
   bool get requiresActor => this != outline && this != preview;
   bool get isWrite =>
-      this == enroll || this == completeLesson || this == completeCourse;
+      this == enroll ||
+      this == completeLesson ||
+      this == completeCourse ||
+      this == videoGrant;
 }
 
 typedef CoursesFixtureKey = ({
@@ -77,6 +84,45 @@ final class CoursesRequest<T> {
 }
 
 abstract final class CoursesRequests {
+  static CoursesRequest<QuizOverview> quizOverview(int courseId, int quizId) =>
+      CoursesRequest._(
+        CoursesOperation.quizOverview,
+        '/quizzes/$quizId',
+        (adapter) => adapter.quizOverview(courseId: courseId, quizId: quizId),
+        courseId: courseId,
+        lessonId: quizId,
+      );
+
+  static String videoGrantPath(int id) => '/lessons/$id/video/grant';
+
+  static Uri videoPlayerPage(Uri origin, int id) {
+    if (origin.scheme != 'https' ||
+        origin.host.isEmpty ||
+        origin.port != 443 ||
+        origin.authority.contains('@') ||
+        origin.hasQuery ||
+        origin.hasFragment ||
+        (origin.path.isNotEmpty && origin.path != '/') ||
+        id < 1 ||
+        id > 9999999999) {
+      throw ArgumentError('Invalid hosted video route');
+    }
+    return origin.replace(
+      path: '${CoursesRequest.namespace}/lessons/$id/video/player',
+    );
+  }
+
+  static CoursesRequest<VideoGrant> issueVideoGrant(
+    Uri origin,
+    int id,
+    DateTime requestedAt,
+  ) => CoursesRequest._(
+    CoursesOperation.videoGrant,
+    videoGrantPath(id),
+    (adapter) => adapter.videoGrant(videoPlayerPage(origin, id), requestedAt),
+    lessonId: id,
+  );
+
   static CoursesRequest<LocalCurriculumResponse> localCurriculum(
     int courseId,
   ) => CoursesRequest._(

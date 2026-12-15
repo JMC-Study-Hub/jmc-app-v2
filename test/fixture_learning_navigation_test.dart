@@ -21,6 +21,8 @@ import 'package:jmc_app_v2/main.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as accounts;
 
+import 'fixtures/tab_header_finder.dart';
+
 const _title = 'Algebra & Functions';
 const _noAccess =
     'This sample account does not have access to the course curriculum.';
@@ -271,16 +273,11 @@ void main() {
   );
 
   testWidgets(
-    'Default guest My Learning remains unchanged and fixture mode is opt-in',
+    'Default guest My Learning uses the guest panel and fixture mode is opt-in',
     (tester) async {
       await tester.pumpWidget(_app());
       await _tab(tester, 'My Learning');
-      expect(
-        find.text(
-          'Sign in to view your courses. Sign-in is currently unavailable.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Sign-in is currently unavailable.'), findsOneWidget);
       expect(find.text('My Learning simulation'), findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pumpWidget(_app(CourseAccessScenario.demo));
@@ -311,7 +308,7 @@ void main() {
       await _back(tester);
       expect(find.widgetWithText(AppBar, 'Course details'), findsOneWidget);
       await _back(tester);
-      expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+      expect(findTabHeader('Home'), findsOneWidget);
 
       await _tab(tester, 'My Learning');
       expect(
@@ -325,7 +322,7 @@ void main() {
         findsOneWidget,
       );
       await _back(tester);
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
+      expect(findTabHeader('My Learning'), findsOneWidget);
       expect(find.text(_title), findsOneWidget);
     },
   );

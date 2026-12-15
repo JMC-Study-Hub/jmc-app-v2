@@ -306,4 +306,176 @@ void main() {
       );
     },
   );
+
+  test(
+    'parses dated bylines and matching embedded tags, including offline',
+    () async {
+      final categories = await repository.categories();
+      const avatar =
+          'https://secure.gravatar.com/avatar/0123456789abcdef0123456789abcdef';
+      respond = (uri) async {
+        expect(uri.queryParameters['_embed'], 'author,wp:term');
+        expect(
+          uri.queryParameters['_fields']!.split(','),
+          containsAll(['date', 'author', 'tags', '_embedded', '_links']),
+        );
+        return (
+          payload: {
+            ...post(1, [20]),
+            'date': '2024-04-24T00:22:08',
+            'author': 5,
+            'tags': [8, 9, 8, -1, 'bad'],
+            '_embedded': {
+              'author': [
+                {'id': 99, 'name': 'Other author'},
+                {
+                  'id': 5,
+                  'name': 'Rashmi &amp; team',
+                  'avatar_urls': {
+                    '96': 'https://untrusted.example/avatar.png',
+                    '48': '$avatar?s=48&d=mm',
+                  },
+                },
+              ],
+              'wp:term': [
+                [
+                  {
+                    'id': 8,
+                    'name': 'Category collision',
+                    'taxonomy': 'category',
+                  },
+                ],
+                [
+                  {'id': 8, 'name': 'क़िताब समीक्षा', 'taxonomy': 'post_tag'},
+                  {'id': 90, 'name': 'Not assigned', 'taxonomy': 'post_tag'},
+                ],
+              ],
+            },
+          },
+          totalPages: null,
+        );
+      };
+      final results = await Future.wait([
+        repository.article(1, categories),
+        repository.article(1, categories),
+      ]);
+      expect(calls.where((uri) => uri.pathSegments.last == '1'), hasLength(1));
+      final article = results.first!;
+      expect(article.author?.name, 'Rashmi & team');
+      expect(article.author?.avatar.toString(), '$avatar?s=96&d=404&r=g');
+      expect(article.publishedDate, DateTime.utc(2024, 4, 24));
+      expect(categories.byId[article.categories.single]?.name, 'Category 20');
+      expect(article.tags, [(id: 8, name: 'क़िताब समीक्षा')]);
+
+      now = now.add(const Duration(days: 1));
+      respond = (_) async => throw const SocketException('offline');
+      final offline = await create().article(1, categories);
+      expect(offline?.author, article.author);
+      expect(offline?.publishedDate, article.publishedDate);
+      expect(offline?.tags, article.tags);
+      expect(offline?.markup, article.markup);
+    },
+  );
+
+  test('optional or invalid metadata leaves public content usable', () {
+    final article = Article.fromJson({
+      ...post(1, [20]),
+      'date': '2026-02-30T08:00:00',
+      'author': 1,
+      '_embedded': {
+        'author': [
+          {'id': 2, 'name': 'Unmatched author'},
+        ],
+        'wp:term': {'id': 19, 'name': 'Unexpected shape'},
+      },
+    }, detail: true);
+    expect(article.markup, isNotEmpty);
+    expect(article.author, isNull);
+    expect(article.publishedDate, isNull);
+    expect(article.tags, isEmpty);
+    expect(Article.fromJson(post(1, [20]), detail: true).author, isNull);
+  });
+
+  test(
+    'tag navigation rechecks tag membership and exclusions on every page',
+    () async {
+      final categories = await repository.categories();
+      await repository.page(all, 1, categories);
+      respond = (uri) async {
+        expect(uri.queryParameters['tags'], '8');
+        expect(uri.queryParameters['categories'], '20');
+        expect(uri.queryParameters['search'], journalism.search);
+        expect(
+          uri.queryParameters['categories_exclude']!.split(','),
+          containsAll(['52', '53', '54', '279564']),
+        );
+        return (
+          payload: [
+            {
+              ...post(1, [20]),
+              'tags': [8],
+            },
+            {
+              ...post(2, [20, 52]),
+              'tags': [8],
+            },
+            {
+              ...post(3, [20, 279564]),
+              'tags': [8],
+            },
+            {
+              ...post(4, [20]),
+              'tags': [9],
+            },
+            {
+              ...post(5, [1770]),
+              'tags': [8],
+            },
+          ],
+          totalPages: 2,
+        );
+      };
+      expect(
+        (await repository.page(journalism, 1, categories, tag: 8)).hasMore,
+        isTrue,
+      );
+      expect(
+        (await repository.page(
+          journalism,
+          2,
+          categories,
+          tag: 8,
+        )).articles.map((item) => item.id),
+        [1],
+      );
+      expect(
+        (await repository.cachedPage(
+          journalism,
+          2,
+          categories,
+          tag: 8,
+        ))?.articles.map((item) => item.id),
+        [1],
+      );
+      expect(
+        await repository.cachedPage(journalism, 2, categories, tag: 9),
+        isNull,
+      );
+      expect(
+        (await repository.cachedPage(all, 1, categories))!.articles,
+        hasLength(3),
+      );
+      final requests = calls.length;
+      expect(
+        (await repository.page(
+          (search: '', category: 52),
+          1,
+          categories,
+          tag: 8,
+        )).articles,
+        isEmpty,
+      );
+      expect(calls, hasLength(requests));
+    },
+  );
 }

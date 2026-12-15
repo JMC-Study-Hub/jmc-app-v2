@@ -15,11 +15,10 @@ val localDevelopmentTarget = flutterTarget == "lib/main_local_courses.dart" ||
 val authenticatedTarget = flutterTarget == "lib/main_authenticated.dart" ||
     flutterTarget?.endsWith("/lib/main_authenticated.dart") == true
 val previewSigningTarget = remoteDemoTarget || authenticatedTarget
-val richPilotInstall = authenticatedTarget &&
-    providers.gradleProperty("dart-defines").orNull.orEmpty().split(',').any {
-        runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() ==
-            "JMC_AUTH_PILOT_INSTALL=true"
-    }
+val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty().split(',')
+    .mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
+val richPilotInstall = authenticatedTarget && "JMC_AUTH_PILOT_INSTALL=true" in dartDefines
+val standaloneVideo = authenticatedTarget && "JMC_AUTH_STANDALONE_VIDEO=true" in dartDefines
 
 val signingNames = listOf(
     "JMC_DEMO_KEYSTORE", "JMC_DEMO_STORE_PASSWORD", "JMC_DEMO_KEY_ALIAS", "JMC_DEMO_KEY_PASSWORD"
@@ -44,6 +43,10 @@ if (authenticatedTarget) {
             val supplied = definitions["JMC_AUTH_API_BASE"]?.singleOrNull()
             val approved = definitions["JMC_APPROVED_AUTH_API_BASE"]?.singleOrNull()
             val designatedPreview = definitions["JMC_AUTH_DESIGNATED_PREVIEW"]?.singleOrNull() == "true"
+            if (standaloneVideo && (!designatedPreview ||
+                definitions["JMC_AUTH_STANDALONE_VIDEO"]?.singleOrNull() != "true" ||
+                definitions["JMC_AUTH_RICH_PILOT"]?.singleOrNull() != "true")
+            ) throw GradleException("Standalone video requires the authorized production rich-reading preview.")
             val base = supplied?.let { runCatching { URI(it) }.getOrNull() }
             val host = base?.host?.lowercase()
             if (base == null || host == null || supplied == null || approved == null ||
@@ -86,6 +89,7 @@ android {
     }
 
     defaultConfig {
+        manifestPlaceholders["jmcStandaloneVideo"] = "false"
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = if (authenticatedTarget) {
             "com.jmcstudyhub.jmc_app_v2.authenticated"
@@ -121,6 +125,7 @@ android {
             if (richPilotInstall) applicationIdSuffix = ".richpilot"
         }
         release {
+            manifestPlaceholders["jmcStandaloneVideo"] = standaloneVideo.toString()
             signingConfig = signingConfigs.getByName(if (previewSigningTarget) "remoteDemo" else "debug")
         }
     }

@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../shared/jmc_theme.dart';
 import '../catalogue/course.dart';
 import '../catalogue/course_discovery_tile.dart';
 import '../learner/learner_presentation.dart';
@@ -15,7 +16,6 @@ class HomePage extends StatelessWidget {
     required this.catalogue,
     this.catalogueStatus,
     this.fixtureResume,
-    required this.onNotifications,
     required this.onBrowse,
     required this.onSearch,
     required this.onCategory,
@@ -24,6 +24,7 @@ class HomePage extends StatelessWidget {
     required this.onCourse,
     this.showCourseWebsiteInformation,
     this.onArticles,
+    this.articlePreview,
   });
 
   final LearnerPresentation presentation;
@@ -33,7 +34,6 @@ class HomePage extends StatelessWidget {
   final CourseCatalogue? catalogue;
   final Widget? catalogueStatus;
   final Widget? fixtureResume;
-  final VoidCallback? onNotifications;
   final VoidCallback onBrowse;
   final VoidCallback onSearch;
   final ValueChanged<String> onCategory;
@@ -42,83 +42,126 @@ class HomePage extends StatelessWidget {
   final ValueChanged<Course> onCourse;
   final bool Function(Course)? showCourseWebsiteInformation;
   final VoidCallback? onArticles;
+  final Widget? articlePreview;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final categories = catalogue?.categoryNames ?? const <String>[];
-    final courses = catalogue?.courses;
+    final courses = catalogue?.courses.take(2).toList();
+    final name = welcomeName?.trim();
+    final title = switch (name) {
+      final name? when name.isNotEmpty => 'Welcome back, $name.',
+      _ when presentation == LearnerPresentation.guest =>
+        'Welcome to JMC Study Hub',
+      _ => 'Welcome back',
+    };
     return Scaffold(
-      appBar: AppBar(title: const Text('Home')),
       body: SafeArea(
         child: ListView(
+          key: const PageStorageKey('home'),
           padding: const EdgeInsets.all(16),
           children: [
-            Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    'JMC Study Hub',
-                    style: theme.textTheme.headlineSmall,
-                  ),
-                ),
-                if (onNotifications != null)
-                  IconButton(
-                    tooltip: 'Notifications',
-                    icon: const Icon(Icons.notifications_outlined),
-                    onPressed: onNotifications,
-                  ),
-              ],
-            ),
-            Text(
-              welcomeName != null
-                  ? 'Welcome back, $welcomeName.'
-                  : switch (presentation) {
-                      LearnerPresentation.guest =>
-                        'Welcome. Explore as a guest.',
-                      LearnerPresentation.registered =>
-                        'Welcome back. Explore the course catalogue.',
-                      LearnerPresentation.enrolled =>
-                        'Welcome back. Explore courses and sample learning progress.',
-                    },
-            ),
-            const SizedBox(height: 12),
-            ?catalogueStatus,
-            if (onSignIn != null)
-              TextButton(onPressed: onSignIn, child: const Text('Sign in')),
-            OutlinedButton.icon(
-              onPressed: onSearch,
-              icon: const Icon(Icons.search),
-              label: const Text('Search courses'),
-            ),
-            const SizedBox(height: 12),
             Card(
-              color: theme.colorScheme.secondaryContainer,
+              margin: EdgeInsets.zero,
+              color: JmcColors.paleLemon,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(
-                      'Competitive exam preparation',
-                      style: theme.textTheme.titleMedium,
+                    Semantics(
+                      header: true,
+                      child: Text(
+                        title,
+                        style: Theme.of(context).textTheme.headlineSmall,
+                      ),
                     ),
-                    if (catalogueStatus == null)
-                      const Text('Synthetic promotion'),
-                    FilledButton(
-                      onPressed: onBrowse,
-                      child: const Text('Browse courses'),
+                    if (presentation == LearnerPresentation.guest) ...[
+                      const SizedBox(height: 6),
+                      const Text('Explore courses and articles.'),
+                    ],
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        OutlinedButton.icon(
+                          onPressed: onSearch,
+                          icon: const Icon(Icons.search),
+                          label: const Text('Search courses'),
+                        ),
+                        if (onSignIn case final signIn?)
+                          FilledButton(
+                            onPressed: signIn,
+                            child: const Text('Sign in'),
+                          ),
+                      ],
                     ),
                   ],
                 ),
               ),
             ),
+            if (catalogueStatus != null) ...[
+              const SizedBox(height: 12),
+              catalogueStatus!,
+            ],
+            if (fixtureResume case final resume?)
+              _HomeSection(title: 'Continue learning', child: resume),
+            ?authenticatedResume,
             _HomeSection(
-              title: 'Explore by category',
-              children: [
-                if (catalogueStatus == null) const Text('Catalogue fixtures'),
-                Wrap(
+              title: 'Discover New Courses',
+              action: onBrowse,
+              actionSemantics: 'View all courses',
+              actionKey: const ValueKey('home-view-all-courses'),
+              child: switch (courses) {
+                final items? when items.isNotEmpty => LayoutBuilder(
+                  builder: (context, constraints) {
+                    final twoColumns =
+                        constraints.maxWidth >= 528 &&
+                        MediaQuery.textScalerOf(context).scale(16) <= 20 &&
+                        items.length == 2;
+                    final cards = [
+                      for (final course in items)
+                        CourseDiscoveryTile(
+                          key: ValueKey(course.id),
+                          course: course,
+                          vertical: true,
+                          onTap: () => onCourse(course),
+                          showWebsiteInformation:
+                              showCourseWebsiteInformation?.call(course) ==
+                              true,
+                        ),
+                    ];
+                    return twoColumns
+                        ? Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Expanded(child: cards.first),
+                              const SizedBox(width: 12),
+                              Expanded(child: cards.last),
+                            ],
+                          )
+                        : Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            spacing: 12,
+                            children: cards,
+                          );
+                  },
+                ),
+                _ when catalogue != null => Text(
+                  catalogue!.isPartial
+                      ? 'No courses returned on the first page.'
+                      : 'No courses available.',
+                ),
+                _ => const SizedBox.shrink(),
+              },
+            ),
+            if (categories.isNotEmpty)
+              _HomeSection(
+                title: 'Explore by category',
+                child: Wrap(
                   spacing: 8,
+                  runSpacing: 4,
                   children: [
                     for (final category in categories)
                       ActionChip(
@@ -127,78 +170,25 @@ class HomePage extends StatelessWidget {
                       ),
                   ],
                 ),
-              ],
-            ),
-            _HomeSection(
-              title: 'Quick access',
-              children: [
-                Wrap(
-                  spacing: 8,
-                  children: [
-                    OutlinedButton(
-                      onPressed: onLearning,
-                      child: const Text('My Learning'),
-                    ),
-                    OutlinedButton(
-                      onPressed: onTests,
-                      child: const Text('Tests'),
-                    ),
-                    if (onArticles != null)
-                      OutlinedButton(
-                        onPressed: onArticles,
-                        child: const Text('Articles'),
-                      ),
-                  ],
-                ),
-              ],
-            ),
-            if (presentation == LearnerPresentation.enrolled) ...[
-              _HomeSection(
-                title: 'My Enrolled Courses',
-                children: [
-                  const Text('Synthetic learning data'),
-                  for (final course in syntheticLearnerCourses)
-                    ListTile(
-                      title: Text(course.title),
-                      subtitle: Text(
-                        'Sample progress ${course.progressPercent}%',
-                      ),
-                    ),
-                ],
               ),
-              if (fixtureResume == null)
-                const _HomeSection(
-                  title: 'Continue Learning',
-                  children: [
-                    Text('Unavailable in this fixture.'),
-                    FilledButton(
-                      onPressed: null,
-                      child: Text('Continue Learning'),
-                    ),
-                  ],
-                ),
-            ],
-            if (fixtureResume case final resume?)
-              _HomeSection(title: 'Continue Learning', children: [resume]),
-            if (authenticatedResume case final resume?)
-              _HomeSection(title: 'Continue Learning', children: [resume]),
-            _HomeSection(
-              title: 'Discover New Courses',
+            if (onArticles case final browseArticles?)
+              _HomeSection(
+                title: 'Articles',
+                action: browseArticles,
+                actionSemantics: 'View all articles',
+                actionKey: const ValueKey('home-view-all-articles'),
+                child: articlePreview ?? const SizedBox.shrink(),
+              ),
+            const SizedBox(height: 12),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
               children: [
-                if (catalogueStatus == null) const Text('Catalogue fixtures'),
-                if (courses != null && courses.isEmpty)
-                  Text(
-                    catalogue!.isPartial
-                        ? 'No courses returned on the first page.'
-                        : 'No courses available.',
-                  ),
-                for (final course in courses?.take(3) ?? const <Course>[])
-                  CourseDiscoveryTile(
-                    course: course,
-                    onTap: () => onCourse(course),
-                    showWebsiteInformation:
-                        showCourseWebsiteInformation?.call(course) == true,
-                  ),
+                OutlinedButton(
+                  onPressed: onLearning,
+                  child: const Text('My Learning'),
+                ),
+                OutlinedButton(onPressed: onTests, child: const Text('Tests')),
               ],
             ),
           ],
@@ -209,20 +199,53 @@ class HomePage extends StatelessWidget {
 }
 
 class _HomeSection extends StatelessWidget {
-  const _HomeSection({required this.title, required this.children});
+  const _HomeSection({
+    required this.title,
+    required this.child,
+    this.action,
+    this.actionSemantics,
+    this.actionKey,
+  });
 
   final String title;
-  final List<Widget> children;
+  final Widget child;
+  final VoidCallback? action;
+  final String? actionSemantics;
+  final Key? actionKey;
 
   @override
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.only(top: 20),
     child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(title, style: Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height: 4),
-        ...children,
+        Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                header: true,
+                child: Text(
+                  title,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
+              ),
+            ),
+            if (action case final onPressed?)
+              Semantics(
+                label: actionSemantics,
+                button: true,
+                onTap: onPressed,
+                excludeSemantics: true,
+                child: TextButton(
+                  key: actionKey,
+                  onPressed: onPressed,
+                  child: const Text('View All'),
+                ),
+              ),
+          ],
+        ),
+        const SizedBox(height: 8),
+        child,
       ],
     ),
   );

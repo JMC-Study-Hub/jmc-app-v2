@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import '../../shared/recovery_status.dart';
 import '../catalogue/guest_thumbnail_cache.dart';
+import 'article_list_card.dart';
 import 'article_repository.dart';
 import 'live_articles_page.dart';
 import 'resource_page.dart';
@@ -184,20 +185,17 @@ class _ArticlesPageState extends State<ArticlesPage> {
           }),
         ),
       for (final article in matches)
-        Card(
-          child: ListTile(
-            title: Text(article.title),
-            subtitle: Text('${article.category}\n${article.summary}'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () {
-              FocusScope.of(context).unfocus();
-              Navigator.of(context).push<void>(
-                MaterialPageRoute<void>(
-                  builder: (_) => _ArticlePage(article: article),
-                ),
-              );
-            },
-          ),
+        ArticleListCard(
+          title: article.title,
+          categories: [article.category],
+          onTap: () {
+            FocusScope.of(context).unfocus();
+            Navigator.of(context).push<void>(
+              MaterialPageRoute<void>(
+                builder: (_) => _ArticlePage(article: article),
+              ),
+            );
+          },
         ),
     ];
   }

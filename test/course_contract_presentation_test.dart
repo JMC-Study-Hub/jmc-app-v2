@@ -9,6 +9,8 @@ import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/courses_contract/course_fixture_adapter.dart';
 import 'package:jmc_app_v2/main.dart' as app;
 
+import 'fixtures/tab_header_finder.dart';
+
 final _fixture = courseContractFixtures[1]!;
 
 CourseContractFixture _with({
@@ -28,7 +30,7 @@ CoursesFixtureResponse _outline(String topics) => CoursesFixtureResponse(
 );
 
 Future<void> _openAlgebra(WidgetTester tester) async {
-  await tester.tap(find.text('Browse courses'));
+  await tester.tap(find.byKey(const ValueKey('home-view-all-courses')));
   await tester.pumpAndSettle();
   await tester.tap(find.text('Algebra & Functions'));
   await tester.pumpAndSettle();
@@ -99,7 +101,7 @@ void main() {
       expect(find.byType(Image), findsNothing);
       await tester.binding.handlePopRoute();
       await tester.pumpAndSettle();
-      expect(find.text('Course catalogue'), findsOneWidget);
+      expect(findTabHeader('Courses'), findsOneWidget);
     },
   );
 

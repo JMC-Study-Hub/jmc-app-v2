@@ -41,6 +41,7 @@ class CataloguePage extends StatefulWidget {
     this.nativeDetails,
     this.publicDetails,
     this.learner,
+    this.showAppBar = true,
   });
 
   final CourseRepository repository;
@@ -55,6 +56,7 @@ class CataloguePage extends StatefulWidget {
   final NativeCourseDetailsRepository? nativeDetails;
   final PublicCourseDetailsRepository? publicDetails;
   final ConnectedLearner? learner;
+  final bool showAppBar;
 
   @override
   CataloguePageState createState() => CataloguePageState();
@@ -292,10 +294,13 @@ class CataloguePageState extends State<CataloguePage> {
 
   @override
   Widget build(BuildContext context) {
+    final appBar = widget.showAppBar
+        ? AppBar(title: const Text('Course catalogue'))
+        : null;
     if (widget.source == CatalogueSource.controlledDynamic) {
       final repository = widget.repository as DynamicCatalogueRepository;
       return Scaffold(
-        appBar: AppBar(title: const Text('Course catalogue')),
+        appBar: appBar,
         body: SafeArea(
           child: ListenableBuilder(
             listenable: repository,
@@ -318,7 +323,7 @@ class CataloguePageState extends State<CataloguePage> {
       );
     }
     return Scaffold(
-      appBar: AppBar(title: const Text('Course catalogue')),
+      appBar: appBar,
       body: SafeArea(
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -432,53 +437,86 @@ class CataloguePageState extends State<CataloguePage> {
       query: _search.text,
       category: category,
     );
-    final results = ListView.builder(
-      key: const PageStorageKey('course-catalogue-results'),
-      controller: _resultsScroll,
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.all(16),
-      itemCount: 1 + (matches.isEmpty ? 1 : matches.length),
-      itemBuilder: (context, index) {
-        if (index == 0) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [?header, _filters(categories, category)],
-          );
-        }
-        if (matches.isEmpty && courses.isNotEmpty) {
-          return RecoveryStatus(
-            message: 'No matching courses.',
-            retryLabel: 'Clear filters',
-            onRetry: () => setState(() {
-              _search.clear();
-              _category = null;
-            }),
-          );
-        }
-        if (matches.isEmpty) {
-          return Text(
-            catalogue.isPartial
-                ? 'No courses returned on the first page.'
-                : 'No courses available.',
-          );
-        }
-        final course = matches[index - 1];
-        return CourseDiscoveryTile(
-          course: course,
-          showWebsiteInformation: widget.showDiscoveryNotice(course),
-          onTap: () {
-            _searchFocus.unfocus();
-            widget.openDetails(context, course);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final columns =
+            constraints.maxWidth >= 560 &&
+                MediaQuery.textScalerOf(context).scale(16) <= 20
+            ? 2
+            : 1;
+        final grid = ListView.builder(
+          key: const PageStorageKey('course-catalogue-results'),
+          controller: _resultsScroll,
+          keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(16),
+          itemCount: matches.isEmpty
+              ? 2
+              : 1 + (matches.length + columns - 1) ~/ columns,
+          itemBuilder: (context, index) {
+            if (index == 0) {
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  ?header,
+                  _filters(categories, category),
+                  const SizedBox(height: 8),
+                ],
+              );
+            }
+            if (matches.isEmpty) {
+              return courses.isNotEmpty
+                  ? RecoveryStatus(
+                      message: 'No matching courses.',
+                      retryLabel: 'Clear filters',
+                      onRetry: () => setState(() {
+                        _search.clear();
+                        _category = null;
+                      }),
+                    )
+                  : StatusPanel(
+                      message: catalogue.isPartial
+                          ? 'No courses returned on the first page.'
+                          : 'No courses available.',
+                    );
+            }
+            final start = (index - 1) * columns;
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 12),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  for (var col = 0; col < columns; col++) ...[
+                    if (col > 0) const SizedBox(width: 12),
+                    Expanded(
+                      child: start + col < matches.length
+                          ? _courseCard(context, matches[start + col])
+                          : const SizedBox.shrink(),
+                    ),
+                  ],
+                ],
+              ),
+            );
           },
         );
+        return refresh == null
+            ? grid
+            : RefreshIndicator(onRefresh: refresh, child: grid);
       },
     );
-
-    return refresh == null
-        ? results
-        : RefreshIndicator(onRefresh: refresh, child: results);
   }
+
+  Widget _courseCard(BuildContext context, Course course) =>
+      CourseDiscoveryTile(
+        key: ValueKey(course.id),
+        course: course,
+        vertical: true,
+        showWebsiteInformation: widget.showDiscoveryNotice(course),
+        onTap: () {
+          _searchFocus.unfocus();
+          widget.openDetails(context, course);
+        },
+      );
 
   Widget _filters(List<String> categories, String? category) {
     return Column(

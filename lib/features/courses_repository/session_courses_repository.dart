@@ -11,6 +11,7 @@ import '../accounts_session/fixture_session_controller.dart';
 import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
+import '../courses_contract/video_grant.dart';
 
 /// Sends typed requests through the caller's scoped transport and session.
 final class SessionCoursesRepository extends ChangeNotifier {
@@ -53,7 +54,10 @@ final class SessionCoursesRepository extends ChangeNotifier {
         Future<AccountsResult<LearningResponse>?>
       >{};
   final _reads = <Object, Future<AccountsResult<Object?>?>>{};
+  final _nativeCurricula =
+      <int, ({AccountsSuccess<LocalCurriculumResponse> result, DateTime at})>{};
   bool _disposed = false;
+  bool get isDisposed => _disposed;
 
   bool get accountOutsideLearningScope {
     final id = session.presentation.identity?.id;
@@ -65,14 +69,50 @@ final class SessionCoursesRepository extends ChangeNotifier {
       !accountOutsideLearningScope &&
       (allowsLearning?.call() ?? true);
 
-  LearningResponse? cachedLearning(int page) => _cached(page, _retention)?.data;
+  LearningResponse? cachedLearning(int page) =>
+      _cached(page, productionRichReading ? null : _retention)?.data;
+
+  bool hasFreshLearning(int page) => _cached(page, learningFreshness) != null;
+
+  LocalCurriculumResponse? cachedNativeCurriculum(
+    int courseId, {
+    bool fresh = false,
+  }) {
+    if (_disposed ||
+        _authorization == null ||
+        _authorization != session.authorizationContext)
+      return null;
+    final entry = _nativeCurricula[courseId];
+    if (entry == null) return null;
+    final age = _clock().difference(entry.at);
+    return age.isNegative || (fresh && age >= learningFreshness)
+        ? null
+        : entry.result.data;
+  }
+
+  void recordNativeCurriculum(
+    int courseId,
+    AccountsSuccess<LocalCurriculumResponse>? result,
+  ) {
+    if (_disposed ||
+        _authorization == null ||
+        _authorization != session.authorizationContext)
+      return;
+    if (identical(_nativeCurricula[courseId]?.result, result)) return;
+    if (result == null) {
+      _nativeCurricula.remove(courseId);
+    } else {
+      _nativeCurricula[courseId] = (result: result, at: _clock());
+    }
+    notifyListeners();
+  }
 
   bool hasRetainedEnrollment(int id) => _pages.keys.any(
     (page) =>
         cachedLearning(page)?.items.any((course) => course.id == id) == true,
   );
 
-  AccountsSuccess<LearningResponse>? _cached(int page, Duration limit) {
+  AccountsSuccess<LearningResponse>? _cached(int page, Duration? limit) {
     if (!_learningAllowed ||
         _authorization == null ||
         _authorization != session.authorizationContext)
@@ -80,7 +120,9 @@ final class SessionCoursesRepository extends ChangeNotifier {
     final entry = _pages[page];
     if (entry == null) return null;
     final age = _clock().difference(entry.at);
-    return age.isNegative || age >= limit ? null : entry.result;
+    return age.isNegative || (limit != null && age >= limit)
+        ? null
+        : entry.result;
   }
 
   Future<AccountsResult<LearningResponse>?> learning({
@@ -132,6 +174,11 @@ final class SessionCoursesRepository extends ChangeNotifier {
         _pages.remove(evicted);
         onLearningPage?.call(scope, evicted, null);
       }
+    } else if (productionRichReading &&
+        started == session.authorizationContext &&
+        isTemporaryCoursesFailure(result) &&
+        cachedLearning(page) != null) {
+      return result;
     } else {
       _pages.remove(page);
     }
@@ -147,12 +194,26 @@ final class SessionCoursesRepository extends ChangeNotifier {
   Future<AccountsResult<EntitlementResponse>?> entitlement(int courseId) =>
       readProtected(CoursesRequests.entitlement(courseId));
 
-  Future<AccountsResult<T>?> readProtected<T>(CoursesRequest<T> request) {
+  Future<AccountsResult<T>?> readProtected<T>(
+    CoursesRequest<T> request, {
+    bool reportDependencyFailure = true,
+  }) {
     if (!request.operation.requiresActor || request.operation.isWrite) {
       throw ArgumentError('Expected an authenticated read.');
     }
-    return _singleFlight(request);
+    return _singleFlight(
+      request,
+      reportDependencyFailure: reportDependencyFailure,
+    );
   }
+
+  Future<AccountsResult<ProtectedLessonResponse>?> readVideoEligibility(
+    int courseId,
+    int lessonId,
+  ) => _singleFlight(
+    CoursesRequests.localReadingLesson(courseId, lessonId),
+    reportDependencyFailure: false,
+  );
 
   Future<AccountsResult<T>?> readProtectedReading<T>(
     CoursesRequest<T> request,
@@ -176,6 +237,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
     CoursesRequest<T> request, {
     ProtectedReadingRequest? reading,
     String? imageKey,
+    bool reportDependencyFailure = true,
   }) {
     final scope = session.accountScope;
     if (_disposed ||
@@ -190,6 +252,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
       T,
       reading != null,
       imageKey,
+      reportDependencyFailure,
     );
     if (_reads[key] case final pending?) {
       return pending as Future<AccountsResult<T>?>;
@@ -201,6 +264,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
           (token) =>
               _read(request, token, reading: reading, imageKey: imageKey),
           onVerified: () => verified = session.authorizationContext,
+          reportDependencyFailure: reportDependencyFailure,
         )
         .then(
           (result) =>
@@ -220,6 +284,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
     final authorization = session.authorizationContext;
     if (_authorization == authorization) return;
     _authorization = authorization;
+    _nativeCurricula.clear();
     invalidateLearning();
   }
 
@@ -234,6 +299,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
     _disposed = true;
     session.removeListener(_sessionChanged);
     _reads.clear();
+    _nativeCurricula.clear();
     _learningFlights.clear();
     invalidateLearning();
     super.dispose();
@@ -248,7 +314,31 @@ final class SessionCoursesRepository extends ChangeNotifier {
         accountOutsideLearningScope ||
         session.authorizationContext == null)
       return Future.value(null);
-    return session.writeWithSession((token) => _read(request, token));
+    return session.writeWithSession(
+      (token) => _read(request, token),
+      reportDependencyFailure:
+          request.operation != CoursesOperation.completeLesson,
+    );
+  }
+
+  Uri videoPlayerPage(int lessonId) =>
+      CoursesRequests.videoPlayerPage(Uri.parse(origin.origin), lessonId);
+
+  Future<AccountsResult<VideoGrant>?> issueVideoGrant(int lessonId) {
+    if (_disposed ||
+        accountOutsideLearningScope ||
+        session.authorizationContext == null) {
+      return Future.value(null);
+    }
+    final request = CoursesRequests.issueVideoGrant(
+      Uri.parse(origin.origin),
+      lessonId,
+      _clock(),
+    );
+    return session.writeWithSession(
+      (token) => _read(request, token),
+      reportDependencyFailure: false,
+    );
   }
 
   Future<AccountsResult<T>> _read<T>(
@@ -306,6 +396,13 @@ final class SessionCoursesRepository extends ChangeNotifier {
     );
   }
 }
+
+bool isTemporaryCoursesFailure(AccountsResult<Object?>? result) =>
+    switch (result?.status) {
+      0 || 429 => true,
+      final int status when status >= 500 && status <= 599 => true,
+      _ => false,
+    };
 
 AccountsResult<T> courseSessionResult<T>(CoursesResult<T> result) =>
     switch (result) {

@@ -82,6 +82,8 @@ final class ProtectedReadingRepository {
       lesson.richContent != null &&
       identical(_grants[lesson.id], lesson.richContent);
 
+  bool hasReadingAccess(ProtectedLessonResponse lesson) => _authorized(lesson);
+
   void _updateGrant(int id, ProtectedRichContent? next) {
     if (next == null) {
       _grants.remove(id);
@@ -159,10 +161,11 @@ final class ProtectedReadingRepository {
         transport,
         imageKey: key.metadata.key,
       );
-      if (!isPending() ||
-          !_imageAllowed(key, scope) ||
-          result is! AccountsSuccess<ProtectedReadingImage>)
-        return null;
+      if (!isPending() || !_imageAllowed(key, scope)) return null;
+      if (result?.status == 403 || result?.status == 404) {
+        invalidateLesson(key.lesson);
+      }
+      if (result is! AccountsSuccess<ProtectedReadingImage>) return null;
       final image = result.data;
       if (!await _matchesDimensions(image) ||
           !isPending() ||
@@ -231,6 +234,18 @@ final class ProtectedReadingRepository {
   }
 
   void invalidate() => _clearRichReading();
+
+  void releaseLesson(ProtectedLessonResponse lesson) {
+    if (lesson.richContent != null &&
+        identical(_grants[lesson.id], lesson.richContent)) {
+      _updateGrant(lesson.id, null);
+    }
+  }
+
+  void invalidateLesson(int id) {
+    _updateGrant(id, null);
+    _offsets.remove(id);
+  }
 
   void dispose() {
     if (_disposed) return;

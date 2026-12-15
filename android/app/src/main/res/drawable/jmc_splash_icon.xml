@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Keep the wordmark and approved Hindi tagline in the system icon's safe
+     area. The tagline artwork uses the existing Noto Sans Devanagari fallback. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:paddingMode="stack">
+    <item android:gravity="fill">
+        <inset android:insetLeft="24%" android:insetRight="24%"
+            android:insetTop="30%" android:insetBottom="42%">
+            <bitmap android:src="@drawable/jmc_launch_logo" android:gravity="fill" />
+        </inset>
+    </item>
+    <item android:gravity="fill">
+        <inset android:insetLeft="24%" android:insetRight="24%"
+            android:insetTop="59%" android:insetBottom="31%">
+            <bitmap android:src="@drawable/jmc_launch_tagline" android:gravity="fill" />
+        </inset>
+    </item>
+</layer-list>

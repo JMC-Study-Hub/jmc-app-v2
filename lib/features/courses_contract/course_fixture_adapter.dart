@@ -4,6 +4,8 @@ import '../../shared/protected_reading_format.dart';
 import 'protected_rich_reading.dart';
 
 import 'course_responses.dart';
+import 'quiz_overview.dart';
+import 'video_grant.dart';
 
 final class CoursesIdentityMismatch extends FormatException {
   const CoursesIdentityMismatch(this.field)
@@ -77,6 +79,21 @@ class CoursesFixtureAdapter {
   final CoursesFixtureResponse? _fixture;
   final Object? _decoded;
   final int? _status;
+
+  CoursesResult<VideoGrant> videoGrant(Uri playerPage, DateTime requestedAt) =>
+      _parse((fields) {
+        final grant = VideoGrant.parse(
+          token: fields.read<String>('grant'),
+          expiresIn: fields.read<int>('expires_in'),
+          playerUrl: fields.read<String>('player_url'),
+          method: fields.read<String>('method'),
+          contentType: fields.read<String>('content_type'),
+          playerPage: playerPage,
+          requestedAt: requestedAt,
+        );
+        fields.check();
+        return grant;
+      });
 
   /// Reads a documented error without decoding a success DTO.
   CoursesFailure<Never> failure() =>
@@ -280,6 +297,7 @@ class CoursesFixtureAdapter {
       richContent: format == protectedReadingFormat
           ? ProtectedRichContent(images)
           : null,
+      videoPlayback: _videoPlayback(data),
     );
   });
 
@@ -307,6 +325,9 @@ class CoursesFixtureAdapter {
       canComplete: data.read<bool>('can_complete'),
       progress: _localProgress(data.object('progress')),
     );
+    if (confirmedWrite && data.has('already_completed')) {
+      data.read<bool>('already_completed');
+    }
     if ((result.completed && result.canComplete) ||
         (confirmedWrite && !result.completed)) {
       throw const FormatException('Contradictory native completion');
@@ -337,6 +358,71 @@ class CoursesFixtureAdapter {
       expectedCandidateCounts: countsAreCandidates,
     ),
   );
+
+  CoursesResult<QuizOverview> quizOverview({
+    required int courseId,
+    required int quizId,
+  }) => _parse((data) {
+    data.fixed('mode', 'read_only', true);
+    final settings = data.object('settings');
+    settings.fixed('answer_reveal', false, true);
+    final questionCount = settings.read<int>('question_count');
+    final totalMarks = settings.finiteNumber('total_marks');
+    final duration = settings.read<int>('time_limit_seconds');
+    final passingGrade = settings.finiteNumber('passing_grade');
+    final limit = settings.read<int>('attempt_limit');
+    settings.check();
+    final types = data.object('question_types');
+    final counts = <QuizQuestionKind, int>{};
+    for (final (wire, kind) in const [
+      ('single_choice', QuizQuestionKind.singleChoice),
+      ('multiple_choice', QuizQuestionKind.multipleChoice),
+      ('matching', QuizQuestionKind.matching),
+      ('ordering', QuizQuestionKind.ordering),
+    ]) {
+      if (types.has(wire)) counts[kind] = types.read<int>(wire);
+    }
+    types.check();
+    final used = data.read<int>('attempts_used');
+    final remaining = data.read<int>('attempts_remaining');
+    final active = data.read<bool>('active_attempt_exists');
+    final history = data.list('attempt_history', _quizAttempt);
+    final activeCount = history.where((attempt) => attempt.active).length;
+    final title = data.read<String>('title').trim();
+    if (title.isEmpty ||
+        questionCount <= 0 ||
+        totalMarks <= 0 ||
+        duration <= 0 ||
+        passingGrade < 0 ||
+        passingGrade > 100 ||
+        limit <= 0 ||
+        counts.values.any((count) => count <= 0) ||
+        counts.values.fold<int>(0, (sum, count) => sum + count) !=
+            questionCount ||
+        used < 0 ||
+        remaining < 0 ||
+        used + remaining != limit ||
+        used != history.length ||
+        history.map((attempt) => attempt.id).toSet().length != history.length ||
+        activeCount != (active ? 1 : 0)) {
+      throw const FormatException('Invalid read-only quiz overview');
+    }
+    return (
+      id: data.matchId('quiz_id', quizId),
+      courseId: data.matchId('course_id', courseId),
+      title: title,
+      questionCount: questionCount,
+      totalMarks: totalMarks,
+      timeLimitSeconds: duration,
+      passingGrade: passingGrade,
+      attemptLimit: limit,
+      attemptsRemaining: remaining,
+      questionTypes: Map.unmodifiable(counts),
+      activeAttemptExists: active,
+      canStart: data.fixed('can_start', false, false),
+      canSubmit: data.fixed('can_submit', false, false),
+    );
+  });
 
   CoursesResult<PublicCatalogueResponse> publicCatalogue({
     required int page,
@@ -383,13 +469,19 @@ class CoursesFixtureAdapter {
   CoursesResult<LessonCompletionResponse> completeLesson({
     required int courseId,
     required int lessonId,
-  }) => _parse(
-    (data) => (
-      lessonId: data.matchId('lesson_id', lessonId),
+  }) => _parse((data) {
+    final native = data.has('id');
+    final result = (
+      lessonId: data.matchId(native ? 'id' : 'lesson_id', lessonId),
       courseId: data.matchId('course_id', courseId),
       completed: data.fixed('completed', true, true),
-    ),
-  );
+    );
+    if (native) {
+      data.read<bool>('already_completed');
+      _localProgress(data.object('progress'));
+    }
+    return result;
+  });
 
   CoursesResult<CourseCompletionStatus> completion({required int courseId}) =>
       _parse((data) {
@@ -431,6 +523,7 @@ class CoursesFixtureAdapter {
       contentHtml: data.read<String>('content_html'),
       completed: data.read<bool>('completed'),
       richContent: null,
+      videoPlayback: _videoPlayback(data),
     ),
   );
 
@@ -476,6 +569,23 @@ CourseTerm _term(_Fields fields) => (
   name: fields.read<String>('name'),
   slug: fields.read<String>('slug'),
 );
+
+({int id, bool active}) _quizAttempt(_Fields fields) {
+  final id = fields.id('attempt_id');
+  final status = fields.read<String>('status');
+  if (status == 'attempt_started') return (id: id, active: true);
+  final result = fields.read<String?>('result');
+  fields.finiteNumber('total_marks');
+  fields.finiteNumber('earned_marks');
+  if (!(switch (status) {
+    'attempt_ended' => const {'pass', 'fail', 'pending'}.contains(result),
+    'attempt_timeout' || 'review_required' => result == null,
+    _ => false,
+  })) {
+    throw const FormatException('Invalid read-only quiz attempt');
+  }
+  return (id: id, active: false);
+}
 
 LearningCourseCard _learningCard(_Fields fields) {
   // LocalWP 0.3.2-local.10 supplies a classification alongside the
@@ -534,6 +644,7 @@ CurriculumItem _curriculumItem(_Fields fields) {
     type: _itemType(fields),
     accessible: fields.read<bool>('accessible'),
     reason: fields.read<String?>('reason'),
+    unlockMessage: null,
     mobileAvailable: fields.read<bool>('mobile_available'),
     completed: fields.read<bool?>('completed'),
   );
@@ -552,6 +663,9 @@ CurriculumItem _localCurriculumItem(_Fields fields, int topicId) {
   final access = fields.read<String>('access');
   final completed = fields.read<bool?>('completed');
   final lessonType = fields.read<String?>('lesson_type');
+  final unlockMessage = fields.has('unlock_message')
+      ? fields.read<String?>('unlock_message')?.trim()
+      : null;
   return (
     id: fields.id('id'),
     topicId: topicId,
@@ -559,9 +673,57 @@ CurriculumItem _localCurriculumItem(_Fields fields, int topicId) {
     type: type,
     accessible: access == 'available',
     reason: access == 'locked' ? 'CONTENT_LOCKED' : null,
+    unlockMessage: access == 'locked' && unlockMessage?.isNotEmpty == true
+        ? unlockMessage
+        : null,
     mobileAvailable: type == CourseItemType.lesson && lessonType == 'reading',
     completed: completed,
   );
+}
+
+VideoPlaybackEligibility? _videoPlayback(_Fields data) {
+  if (!data.has('video_playback')) return null;
+  try {
+    return data.nullableObject('video_playback', (video) {
+      final hasVideo = video.read<bool?>('has_video');
+      final hasSupportedVideo = video.read<bool?>('has_supported_video');
+      final eligible = video.read<bool>('eligible');
+      final available = video.read<bool>('service_available');
+      final service = video.read<String>('service_status');
+      video.fixed('lesson_access', 'available', true);
+      video.fixed('content_drip_locked', false, true);
+      final canPlay = video.read<bool>('can_play');
+      final reason = video.read<String?>('reason_code');
+      final knownReason = switch (reason) {
+        null => canPlay,
+        'NO_VIDEO' =>
+          hasVideo == false && hasSupportedVideo == false && !eligible,
+        'VIDEO_UNSUPPORTED' =>
+          hasVideo == true && hasSupportedVideo == false && !eligible,
+        'VIDEO_ACCESS_DENIED' =>
+          hasVideo == true && hasSupportedVideo == true && !eligible,
+        'VIDEO_SERVICE_DISABLED' => eligible && service == 'disabled',
+        'VIDEO_SERVICE_UNAVAILABLE' => eligible && service == 'unavailable',
+        'VIDEO_ELIGIBILITY_UNAVAILABLE' => !eligible,
+        _ => false,
+      };
+      if (!knownReason ||
+          !const {'available', 'disabled', 'unavailable'}.contains(service) ||
+          available != (service == 'available') ||
+          (eligible && (hasVideo != true || hasSupportedVideo != true)) ||
+          canPlay != (eligible && available) ||
+          canPlay != (reason == null)) {
+        throw const FormatException('Invalid video eligibility');
+      }
+      return (
+        canPlay: canPlay,
+        hasVideo: hasVideo,
+        hasSupportedVideo: hasSupportedVideo,
+      );
+    });
+  } on FormatException {
+    return null;
+  }
 }
 
 LearningProgress _localProgress(_Fields fields) {

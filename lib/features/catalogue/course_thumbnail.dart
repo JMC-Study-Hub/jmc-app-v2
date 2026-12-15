@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'course.dart';
 import 'guest_thumbnail_cache.dart';
 
+final _thumbnailManifests = Expando<Future<AssetManifest>>();
+
 class CourseThumbnailScope extends InheritedWidget {
   const CourseThumbnailScope({
     super.key,
@@ -25,26 +27,44 @@ class CourseThumbnailScope extends InheritedWidget {
 class CourseThumbnail extends StatelessWidget {
   const CourseThumbnail({
     super.key,
-    required this.course,
+    required Course? course,
     required this.placeholder,
-  });
+    this.fit = BoxFit.contain,
+  }) : _course = course,
+       _id = null,
+       _url = null;
 
-  final Course? course;
+  const CourseThumbnail.fromListing({
+    super.key,
+    required int courseId,
+    required String? thumbnailUrl,
+    required this.placeholder,
+    this.fit = BoxFit.contain,
+  }) : _course = null,
+       _id = courseId,
+       _url = thumbnailUrl;
+
+  final Course? _course;
+  final int? _id;
+  final String? _url;
   final Widget placeholder;
+  final BoxFit fit;
 
   @override
   Widget build(BuildContext context) {
-    final course = this.course;
-    final url = verifiedCatalogueThumbnail(course?.thumbnailUrl?.toString());
-    if (course == null || url == null) return placeholder;
+    final id = _course?.id ?? _id;
+    final url = verifiedCatalogueThumbnail(
+      _course?.thumbnailUrl?.toString() ?? _url,
+    );
+    if (id == null || url == null) return placeholder;
 
     // A bundled asset mirrors its reviewed upload path under the course ID.
     final uploadPath = url.pathSegments.skip(2).join('/');
-    final asset = 'assets/catalogue/thumbnails/${course.id}/$uploadPath';
+    final asset = 'assets/catalogue/thumbnails/$id/$uploadPath';
     final bundle = DefaultAssetBundle.of(context);
     final cache = CourseThumbnailScope.of(context);
     return FutureBuilder<AssetManifest>(
-      future: AssetManifest.loadFromAssetBundle(bundle),
+      future: _thumbnailManifests[bundle] ??= AssetManifest.loadFromAssetBundle(bundle),
       builder: (context, snapshot) {
         final remote = cache == null
             ? placeholder
@@ -52,6 +72,7 @@ class CourseThumbnail extends StatelessWidget {
                 cache: cache,
                 url: url,
                 placeholder: placeholder,
+                fit: fit,
               );
         if (snapshot.data?.getAssetVariants(asset) == null) {
           return snapshot.connectionState == ConnectionState.done
@@ -61,7 +82,7 @@ class CourseThumbnail extends StatelessWidget {
         return Image.asset(
           asset,
           bundle: bundle,
-          fit: BoxFit.contain,
+          fit: fit,
           excludeFromSemantics: true,
           errorBuilder: (_, _, _) => remote,
         );
@@ -75,11 +96,13 @@ class _PublicThumbnail extends StatefulWidget {
     required this.cache,
     required this.url,
     required this.placeholder,
+    required this.fit,
   });
 
   final GuestThumbnailCache cache;
   final Uri url;
   final Widget placeholder;
+  final BoxFit fit;
 
   @override
   State<_PublicThumbnail> createState() => _PublicThumbnailState();
@@ -105,7 +128,7 @@ class _PublicThumbnailState extends State<_PublicThumbnail> {
         return Image.memory(
           bytes,
           cacheWidth: 640,
-          fit: BoxFit.contain,
+          fit: widget.fit,
           excludeFromSemantics: true,
           errorBuilder: (_, _, _) => widget.placeholder,
         );
@@ -113,4 +136,60 @@ class _PublicThumbnailState extends State<_PublicThumbnail> {
       return widget.placeholder;
     },
   );
+}
+
+class CourseFeaturedImage extends StatelessWidget {
+  const CourseFeaturedImage({
+    super.key,
+    required this.course,
+    this.fit = BoxFit.contain,
+    this.rounded = true,
+  }) : courseId = null,
+       thumbnailUrl = null;
+
+  const CourseFeaturedImage.fromListing({
+    super.key,
+    required this.courseId,
+    required this.thumbnailUrl,
+    this.fit = BoxFit.contain,
+    this.rounded = true,
+  }) : course = null;
+
+  final Course? course;
+  final int? courseId;
+  final String? thumbnailUrl;
+  final BoxFit fit;
+  final bool rounded;
+
+  @override
+  Widget build(BuildContext context) {
+    const placeholder = Center(
+      child: Icon(
+        Icons.image_not_supported_outlined,
+        semanticLabel: 'Course image placeholder',
+      ),
+    );
+    final image = AspectRatio(
+      aspectRatio: 16 / 9,
+      child: ColoredBox(
+        color: Theme.of(context).colorScheme.surfaceContainerLow,
+        child: switch (courseId) {
+          final id? => CourseThumbnail.fromListing(
+            courseId: id,
+            thumbnailUrl: thumbnailUrl,
+            fit: fit,
+            placeholder: placeholder,
+          ),
+          null => CourseThumbnail(
+            course: course,
+            fit: fit,
+            placeholder: placeholder,
+          ),
+        },
+      ),
+    );
+    return rounded
+        ? ClipRRect(borderRadius: BorderRadius.circular(14), child: image)
+        : image;
+  }
 }

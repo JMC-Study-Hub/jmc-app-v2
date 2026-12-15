@@ -11,7 +11,9 @@ import 'package:jmc_app_v2/features/accounts_local/controlled_accounts_repositor
 import 'package:jmc_app_v2/features/accounts_session/connected_learner.dart';
 import 'package:jmc_app_v2/features/accounts_session/fixture_session_controller.dart';
 import 'package:jmc_app_v2/features/auth/auth_presentation.dart';
+import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/courses_repository/session_courses_repository.dart';
+import 'package:jmc_app_v2/main.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as fixture;
@@ -144,6 +146,51 @@ Finder _field(String label) => find.byWidgetPredicate(
 );
 
 void main() {
+  testWidgets(
+    'guest header and My Learning offer only authorized native registration',
+    (tester) async {
+      for (final enabled in [false, true]) {
+        final fixture = _LocalLifecycle(enabled: enabled);
+        await tester.pumpWidget(
+          JmcApp.guestDemo(
+            repository: const FixtureCourseRepository(),
+            connectedLearner: fixture.learner,
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(NavigationDestination, 'My Learning'),
+        );
+        await tester.pumpAndSettle();
+        final create = find.widgetWithText(OutlinedButton, 'Create account');
+        expect(create, enabled ? findsOneWidget : findsNothing);
+        await tester.tap(find.byTooltip('Profile menu'));
+        await tester.pumpAndSettle();
+        final signUp = find.widgetWithText(
+          PopupMenuItem<VoidCallback>,
+          'Sign up',
+        );
+        expect(signUp, enabled ? findsOneWidget : findsNothing);
+        if (enabled) {
+          await tester.tap(signUp);
+          await tester.pumpAndSettle();
+          expect(find.widgetWithText(AppBar, 'Registration'), findsOneWidget);
+          expect(
+            find.widgetWithText(FilledButton, 'Create account'),
+            findsOneWidget,
+          );
+          expect(fixture.registrations, 0);
+          await tester.pageBack();
+          await tester.pumpAndSettle();
+          await tester.tap(create);
+          await tester.pumpAndSettle();
+          expect(find.widgetWithText(AppBar, 'Registration'), findsOneWidget);
+        }
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.pumpAndSettle();
+      }
+    },
+  );
   for (final (verify, duplicate) in [
     (false, false),
     (true, false),

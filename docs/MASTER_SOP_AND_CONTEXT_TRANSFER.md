@@ -1,5 +1,7 @@
 # JMC APP DEVELOPMENT — V2: Master SOP and context transfer
 
+For the current Flutter baseline, acceptance evidence and recovery procedure, see the [Flutter Master SOP and Context Transfer, 15 December 2026](05-implementation/FLUTTER_MASTER_SOP_AND_CONTEXT_TRANSFER_2026-12-15.md).
+
 ## Current handoff — P1.DOC-01, 28 November 2026
 
 Phase 0 completed on 27 November 2026 per the project handoff. The local Phase 0 documentation closeout is `c4ca887`, which matched the local `origin/main` tracking ref at consolidation. The `d82e9b8` references below describe the earlier CP-014 snapshot. CP-015 is referenced in the handoff, but its text was not found in the available local records. Its contents remain unknown.

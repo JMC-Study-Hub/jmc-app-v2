@@ -23,17 +23,20 @@ import 'features/catalogue/local_entitlement_panel.dart';
 import 'features/catalogue/local_public_catalogue_page.dart';
 import 'features/student_resources/resource_page.dart';
 import 'features/courses_contract/course_requests.dart';
-import 'features/courses_repository/session_courses_repository.dart';
 import 'features/courses_repository/local_learning_repository.dart';
+import 'features/courses_repository/local_quiz_repository.dart';
+import 'features/courses_repository/local_progress_readiness.dart';
 import 'main.dart' show buildJmcApplication;
 import 'main_authenticated.dart' show buildAuthenticatedApplication;
 import 'shared/debug_local_https_transport.dart';
 import 'shared/recovery_status.dart';
 
-// December 10 LocalWP handoff. Runtime bootstrap still controls access.
+// Controlled LocalWP handoffs. Runtime bootstrap still controls access.
 const _acceptedLifecycle = {
   AccountLifecycle.registration,
   AccountLifecycle.passwordRecovery,
+  AccountLifecycle.profile,
+  AccountLifecycle.passwordChange,
 };
 
 Future<void> main() async {
@@ -56,6 +59,7 @@ Future<void> main() async {
     );
     const completionEnabled = bool.fromEnvironment('JMC_LOCAL_COMPLETION');
     const richReading = bool.fromEnvironment('JMC_LOCAL_RICH_READING');
+    const videoEnabled = bool.fromEnvironment('JMC_LOCAL_VIDEO');
     final authorizedPaths = switch (check) {
       'accounts' => LocalAccountsClient.authorizedPaths,
       'courses' => LocalCourseClient.authorizedPaths,
@@ -78,7 +82,12 @@ Future<void> main() async {
               ),
               LocalPublicCataloguePage.route,
               LocalCourseEntitlement.route,
-              ...localProtectedLearningRoutes(completion: completionEnabled),
+              if (check == 'unified') LocalQuizRepository.overviewRoute,
+              ...localProtectedLearningRoutes(
+                completion: completionEnabled,
+                video: check == 'unified' && videoEnabled,
+                progressAcceptance: check == 'unified',
+              ),
               for (var page = 1; page <= 500; page++)
                 (
                   path: CoursesRequests.learning().route,
@@ -106,23 +115,39 @@ Future<void> main() async {
           origin: origin,
         ),
       );
-      final courses = SessionCoursesRepository(
+      final courses = controlledLocalCourses(
         session: session,
-        origin: origin,
         request: transport.requestResponse,
-        allowsStudent: approvedLocalStudents.containsValue,
       );
+      if (const bool.fromEnvironment('JMC_LOCAL_PROGRESS_READINESS')) {
+        registerLocalProgressReadiness(
+          courses,
+          richReading ? transport.getProtectedReading : null,
+        );
+      }
       runApp(
         buildAuthenticatedApplication(
           ConnectedLearner(
             accounts: accounts,
             session: session,
             courses: courses,
+            localQuiz: LocalQuizRepository(
+              session: session,
+              request: transport.requestResponse,
+            ),
             localLearning: LocalLearningRepository(
               courses,
               completionEnabled: completionEnabled,
+              videoEnabled: videoEnabled,
               richReading: richReading ? transport.getProtectedReading : null,
             ),
+            additionalLocalLearning: [
+              LocalLearningRepository.progressAcceptance(
+                courses,
+                completionEnabled: completionEnabled,
+                richReading: richReading ? transport.getProtectedReading : null,
+              ),
+            ],
             bootstrap: () async {
               await transport.verifyHttps();
               final response = await accounts.send(
@@ -135,6 +160,7 @@ Future<void> main() async {
             },
             validateIdentifier: accounts.validateIdentifier,
             acceptedLifecycle: _acceptedLifecycle,
+            accountMutationStudent: approvedLocalAccountMutationStudent,
           ),
         ),
       );
@@ -169,9 +195,8 @@ Future<void> main() async {
             ),
             verifyHttps: transport.verifyHttps,
             openEntitlementCourse: coursePage,
-            learningRepository: (session) => SessionCoursesRepository(
+            learningRepository: (session) => controlledLocalCourses(
               session: session,
-              origin: Uri.https(localCoursesHost, ''),
               request: transport.requestResponse,
             ),
             protectedLearning: (repository) => LocalLearningRepository(

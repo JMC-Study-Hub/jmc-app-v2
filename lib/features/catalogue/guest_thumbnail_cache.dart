@@ -4,6 +4,22 @@ import 'dart:typed_data';
 import '../../shared/json_client.dart';
 import 'course.dart';
 
+Uri? verifiedAuthorAvatar(Object? value) {
+  if (verifiedCatalogueThumbnail(value) case final image?) return image;
+  final uri = value is String ? Uri.tryParse(value) : null;
+  if (uri == null ||
+      uri.scheme != 'https' ||
+      uri.authority.contains('@') ||
+      uri.host != 'secure.gravatar.com' ||
+      uri.port != 443 ||
+      uri.hasFragment ||
+      !RegExp(r'^/avatar/(?:[a-f0-9]{32}|[a-f0-9]{64})$').hasMatch(uri.path)) {
+    return null;
+  }
+  // Request no placeholder. A missing Gravatar should leave the byline alone.
+  return Uri.https(uri.host, uri.path, {'s': '96', 'd': '404', 'r': 'g'});
+}
+
 /// Stores bounded, public image responses in the demo's private cache.
 final class GuestThumbnailCache {
   GuestThumbnailCache({
@@ -26,21 +42,35 @@ final class GuestThumbnailCache {
   Future<Uint8List?> load(Uri url) {
     final verified = verifiedCatalogueThumbnail(url.toString());
     if (verified == null) return Future.value(null);
+    final path = verified.pathSegments
+        .skip(2)
+        .map(Uri.encodeComponent)
+        .join('/');
+    return _cached(verified, 'thumbnails/$path');
+  }
+
+  Future<Uint8List?> loadAuthorAvatar(Uri url) {
+    final verified = verifiedAuthorAvatar(url.toString());
+    if (verified == null) return Future.value(null);
+    if (verified.host == 'jmcstudyhub.com') return load(verified);
+    return _cached(verified, 'author-avatars/${verified.pathSegments.last}');
+  }
+
+  Future<Uint8List?> _cached(Uri verified, String path) {
     return _inFlight.putIfAbsent(
       verified,
-      () => _load(verified).whenComplete(() {
+      () => _load(verified, path).whenComplete(() {
         _inFlight.remove(verified);
       }),
     );
   }
 
-  Future<Uint8List?> _load(Uri url) async {
+  Future<Uint8List?> _load(Uri url, String path) async {
     File? target;
     Uint8List? stale;
     try {
-      final path = url.pathSegments.skip(2).map(Uri.encodeComponent).join('/');
       final directory = await _directory();
-      target = File('${directory.path}/thumbnails/$path');
+      target = File('${directory.path}/$path');
       final stat = await target.stat();
       if (stat.type == FileSystemEntityType.file &&
           stat.size > 0 &&

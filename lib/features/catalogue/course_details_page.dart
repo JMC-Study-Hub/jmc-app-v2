@@ -69,23 +69,7 @@ class CourseDetailsPage extends StatelessWidget {
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            Container(
-              height: 144,
-              alignment: Alignment.center,
-              decoration: BoxDecoration(
-                color: theme.colorScheme.secondaryContainer,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: CourseThumbnail(
-                course: showPublicThumbnail ? course : null,
-                placeholder: Icon(
-                  Icons.image_not_supported_outlined,
-                  size: 40,
-                  color: theme.colorScheme.onSecondaryContainer,
-                  semanticLabel: 'Course image placeholder',
-                ),
-              ),
-            ),
+            CourseFeaturedImage(course: showPublicThumbnail ? course : null),
             const SizedBox(height: 16),
             if (details != null) ...[
               Text(
@@ -111,45 +95,55 @@ class CourseDetailsPage extends StatelessWidget {
               Text(courseRatingLabel(rating)),
             const SizedBox(height: 16),
             if ((paid || publicDetails?.paid == true) && fixtureAccess == null)
-              const Padding(
-                padding: EdgeInsets.only(bottom: 16),
-                child: Text(websitePurchaseInformation),
+              const _DetailSection(
+                title: 'Course access information',
+                icon: Icons.lock_outline,
+                children: [Text(websitePurchaseInformation)],
               ),
-            if (categories.isNotEmpty || !guestDemo) ...[
-              Text('Categories', style: theme.textTheme.titleMedium),
-              Text(
-                categories.isEmpty
-                    ? 'No categories available.'
-                    : categories.join(', '),
+            if (categories.isNotEmpty || !guestDemo)
+              _DetailSection(
+                title: 'Categories',
+                icon: Icons.category_outlined,
+                children: [
+                  if (categories.isEmpty)
+                    const Text('No categories available.')
+                  else
+                    _TermChips(labels: categories),
+                ],
               ),
-            ],
-            if (tags.isNotEmpty || !guestDemo) ...[
-              const SizedBox(height: 12),
-              Text('Tags', style: theme.textTheme.titleMedium),
-              Text(tags.isEmpty ? 'No tags available.' : tags.join(', ')),
-            ],
-            if (syntheticMetadata case final metadata?)
-              _SupplementalMetadata(metadata: metadata, synthetic: true),
             if (wordpressDescription case final description?)
               FutureBuilder<WordPressCourseDescription?>(
                 future: description,
                 builder: (context, snapshot) {
                   final markup = snapshot.data?.publicHtml;
                   if (markup == null) return const SizedBox.shrink();
-                  return Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      const SizedBox(height: 16),
-                      Text(
-                        'Course description',
-                        style: theme.textTheme.titleMedium,
-                      ),
-                      const SizedBox(height: 4),
-                      PublicCourseHtml(markup: markup),
-                    ],
+                  return _DetailSection(
+                    title: 'Course description',
+                    icon: Icons.description_outlined,
+                    children: [PublicCourseHtml(markup: markup)],
                   );
                 },
               ),
+            if (publicDetails?.description case final description?)
+              _DetailSection(
+                title: 'Course description',
+                icon: Icons.description_outlined,
+                children: [Text(description)],
+              )
+            else if (!guestDemo && wordpressDescription == null)
+              _DetailSection(
+                title: 'Course description',
+                icon: Icons.description_outlined,
+                children: [
+                  Text(
+                    local
+                        ? 'Course description is unavailable.'
+                        : 'Description is unavailable in the catalogue.',
+                  ),
+                ],
+              ),
+            if (syntheticMetadata case final metadata?)
+              _SupplementalMetadata(metadata: metadata, synthetic: true),
             if (nativeMetadata case final metadata?)
               FutureBuilder<CourseDetailsMetadata?>(
                 future: metadata,
@@ -157,17 +151,17 @@ class CourseDetailsPage extends StatelessWidget {
                     ? const SizedBox.shrink()
                     : _SupplementalMetadata(metadata: snapshot.requireData!),
               ),
-            if (publicDetails?.description case final description?) ...[
-              const SizedBox(height: 16),
-              Text(description),
-            ] else if (!guestDemo) ...[
-              const SizedBox(height: 16),
-              Text(
-                local
-                    ? 'Course description is unavailable.'
-                    : 'Description is unavailable in the catalogue.',
+            if (tags.isNotEmpty || !guestDemo)
+              _DetailSection(
+                title: 'Tags',
+                icon: Icons.sell_outlined,
+                children: [
+                  if (tags.isEmpty)
+                    const Text('No tags available.')
+                  else
+                    _TermChips(labels: tags),
+                ],
               ),
-            ],
             if (publicDetails != null &&
                 publicDetails.advertisedPreviews.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -176,8 +170,11 @@ class CourseDetailsPage extends StatelessWidget {
               for (final title in publicDetails.advertisedPreviews) Text(title),
             ],
             if (fixtureAccess != null) ...[
-              const SizedBox(height: 16),
-              fixtureAccess!,
+              _DetailSection(
+                title: 'Access',
+                icon: Icons.lock_outline,
+                children: [fixtureAccess!],
+              ),
             ],
             if (!guestDemo || outline != null || curriculum.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -204,6 +201,67 @@ class CourseDetailsPage extends StatelessWidget {
       .toList();
 }
 
+class _DetailSection extends StatelessWidget {
+  const _DetailSection({
+    required this.title,
+    required this.icon,
+    required this.children,
+  });
+
+  final String title;
+  final IconData icon;
+  final List<Widget> children;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Row(
+              children: [
+                Icon(icon, size: 20, color: theme.colorScheme.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Semantics(
+                    header: true,
+                    child: Text(title, style: theme.textTheme.titleMedium),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 10),
+            ...children,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _TermChips extends StatelessWidget {
+  const _TermChips({required this.labels});
+
+  final List<String> labels;
+
+  @override
+  Widget build(BuildContext context) => Wrap(
+    spacing: 8,
+    runSpacing: 4,
+    children: [
+      for (final label in labels)
+        Chip(
+          label: Text(label),
+          backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+        ),
+    ],
+  );
+}
+
 class _SupplementalMetadata extends StatelessWidget {
   const _SupplementalMetadata({required this.metadata, this.synthetic = false});
 
@@ -213,24 +271,34 @@ class _SupplementalMetadata extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final sections = [
-      if (metadata.duration case final duration?) ('Duration', [duration]),
-      if (metadata.level case final level?) ('Course level', [level]),
-      (synthetic ? 'Benefits' : 'What you will learn', metadata.benefits),
+      if (metadata.duration case final duration?)
+        ('Duration', Icons.schedule, [duration]),
+      if (metadata.level case final level?)
+        ('Course level', Icons.bar_chart, [level]),
+      (
+        synthetic ? 'Benefits' : 'What you will learn',
+        Icons.check_circle_outline,
+        metadata.benefits,
+      ),
       (
         synthetic ? 'Requirements' : 'Course requirements',
+        Icons.checklist,
         metadata.requirements,
       ),
       (
         synthetic ? 'Target audience' : 'Who this course is for',
+        Icons.groups_outlined,
         metadata.targetAudience,
       ),
       (
         synthetic ? 'Materials' : 'Study materials included',
+        Icons.menu_book_outlined,
         metadata.materials,
       ),
       if (metadata.priceType case final type?)
         (
           'Course access information',
+          Icons.lock_outline,
           [
             switch (type) {
               NativeCoursePriceType.free => 'Free course',
@@ -238,7 +306,7 @@ class _SupplementalMetadata extends StatelessWidget {
             },
           ],
         ),
-    ].where((section) => section.$2.isNotEmpty).toList();
+    ].where((section) => section.$3.isNotEmpty).toList();
     if (sections.isEmpty) return const SizedBox.shrink();
     final theme = Theme.of(context);
     return Column(
@@ -248,11 +316,18 @@ class _SupplementalMetadata extends StatelessWidget {
           const SizedBox(height: 16),
           Text('Synthetic fixture metadata', style: theme.textTheme.labelLarge),
         ],
-        for (final (label, values) in sections) ...[
-          const SizedBox(height: 12),
-          Text(label, style: theme.textTheme.titleMedium),
-          for (final value in values) Text(value),
-        ],
+        for (final (label, icon, values) in sections)
+          _DetailSection(
+            title: label,
+            icon: icon,
+            children: [
+              for (final (index, value) in values.indexed)
+                Padding(
+                  padding: EdgeInsets.only(top: index == 0 ? 0 : 6),
+                  child: Text(value),
+                ),
+            ],
+          ),
       ],
     );
   }

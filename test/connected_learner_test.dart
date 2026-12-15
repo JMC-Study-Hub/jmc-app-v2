@@ -4,21 +4,26 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_endpoints.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_requests.dart';
 import 'package:jmc_app_v2/features/accounts_local/controlled_accounts_repository.dart';
 import 'package:jmc_app_v2/features/accounts_session/connected_learner.dart';
 import 'package:jmc_app_v2/features/accounts_session/fixture_session_controller.dart';
 import 'package:jmc_app_v2/features/catalogue/cached_catalogue_repository.dart';
+import 'package:jmc_app_v2/features/catalogue/catalogue_page.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/courses_repository/local_learning_repository.dart';
 import 'package:jmc_app_v2/features/courses_repository/session_courses_repository.dart';
 import 'package:jmc_app_v2/features/remote_demo/remote_demo_backend.dart';
 import 'package:jmc_app_v2/main.dart';
+import 'package:jmc_app_v2/navigation_shell.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
+import 'package:jmc_app_v2/shared/jmc_logo.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as fixture;
+import 'fixtures/ui_refinement_capture.dart';
 
 const _base = 'https://review.example.com/wp-json/jmc-mobile/v1';
 
@@ -73,6 +78,194 @@ class _PublicCatalogue implements CourseRepository {
 }
 
 void main() {
+  testWidgets(
+    'shared profile menu routes guests and clears enrolled learning on sign out',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 740));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final theme = await refinementTheme(tester);
+      if (captureUiRefinements)
+        Directory('build/ui-refinement').createSync(recursive: true);
+
+      var signOuts = 0;
+      final backend = RemoteDemoBackend(
+        suppliedBase: _base,
+        approvedBase: _base,
+        request: (method, uri, {bearer, body, onResponse}) async {
+          switch (uri.path.split('/').last) {
+            case 'bootstrap':
+              return _ok(fixture.bootstrap);
+            case 'options':
+              return _ok({
+                'consent_version': 'fixture-consent-version',
+                'fields': <Object?>[],
+              });
+            case 'login':
+              return _ok({
+                ...fixture.session(),
+                'session_expires_at': '2099-01-01T00:00:00+00:00',
+              });
+            case 'learning':
+              expect(bearer, fixture.session()['access_token']);
+              return _ok({
+                'items': [
+                  {
+                    'id': 507,
+                    'title': 'Fixture enrolled course',
+                    'slug': 'fixture-course',
+                    'thumbnail_url': null,
+                    'categories': <Object?>[],
+                    'tags': <Object?>[],
+                    'pricing': null,
+                  },
+                ],
+                'pagination': {
+                  'page': 1,
+                  'per_page': 20,
+                  'total_items': 1,
+                  'total_pages': 1,
+                  'counts_are_candidates': true,
+                },
+              });
+            case 'me':
+              return _ok({'user': fixture.identity});
+            case 'profile':
+              return _ok(fixture.profile);
+            case 'logout':
+              expect(bearer, fixture.session()['access_token']);
+              signOuts++;
+              return _ok({'revoked': true});
+            default:
+              throw StateError('Unexpected fixture route ${uri.path}');
+          }
+        },
+      );
+      final learner = _learner(backend);
+      final menu = find.byTooltip('Profile menu');
+      Finder action(String label) =>
+          find.widgetWithText(PopupMenuItem<VoidCallback>, label);
+      Future<void> openMenu() async {
+        await tester.tap(menu);
+        await tester.pumpAndSettle();
+      }
+
+      final catalogue = CachedCatalogueRepository.bundled();
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          debugShowCheckedModeBanner: false,
+          builder: (context, child) => refinementCapture(child!),
+          home: NavigationShell(
+            connectedLearner: learner,
+            savedCatalogue: catalogue,
+            buildCatalogue: (key, _, _) => CataloguePage(
+              key: key,
+              repository: catalogue,
+              source: CatalogueSource.cached,
+              guestDemo: true,
+              learner: learner,
+              showAppBar: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.runAsync(
+        () => precacheImage(
+          const AssetImage(jmcLogoAsset),
+          tester.element(find.byType(JmcTabHeader)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      for (final label in [
+        'Home',
+        'Courses',
+        'Tests',
+        'Account',
+        'My Learning',
+      ]) {
+        await _tab(tester, label);
+        final header = find.byWidgetPredicate(
+          (widget) => widget is JmcTabHeader && widget.destination == label,
+        );
+        expect(header, findsOneWidget);
+        expect(
+          find.descendant(of: header, matching: find.byType(Image)),
+          findsOneWidget,
+        );
+        expect(find.descendant(of: header, matching: menu), findsOneWidget);
+        expect(tester.getSize(menu).shortestSide, greaterThanOrEqualTo(48));
+      }
+      expect(find.textContaining('view your enrolled courses'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Sign in'), findsOneWidget);
+      expect(find.text('Create account'), findsNothing);
+      await captureRefinement(tester, 'guest-my-learning');
+
+      await openMenu();
+      expect(action('Sign in'), findsOneWidget);
+      expect(action('Help and Support'), findsOneWidget);
+      for (final label in [
+        'Sign up',
+        'Open Profile',
+        'Account Settings',
+        'Sign out',
+      ]) {
+        expect(action(label), findsNothing);
+      }
+      await captureRefinement(tester, 'guest-profile-menu');
+      await tester.tap(action('Sign in'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Login'), findsOneWidget);
+      await tester.enterText(
+        find.byType(TextField).first,
+        'reviewer@example.com',
+      );
+      await tester.enterText(find.byType(TextField).last, 'fixture only');
+      await tester.tap(find.widgetWithText(FilledButton, 'Sign in'));
+      await tester.pumpAndSettle();
+      expect(find.text('Fixture enrolled course'), findsOneWidget);
+
+      await openMenu();
+      for (final label in ['Open Profile', 'Account Settings', 'Sign out']) {
+        expect(action(label), findsOneWidget);
+      }
+      expect(action('Sign in'), findsNothing);
+      expect(action('Sign up'), findsNothing);
+      await captureRefinement(tester, 'signed-in-profile-menu');
+      await tester.tap(action('Open Profile'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Student Profile'), findsOneWidget);
+      expect(
+        find.text(fixture.identity['display_name']! as String),
+        findsOneWidget,
+      );
+      expect(find.text('Edit profile'), findsNothing);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await openMenu();
+      await tester.tap(action('Account Settings'));
+      await tester.pumpAndSettle();
+      expect(find.widgetWithText(AppBar, 'Account Settings'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+
+      await openMenu();
+      await tester.tap(action('Sign out'));
+      await tester.pumpAndSettle();
+      expect(signOuts, 1);
+      expect(learner.session.authorizationContext, isNull);
+      expect(
+        find.text('Fixture enrolled course', skipOffstage: false),
+        findsNothing,
+      );
+      expect(find.textContaining('view your enrolled courses'), findsOneWidget);
+      await openMenu();
+      expect(action('Sign in'), findsOneWidget);
+      expect(action('Open Profile'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
   testWidgets(
     'LocalWP learning renders the server card and isolates an overlapping public ID',
     (tester) async {

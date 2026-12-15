@@ -12,6 +12,8 @@ import 'package:jmc_app_v2/features/learner/learner_presentation.dart';
 import 'package:jmc_app_v2/features/learner/order_history_page.dart';
 import 'package:jmc_app_v2/main.dart';
 
+import 'fixtures/tab_header_finder.dart';
+
 Future<void> _select(WidgetTester tester, String tab) async {
   await tester.tap(find.widgetWithText(NavigationDestination, tab));
   await tester.pumpAndSettle();
@@ -98,7 +100,7 @@ void main() {
   ) async {
     for (final scenario in [null, AuthFixtureScenario.demo]) {
       await tester.pumpWidget(_app(scenario: scenario));
-      expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
+      expect(find.text('Welcome to JMC Study Hub'), findsOneWidget);
       await _select(tester, 'Account');
       expect(find.text('Student Profile'), findsNothing);
       expect(find.text('Account Settings'), findsNothing);
@@ -112,7 +114,7 @@ void main() {
       await tester.pumpWidget(_app());
       await _select(tester, 'My Learning');
       await _login(tester);
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
+      expect(findTabHeader('My Learning'), findsOneWidget);
       expect(find.text('No courses in this fixture.'), findsOneWidget);
       expect(find.text('Continue Learning'), findsNothing);
       expect(
@@ -158,7 +160,7 @@ void main() {
       final delete = find.widgetWithText(OutlinedButton, 'Delete account');
       expect(tester.widget<OutlinedButton>(delete).onPressed, isNull);
       await _tap(tester, 'Sign out all sample sessions');
-      expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+      expect(findTabHeader('Account'), findsOneWidget);
       expect(find.text('Student Profile'), findsNothing);
       expect(
         find.text(
@@ -167,7 +169,7 @@ void main() {
         findsOneWidget,
       );
       await _select(tester, 'Home');
-      expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
+      expect(find.text('Welcome to JMC Study Hub'), findsOneWidget);
     },
   );
 
@@ -244,7 +246,7 @@ void main() {
     expect(find.text('Student Profile'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pumpWidget(_app());
-    expect(find.text('Welcome. Explore as a guest.'), findsOneWidget);
+    expect(find.text('Welcome to JMC Study Hub'), findsOneWidget);
     await _select(tester, 'Account');
     expect(find.text('Student Profile'), findsNothing);
     expect(find.text('Sign in'), findsOneWidget);
@@ -257,7 +259,7 @@ void main() {
       await _select(tester, 'My Learning');
       expect(find.text('Sample learning course A'), findsOneWidget);
       await _tap(tester, 'Sample learning course A');
-      expect(find.widgetWithText(AppBar, 'My Learning'), findsOneWidget);
+      expect(findTabHeader('My Learning'), findsOneWidget);
       final preview = find
           .text('Curriculum preview (development fixture)')
           .first;

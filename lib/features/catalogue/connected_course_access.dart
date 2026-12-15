@@ -33,9 +33,9 @@ class ConnectedCourseAccess extends StatelessWidget {
           child: const Text('Sign in'),
         );
       }
-      final local = learner.localLearning;
-      if (local != null) {
-        return localLearningEntry && course.id == local.courseId
+      if (learner.localLearning != null) {
+        final local = learner.localLearningFor(course.id);
+        return localLearningEntry && local != null
             ? LocalLearningActions(
                 key: ValueKey((scope, course.id)),
                 courseTitle: course.title,

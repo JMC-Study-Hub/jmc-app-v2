@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="LaunchTheme" parent="JmcLaunchTheme">
+        <item name="android:windowSplashScreenBackground">@color/jmc_launch_navy</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@drawable/jmc_splash_icon</item>
+    </style>
+</resources>

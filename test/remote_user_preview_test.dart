@@ -1,7 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_endpoints.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_requests.dart';
@@ -10,13 +15,29 @@ import 'package:jmc_app_v2/features/accounts_repository/accounts_repository.dart
 import 'package:jmc_app_v2/features/accounts_session/connected_learner.dart';
 import 'package:jmc_app_v2/features/auth/auth_presentation.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
+import 'package:jmc_app_v2/features/catalogue/course_thumbnail.dart';
+import 'package:jmc_app_v2/features/catalogue/guest_thumbnail_cache.dart';
 import 'package:jmc_app_v2/features/courses_access/local_learning_controller.dart';
+import 'package:jmc_app_v2/features/courses_contract/course_fixture_adapter.dart';
+import 'package:jmc_app_v2/features/courses_contract/course_responses.dart';
+import 'package:jmc_app_v2/features/courses_contract/video_grant.dart';
+import 'package:jmc_app_v2/features/courses_contract/protected_rich_reading.dart';
 import 'package:jmc_app_v2/features/courses_repository/protected_learning_repository.dart';
+import 'package:jmc_app_v2/features/courses_repository/session_courses_repository.dart';
+import 'package:jmc_app_v2/features/learner/authenticated_my_learning.dart';
+import 'package:jmc_app_v2/features/home/home_page.dart';
+import 'package:jmc_app_v2/features/learner/learner_presentation.dart';
+import 'package:jmc_app_v2/features/learner/protected_vimeo_view.dart';
+import 'package:jmc_app_v2/features/learner/reading_lesson_preview.dart';
+import 'package:jmc_app_v2/features/learner/enrolled_curriculum_page.dart';
 import 'package:jmc_app_v2/features/remote_demo/remote_demo_backend.dart';
 import 'package:jmc_app_v2/main.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
+import 'package:jmc_app_v2/shared/jmc_theme.dart';
+import 'package:jmc_app_v2/shared/jmc_logo.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as fixture;
+import 'fixtures/ui_refinement_capture.dart';
 
 const _origin = 'https://preview.example.org';
 const _designatedOrigin = 'https://jmcstudyhub.com';
@@ -37,6 +58,23 @@ final _login = LoginRequest(
 
 JsonResponse _ok(Map<String, Object?> data) =>
     (status: 200, payload: jsonDecode(fixture.success(data)));
+
+Map<String, Object?> _videoEligibility({
+  bool hasVideo = true,
+  bool eligible = true,
+  String service = 'available',
+  String? reason,
+}) => {
+  'has_video': hasVideo,
+  'has_supported_video': hasVideo,
+  'eligible': eligible,
+  'service_available': service == 'available',
+  'service_status': service,
+  'lesson_access': 'available',
+  'content_drip_locked': false,
+  'can_play': eligible && service == 'available',
+  'reason_code': reason,
+};
 
 class _Store implements SecureSessionStorage {
   final sessions = <Uri, StoredSession>{};
@@ -80,6 +118,14 @@ class _PreviewBackend {
   bool courseCompleted = false;
   bool? courseEligibility;
   bool curriculumUnavailable = false;
+  bool lessonUnavailable = false;
+  String? videoGrantFailure;
+  String? videoReadingFailure;
+  Object? videoEligibility = _videoEligibility();
+  bool learningDenied = false;
+  bool learningUnavailable = false;
+  Map<String, Object?> learningCardFields = const {};
+  int progressTotal = 1;
   bool consentChanged = false;
   int consentRevision = 1;
   final calls = <(String, String)>[];
@@ -88,16 +134,23 @@ class _PreviewBackend {
   RemoteDemoBackend create({
     RemoteLearningFlags flags = _flagNames,
     bool rich = false,
+    bool video = false,
     ProtectedReadingRequest? richRequest,
+    DateTime Function()? clock,
   }) => RemoteDemoBackend(
     suppliedBase: '$origin/wp-json/jmc-mobile/v1',
     approvedBase: '$origin/wp-json/jmc-mobile/v1',
     designatedPreview: designatedPreview,
     request: request,
     enableProductionRichReading: rich,
-    richRequest: richRequest,
+    enableProductionVideoPilot: video,
+    richRequest:
+        richRequest ??
+        (uri, {required bearer, imageKey, onResponse}) =>
+            request('GET', uri, bearer: bearer),
     learningFlags: flags,
     sessionStorage: _store,
+    clock: clock,
   );
 
   ConnectedLearner learner(RemoteDemoBackend api) => ConnectedLearner(
@@ -120,11 +173,11 @@ class _PreviewBackend {
     String? bearer,
     void Function(int status, Duration elapsed)? onResponse,
   }) async {
-    expect(uri.origin, origin);
+    expectSync(uri.origin, origin);
     final path = uri.pathSegments.skip(3).join('/');
     calls.add((method, path));
     if (path == 'app/bootstrap') {
-      expect((method, bearer, body), ('GET', null, null));
+      expectSync((method, bearer, body), ('GET', null, null));
       return _ok({
         ...fixture.bootstrap,
         'features': {
@@ -186,8 +239,37 @@ class _PreviewBackend {
         payload: jsonDecode(fixture.jmcError('DEPENDENCY_UNAVAILABLE')),
       );
     }
-    expect(bearer, fixture.session()['access_token']);
-    expect(body, isNull);
+    if (lessonUnavailable && path == 'lessons/$lesson') {
+      return (
+        status: 503,
+        payload: jsonDecode(fixture.jmcError('DEPENDENCY_UNAVAILABLE')),
+      );
+    }
+    if (videoReadingFailure case final failure?
+        when path == 'lessons/$lesson') {
+      return (status: 403, payload: jsonDecode(fixture.jmcError(failure)));
+    }
+    expectSync(bearer, fixture.session()['access_token']);
+    expectSync(body, isNull);
+    if (path == 'learning' && learningDenied) {
+      return (
+        status: 403,
+        payload: jsonDecode(fixture.jmcError('ACCESS_DENIED')),
+      );
+    }
+    if (path == 'learning' && learningUnavailable) {
+      return (
+        status: 503,
+        payload: jsonDecode(fixture.jmcError('DEPENDENCY_UNAVAILABLE')),
+      );
+    }
+    if (videoGrantFailure case final failure?
+        when path == 'lessons/$lesson/video/grant') {
+      return (
+        status: failure == 'SESSION_REVOKED' ? 401 : 503,
+        payload: jsonDecode(fixture.jmcError(failure)),
+      );
+    }
     return switch ((method, path)) {
       ('GET', 'auth/me') => _ok(
         designatedPreview
@@ -218,9 +300,20 @@ class _PreviewBackend {
         ..._item(),
         'course_id': course,
         'content_html': '<p>Authoritative remote reading.</p>',
+        if (designatedPreview && videoEligibility != null)
+          'video_playback': videoEligibility,
       }),
       ('GET', final resource) when resource == 'courses/$course/completion' =>
         _completion(),
+      ('POST', final resource) when resource == 'lessons/$lesson/video/grant' =>
+        _ok({
+          'grant': 'a' * 64,
+          'expires_in': 45,
+          'player_url':
+              '$origin/wp-json/jmc-mobile/v1/lessons/$lesson/video/player',
+          'method': 'POST',
+          'content_type': 'application/x-www-form-urlencoded',
+        }),
       ('POST', final resource) when resource == 'lessons/$lesson/complete' =>
         _completeLesson(),
       ('POST', final resource) when resource == 'courses/$course/complete' =>
@@ -230,7 +323,7 @@ class _PreviewBackend {
   }
 
   JsonResponse _learning(Uri uri) {
-    expect(uri.query, 'page=1&per_page=20');
+    expectSync(uri.query, 'page=1&per_page=20');
     return _ok({
       'items': [
         {
@@ -241,6 +334,7 @@ class _PreviewBackend {
           'categories': <Object?>[],
           'tags': <Object?>[],
           'pricing': null,
+          ...learningCardFields,
         },
       ],
       'pagination': {
@@ -264,7 +358,7 @@ class _PreviewBackend {
 
   Map<String, Object?> _progress() => {
     'completed_items': lessonCompleted ? 1 : 0,
-    'total_items': 1,
+    'total_items': progressTotal,
     'percent': lessonCompleted ? 100 : 0,
   };
 
@@ -309,10 +403,1143 @@ Future<void> _loginPilot(
 }
 
 void main() {
-  for (final (pilot, identity, course, lesson, otherCourse, otherLesson) in [
-    ('jmc_pilot_01', 8993, 178430, 178432, 173275, 173375),
-    ('jmc_pilot_02', 8994, 173275, 173375, 178430, 178432),
-  ]) {
+  test(
+    'standalone eligibility parses both reading formats and fails closed',
+    () {
+      final available = _videoEligibility();
+      final disabled = _videoEligibility(
+        service: 'disabled',
+        reason: 'VIDEO_SERVICE_DISABLED',
+      );
+      final denied = _videoEligibility(
+        eligible: false,
+        reason: 'VIDEO_ACCESS_DENIED',
+      );
+      final readingOnly = _videoEligibility(
+        hasVideo: false,
+        eligible: false,
+        reason: 'NO_VIDEO',
+      );
+      for (final rich in [false, true]) {
+        for (final (wire, expected) in <(Object?, bool?)>[
+          (available, true),
+          (disabled, false),
+          (denied, false),
+          (readingOnly, false),
+          (null, null),
+          (true, null),
+          ({...available, 'can_play': 'true'}, null),
+          ({...available, 'service_status': 'unknown'}, null),
+          ({...available, 'reason_code': 'UNKNOWN'}, null),
+          ({...available, 'has_supported_video': null}, null),
+          ({...available, 'content_drip_locked': true}, null),
+          ({...disabled, 'can_play': true}, null),
+        ]) {
+          final adapter = CoursesFixtureAdapter(
+            CoursesFixtureResponse.success({
+              'id': 178432,
+              'course_id': 178430,
+              'title': 'Authorized reading',
+              'content_html': '<p>Study text</p>',
+              'completed': false,
+              'type': 'lesson',
+              'lesson_type': 'reading',
+              'access': 'available',
+              if (rich) ...{'content_format': 'rich_html_v1', 'images': []},
+              if (wire != null) 'video_playback': wire,
+            }),
+          );
+          final result =
+              adapter.localReadingLesson(
+                    courseId: 178430,
+                    lessonId: 178432,
+                    rich: rich,
+                  )
+                  as CoursesSuccess<ProtectedLessonResponse>;
+          expect(result.data.videoPlayback?.canPlay, expected, reason: '$wire');
+          expect(result.data.contentHtml, contains('Study text'));
+          expect(result.data.richContent != null, rich);
+        }
+      }
+    },
+  );
+
+  testWidgets(
+    'standalone eligibility hides stale video and clears revoked reading',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final players = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final channel = MethodChannel(
+            'jmc/vimeo_player/${call.arguments['id']}',
+          );
+          players.add(channel);
+          messenger.setMockMethodCallHandler(channel, (call) async {
+            if (call.method == 'prepare') return true;
+            expect(call.method, 'close');
+            return null;
+          });
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        for (final player in players) {
+          messenger.setMockMethodCallHandler(player, null);
+        }
+      });
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      );
+      final api = server.create(rich: true, video: true);
+      await api.check();
+      await _loginPilot(api);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      Future<void> tap(Finder finder) async {
+        await tester.ensureVisible(finder);
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.pumpAndSettle();
+      await tap(find.widgetWithText(NavigationDestination, 'My Learning'));
+      await tap(find.text('View Curriculum'));
+      final title = find.text('Verified remote lesson');
+      final play = find.text('Play video');
+      final reading = find.text('Authoritative remote reading.');
+      final unavailable = find.text('Video is currently unavailable.');
+      await tap(title);
+      expect(play, findsOneWidget);
+      final before = server.calls.length;
+      server.videoEligibility = _videoEligibility(
+        service: 'disabled',
+        reason: 'VIDEO_SERVICE_DISABLED',
+      );
+      await tap(play);
+      expect(server.calls.skip(before), [('GET', 'lessons/178432')]);
+      expect(play, findsNothing);
+      expect(reading, findsOneWidget);
+      expect(unavailable, findsOneWidget);
+
+      for (final (projection, showUnavailable) in [
+        (
+          _videoEligibility(eligible: false, reason: 'VIDEO_ACCESS_DENIED'),
+          true,
+        ),
+        (
+          _videoEligibility(
+            hasVideo: false,
+            eligible: false,
+            reason: 'NO_VIDEO',
+          ),
+          false,
+        ),
+        ({..._videoEligibility(), 'can_play': 1}, true),
+        (null, true),
+      ]) {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+        server.videoEligibility = projection;
+        await tap(title);
+        expect(play, findsNothing);
+        expect(reading, findsOneWidget);
+        expect(unavailable, showUnavailable ? findsOneWidget : findsNothing);
+      }
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      server.videoEligibility = _videoEligibility();
+      await tap(title);
+      server.lessonUnavailable = true;
+      await tap(play);
+      expect(play, findsNothing);
+      expect(reading, findsOneWidget);
+      expect(unavailable, findsOneWidget);
+      server.lessonUnavailable = false;
+
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      server.videoEligibility = _videoEligibility();
+      await tap(title);
+      server.videoReadingFailure = 'CONTENT_LOCKED';
+      await tap(play);
+      expect(play, findsNothing);
+      expect(reading, findsNothing);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/video/grant')),
+        isEmpty,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'Home shows authorized enrolment artwork and progress until logout',
+    (tester) async {
+      final server =
+          _PreviewBackend(
+              origin: _designatedOrigin,
+              designatedPreview: true,
+              course: 178430,
+              lesson: 178432,
+            )
+            ..learningCardFields = {
+              'title': 'Pilot course',
+              'thumbnail_url':
+                  'https://jmcstudyhub.com/wp-content/uploads/pilot.webp',
+            };
+      final api = server.create(rich: true);
+      addTearDown(api.session.dispose);
+      addTearDown(api.courses!.dispose);
+      await api.check();
+      await _loginPilot(api);
+      await tester.binding.setSurfaceSize(const Size(500, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.pumpWidget(
+        MaterialApp(
+          home: HomePage(
+            presentation: LearnerPresentation.registered,
+            welcomeName: 'Student fixture',
+            catalogue: null,
+            onBrowse: () {},
+            onSearch: () {},
+            onCategory: (_) {},
+            onLearning: () {},
+            onTests: () {},
+            onCourse: (_) {},
+            authenticatedResume: AuthenticatedMyLearning(
+              repository: api.courses!,
+              active: true,
+              resumeOnly: true,
+              courseActions: (entry) => LocalLearningActions(
+                courseTitle: entry.title,
+                repository: api.learningFor(entry.id)!,
+                requiresListedEnrollment: true,
+                resumeOnly: true,
+                enrolledCard: true,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Welcome back, Student fixture.'), findsOneWidget);
+      expect(find.text('Pilot course'), findsOneWidget);
+      expect(find.byType(CourseFeaturedImage), findsOneWidget);
+      expect(find.textContaining('items completed'), findsOneWidget);
+      final action = find.widgetWithText(FilledButton, 'Continue Learning');
+      expect(tester.widget<FilledButton>(action).onPressed, isNotNull);
+      expect(find.text('View Curriculum'), findsNothing);
+      expect(
+        server.calls.where((call) => call == ('GET', 'learning')),
+        hasLength(1),
+      );
+      await api.session.signOut();
+      await tester.pumpAndSettle();
+      expect(find.text('Pilot course'), findsNothing);
+      expect(action, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'refined My Learning card displays native progress and cached enrolled data',
+    (tester) async {
+      final snapshot =
+          jsonDecode(
+                File(
+                  'assets/catalogue/jmc_catalogue_snapshot.json',
+                ).readAsStringSync(),
+              )
+              as Map;
+      final course = (snapshot['data']['posts'] as List)
+          .cast<Map<String, Object?>>()
+          .singleWhere((row) => row['ID'] == 173275);
+      final server =
+          _PreviewBackend(
+              origin: _designatedOrigin,
+              designatedPreview: true,
+              pilotId: 8994,
+              pilotIdentifier: 'jmc_pilot_02',
+              course: 173275,
+              lesson: 173375,
+            )
+            ..learningCardFields = {
+              'title': course['post_title'],
+              'slug': course['post_name'],
+              'thumbnail_url': course['thumbnail_url'],
+              'categories': [
+                for (final term in course['course_category'] as List)
+                  {
+                    'id': term['term_id'],
+                    'name': term['name'],
+                    'slug': term['slug'],
+                  },
+              ],
+            }
+            ..progressTotal = 312;
+      final api = server.create(rich: true);
+      addTearDown(api.session.dispose);
+      addTearDown(api.courses!.dispose);
+      await api.check();
+      await _loginPilot(api, identifier: server.pilotIdentifier);
+      final theme = await refinementTheme(tester);
+      final image = captureUiRefinements
+          ? File('build/ui-refinement/fixtures/173275.webp').readAsBytesSync()
+          : null;
+      final images = GuestThumbnailCache(
+        directory: () async =>
+            throw const FileSystemException('Fixture memory only'),
+        download: (_) async =>
+            image ??
+            (throw const FileSystemException('Fixture thumbnail omitted')),
+      );
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(500, 810));
+      await tester.pumpWidget(
+        MaterialApp(
+          theme: theme,
+          builder: (_, child) => refinementCapture(child!),
+          home: CourseThumbnailScope(
+            cache: images,
+            child: Scaffold(
+              appBar: const JmcTabHeader(destination: 'My Learning'),
+              body: ListView(
+                padding: const EdgeInsets.all(16),
+                children: [
+                  AuthenticatedMyLearning(
+                    repository: api.courses!,
+                    active: true,
+                    courseActions: (entry) => LocalLearningActions(
+                      courseTitle: entry.title,
+                      repository: api.learningFor(entry.id)!,
+                      requiresListedEnrollment: true,
+                      enrolledCard: true,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      if (captureUiRefinements) {
+        await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 80)),
+        );
+        await tester.pumpAndSettle();
+      }
+      expect(find.text(course['post_title']! as String), findsOneWidget);
+      expect(find.text('Exam Preparation'), findsOneWidget);
+      expect(find.byType(CourseFeaturedImage), findsOneWidget);
+      expect(find.text('0 of 312 items completed'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is LinearProgressIndicator &&
+                    widget.semanticsLabel == 'Course progress',
+              ),
+            )
+            .value,
+        0,
+      );
+      expect(find.text('Continue Learning'), findsOneWidget);
+      expect(find.text('View Curriculum'), findsOneWidget);
+      expect(
+        server.calls.where((call) => call == ('GET', 'learning')),
+        hasLength(1),
+      );
+      expect(
+        server.calls.where(
+          (call) => call == ('GET', 'courses/173275/curriculum'),
+        ),
+        hasLength(1),
+      );
+      await captureRefinement(tester, '06-my-learning');
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'unified lesson keeps one inline player through scroll and fullscreen return',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      const title = 'Verified remote lesson';
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      );
+      final api = server.create(
+        rich: true,
+        video: true,
+        richRequest: (uri, {required bearer, imageKey, onResponse}) async {
+          server.calls.add(('GET', 'lessons/178432'));
+          return _ok({
+            ...server._item(),
+            'course_id': server.course,
+            'content_format': 'rich_html_v1',
+            'content_html': List.generate(
+              25,
+              (i) => '<p>Study paragraph ${i + 1}</p>',
+            ).join(),
+            'images': [],
+            'video_playback': server.videoEligibility,
+          });
+        },
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final players = <MethodChannel>[];
+      final calls = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final player = MethodChannel(
+            'jmc/vimeo_player/${call.arguments['id']}',
+          );
+          players.add(player);
+          messenger.setMockMethodCallHandler(player, (call) async {
+            calls.add(call.method);
+            return true;
+          });
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        for (final player in players) {
+          messenger.setMockMethodCallHandler(player, null);
+        }
+      });
+      Future<void> tap(Finder finder) async {
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> native(String method, Object arguments) async {
+        await messenger.handlePlatformMessage(
+          players.single.name,
+          const StandardMethodCodec().encodeMethodCall(
+            MethodCall(method, arguments),
+          ),
+          (_) {},
+        );
+        await tester.pump();
+      }
+
+      await tester.binding.setSurfaceSize(const Size(420, 800));
+      await api.check();
+      await _loginPilot(api);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tap(find.widgetWithText(NavigationDestination, 'My Learning'));
+      await tap(find.text('View Curriculum'));
+      await tap(find.text(title));
+      expect(find.text('Verified curriculum'), findsOneWidget);
+      expect(find.text('Study Material'), findsOneWidget);
+      expect(find.byType(AndroidView), findsNothing);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/video/grant')),
+        isEmpty,
+      );
+      final reading = find.byType(ReadingLessonPreview);
+      final scroll = find.descendant(
+        of: reading,
+        matching: find.byType(SingleChildScrollView),
+      );
+      expect(scroll, findsOneWidget);
+      await tester.tap(find.text('Play video'));
+      await tester.tap(find.text('Play video'));
+      // Wait for the mocked platform view and grant, then deliver Vimeo readiness.
+      await tester.pump();
+      await tester.pump();
+      expect(calls, ['prepare', 'redeem']);
+      await native('events', [
+        {'type': 'ready', 'at': 1},
+      ]);
+      expect(find.byType(AndroidView), findsOneWidget);
+      await tester.drag(scroll, const Offset(0, -1000));
+      await tester.pumpAndSettle();
+      final readingOffset = tester
+          .widget<SingleChildScrollView>(scroll)
+          .controller!
+          .offset;
+      expect(readingOffset, greaterThan(650));
+      expect(players, hasLength(1));
+      final beforeFullscreen = server.calls.length;
+      await native('fullscreen', true);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.binding.setSurfaceSize(const Size(800, 420));
+      await tester.pump();
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      expect(calls.last, 'exitFullscreen');
+      expect(reading, findsOneWidget);
+      await native('fullscreen', false);
+      await tester.binding.setSurfaceSize(const Size(420, 800));
+      await tester.pumpAndSettle();
+      expect(
+        tester.widget<SingleChildScrollView>(scroll).controller!.offset,
+        readingOffset,
+      );
+      expect(server.calls, hasLength(beforeFullscreen));
+      expect(players, hasLength(1));
+      expect(calls.where((call) => call == 'redeem'), hasLength(1));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(calls.where((call) => call == 'close'), hasLength(1));
+      expect(reading, findsNothing);
+      expect(find.text(title), findsOneWidget);
+      expect(server.calls, hasLength(beforeFullscreen));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'unified lesson fixture renders combined, reading-only and video-only layouts',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const capture = bool.fromEnvironment('JMC_CAPTURE_UNIFIED_LESSON');
+      const boundary = ValueKey('unified lesson fixture capture');
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+      );
+      final api = server.create();
+      addTearDown(api.session.dispose);
+      await api.check();
+      await _loginPilot(api);
+      var theme = jmcTheme(reduceMotion: true);
+      if (capture) {
+        await tester.runAsync(() async {
+          for (final (family, file) in [
+            ('Roboto', 'Roboto-Regular.ttf'),
+            ('Noto Sans Devanagari', 'NotoSansDevanagari-VF.ttf'),
+            ('MaterialIcons', 'MaterialIcons-Regular.otf'),
+          ]) {
+            final bytes = File(
+              'build/task94-final/fonts/$file',
+            ).readAsBytesSync();
+            final loader = FontLoader(family)
+              ..addFont(Future.value(ByteData.sublistView(bytes)));
+            await loader.load();
+          }
+        });
+        theme = theme.copyWith(
+          textTheme: theme.textTheme.apply(fontFamily: 'Roboto'),
+        );
+      }
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      await tester.binding.setSurfaceSize(const Size(410, 780));
+      const material =
+          '<h3>Introduction</h3>'
+          '<p>Journalism gathers, verifies, and presents information to the public.</p>'
+          '<h3>जनसंचार का अर्थ</h3>'
+          '<p>जनसंचार बड़े और विविध समूहों तक जानकारी पहुँचाने की प्रक्रिया है।</p>'
+          '<h3>Key concepts</h3><ul><li>Media channels</li><li>Audience feedback</li></ul>';
+      final redemption = (
+        page: api.courses!.videoPlayerPage(173375),
+        issue: () async =>
+            throw StateError('The fixture never starts playback'),
+        authorized: () => api.session.authorizationContext != null,
+        changes: api.session,
+      );
+      Future<void> show(
+        String name, {
+        required bool video,
+        required bool reading,
+      }) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            key: ValueKey(name),
+            theme: theme,
+            initialRoute: '/lesson',
+            routes: {
+              '/': (_) => const Scaffold(),
+              '/lesson': (_) => RepaintBoundary(
+                key: boundary,
+                child: ReadingLessonPreview.guarded(
+                  key: ValueKey(name),
+                  lesson: (
+                    id: 173375,
+                    courseId: 173275,
+                    title: 'Concept of Journalism & Mass Communication',
+                    contentHtml: reading ? material : '',
+                    completed: false,
+                    richContent: ProtectedRichContent([]),
+                    videoPlayback: null,
+                  ),
+                  local: true,
+                  topic: 'Unit 1 — Foundations · Design fixture',
+                  inlineVideo: video
+                      ? ProtectedVimeoView.redeem(
+                          session: api.session,
+                          redemption: redemption,
+                          startManually: true,
+                        )
+                      : null,
+                ),
+              ),
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text('Play video'), video ? findsOneWidget : findsNothing);
+        expect(
+          find.text('Introduction', findRichText: true),
+          reading ? findsOneWidget : findsNothing,
+        );
+        expect(
+          find.text('Study Material'),
+          video && reading ? findsOneWidget : findsNothing,
+        );
+        expect(find.byType(AndroidView), findsNothing);
+        if (capture) {
+          await tester.runAsync(() async {
+            final surface = tester.renderObject<RenderRepaintBoundary>(
+              find.byKey(boundary),
+            );
+            final image = await surface.toImage(pixelRatio: 2);
+            final bytes = await image.toByteData(
+              format: ui.ImageByteFormat.png,
+            );
+            File(
+              'build/task97/$name-fixture.png',
+            ).writeAsBytesSync(bytes!.buffer.asUint8List());
+            image.dispose();
+          });
+        }
+      }
+
+      await show('combined-lesson', video: true, reading: true);
+      await show('reading-only-lesson', video: false, reading: true);
+      await show('video-only-lesson', video: true, reading: false);
+      await tester.pumpWidget(const SizedBox.shrink());
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  test(
+    'unified lesson exit releases its rich lease and preserves the scroll offset',
+    () async {
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      );
+      final api = server.create(
+        rich: true,
+        richRequest: (uri, {required bearer, imageKey, onResponse}) async =>
+            _ok({
+              ...server._item(),
+              'course_id': server.course,
+              'content_format': 'rich_html_v1',
+              'content_html': '<p>Fixture reading.</p>',
+              'images': [],
+            }),
+      );
+      addTearDown(api.session.dispose);
+      addTearDown(api.courses!.dispose);
+      await api.check();
+      await _loginPilot(api);
+      await api.courses!.learning();
+      final repository =
+          api.learningFor(server.course) as RichLearningRepository;
+      await repository.entitlement();
+      await repository.curriculum();
+      final first =
+          (await repository.lesson(server.lesson)
+                  as AccountsSuccess<ProtectedLessonResponse>)
+              .data;
+      expect(repository.hasReadingAccess(first), isTrue);
+      repository.saveReadingOffset(first, 160);
+      repository.releaseReading(first);
+      expect(repository.hasReadingAccess(first), isFalse);
+      final reopened =
+          (await repository.lesson(server.lesson)
+                  as AccountsSuccess<ProtectedLessonResponse>)
+              .data;
+      expect(repository.readingOffset(reopened), 160);
+      repository.releaseReading(first);
+      expect(repository.hasReadingAccess(reopened), isTrue);
+    },
+  );
+
+  testWidgets(
+    'pilot curriculum navigation reuses the outline and verifies dynamic state',
+    (tester) async {
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        pilotId: 8994,
+        pilotIdentifier: 'jmc_pilot_02',
+        course: 173275,
+        lesson: 173375,
+      );
+      var clock = DateTime.now();
+      final api = server.create(
+        rich: true,
+        clock: () => clock,
+        richRequest: (uri, {required bearer, imageKey, onResponse}) =>
+            server.request('GET', uri, bearer: bearer),
+      );
+      int reads(String path) =>
+          server.calls.where((call) => call == ('GET', path)).length;
+      int outlines() => reads('courses/173275/curriculum');
+      int progressReads() => reads('courses/173275/completion');
+      Future<void> tap(Finder finder) async {
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      Future<void> back() async {
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+
+      await api.check();
+      await _loginPilot(api, identifier: server.pilotIdentifier);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tap(find.widgetWithText(NavigationDestination, 'My Learning'));
+      expect(outlines(), 1);
+      await tap(find.text('View Curriculum'));
+      expect(outlines(), 1);
+      expect(progressReads(), 0);
+      await tap(find.widgetWithText(OutlinedButton, 'Learning progress'));
+      expect(progressReads(), 1);
+      expect(outlines(), 1);
+      await back();
+      await tap(find.text('Verified remote lesson'));
+      expect(reads('lessons/173375'), 1);
+      expect(outlines(), 1);
+      await back();
+      await tap(find.byTooltip('Refresh curriculum access'));
+      expect(outlines(), 2);
+      await tap(find.text('Continue Learning'));
+      expect(reads('lessons/173375'), 2);
+      expect(outlines(), 3);
+      await back();
+      clock = clock.add(const Duration(seconds: 46));
+      await tap(find.text('Verified remote lesson'));
+      expect(outlines(), 4);
+      expect(reads('lessons/173375'), 3);
+      await back();
+      server.lessonCompleted = true;
+      await tap(find.text('Verified remote lesson'));
+      expect(reads('lessons/173375'), 4);
+      expect(outlines(), 5);
+      await back();
+      expect(find.text('Completed · Reading lesson'), findsOneWidget);
+      await api.session.signOut();
+      await tester.pumpAndSettle();
+      expect(find.text('Verified remote lesson'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'standalone eligibility never derives playback from curriculum cards',
+    (tester) async {
+      for (final armed in [false, true]) {
+        final server = _PreviewBackend(
+          origin: _designatedOrigin,
+          designatedPreview: true,
+          pilotId: 8994,
+          pilotIdentifier: 'jmc_pilot_02',
+          course: 173275,
+          lesson: 173375,
+        );
+        final api = server.create(rich: true, video: armed);
+        await api.check();
+        await _loginPilot(api, identifier: server.pilotIdentifier);
+        await tester.pumpWidget(
+          JmcApp.guestDemo(
+            repository: const FixtureCourseRepository(),
+            connectedLearner: server.learner(api),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(
+          find.widgetWithText(NavigationDestination, 'My Learning'),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('View Curriculum'));
+        await tester.pumpAndSettle();
+        expect(find.text('Lesson 01'), findsOneWidget);
+        expect(find.text('Verified curriculum'), findsOneWidget);
+        expect(find.text('Available · Reading lesson'), findsOneWidget);
+        expect(
+          server.calls.where((call) => call.$2.endsWith('/video/grant')),
+          isEmpty,
+        );
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
+  testWidgets(
+    'unified lesson keeps reading after a failed video grant and clears it on revocation',
+    (tester) async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      )..videoGrantFailure = 'DEPENDENCY_UNAVAILABLE';
+      final api = server.create(
+        rich: true,
+        video: true,
+        richRequest: (uri, {required bearer, imageKey, onResponse}) =>
+            server.request('GET', uri, bearer: bearer),
+      );
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final players = <MethodChannel>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views, (
+        call,
+      ) async {
+        if (call.method == 'create') {
+          final player = MethodChannel(
+            'jmc/vimeo_player/${call.arguments['id']}',
+          );
+          players.add(player);
+          messenger.setMockMethodCallHandler(
+            player,
+            (call) async => call.method == 'prepare' ? true : null,
+          );
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+        for (final player in players) {
+          messenger.setMockMethodCallHandler(player, null);
+        }
+      });
+      await api.check();
+      await _loginPilot(api);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(NavigationDestination, 'My Learning'),
+      );
+      await tester.pumpAndSettle();
+      expect(
+        server.calls.where(
+          (call) => call == ('GET', 'courses/178430/curriculum'),
+        ),
+        hasLength(1),
+      );
+      await tester.tap(find.text('View Curriculum'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Verified remote lesson'));
+      await tester.pumpAndSettle();
+      final beforePlayback = server.calls.length;
+      await tester.tap(find.text('Play video'));
+      await tester.pumpAndSettle();
+      expect(find.text("Video couldn't start"), findsOneWidget);
+      expect(find.text('Retry video'), findsOneWidget);
+      expect(find.text('Authoritative remote reading.'), findsOneWidget);
+      expect(find.text('Study Material'), findsOneWidget);
+      server.videoGrantFailure = null;
+      // The mocked platform rejects redemption without triggering a new grant.
+      await tester.tap(find.text('Retry video'));
+      await tester.pumpAndSettle();
+      expect(find.text('Retry video'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        find.widgetWithText(Card, 'Verified remote lesson'),
+        findsOneWidget,
+      );
+      expect(server.calls.skip(beforePlayback), [
+        ('GET', 'lessons/178432'),
+        ('POST', 'lessons/178432/video/grant'),
+        ('GET', 'lessons/178432'),
+        ('GET', 'lessons/178432'),
+        ('POST', 'lessons/178432/video/grant'),
+        ('GET', 'lessons/178432'),
+      ]);
+      server.lessonUnavailable = true;
+      await tester.tap(find.text('Verified remote lesson'));
+      await tester.pumpAndSettle();
+      expect(find.text('Retry lesson'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(
+        find.widgetWithText(Card, 'Verified remote lesson'),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Verified remote lesson'));
+      await tester.pumpAndSettle();
+      server.lessonUnavailable = false;
+      await tester.tap(find.text('Retry lesson'));
+      await tester.pumpAndSettle();
+      expect(find.text('Authoritative remote reading.'), findsOneWidget);
+      server.videoGrantFailure = 'SESSION_REVOKED';
+      await tester.tap(find.text('Play video'));
+      await tester.pumpAndSettle();
+      expect(find.text('Retry video'), findsNothing);
+      expect(find.text('Authoritative remote reading.'), findsNothing);
+      expect(api.session.authorizationContext, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'physical feedback retains pilot My Learning during ordinary navigation',
+    (tester) async {
+      final server = _PreviewBackend();
+      final api = server.create();
+      addTearDown(api.session.dispose);
+      await api.check();
+      await api.session.login(_login);
+      var clock = DateTime.now();
+      final courses = SessionCoursesRepository(
+        session: api.session,
+        origin: Uri.parse(_origin),
+        request: server.request,
+        productionRichReading: true,
+        clock: () => clock,
+      );
+      addTearDown(courses.dispose);
+      int reads() =>
+          server.calls.where((call) => call == ('GET', 'learning')).length;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => AuthenticatedMyLearning(
+                repository: courses,
+                active: true,
+                onOpenCourse: (_) => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => const Scaffold(body: Text('Course route')),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads(), 1);
+      clock = clock.add(const Duration(minutes: 3));
+      await tester.pump(const Duration(minutes: 3));
+      expect(reads(), 1);
+      expect(courses.hasRetainedEnrollment(_course), isTrue);
+      await tester.tap(find.text('Verified remote enrolment'));
+      await tester.pumpAndSettle();
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Verified remote enrolment'), findsOneWidget);
+      expect(reads(), 1);
+      server.learningUnavailable = true;
+      await Future.wait([courses.learning(), courses.learning()]);
+      await tester.pump();
+      expect(reads(), 2);
+      expect(courses.hasRetainedEnrollment(_course), isTrue);
+      expect(find.text('Verified remote enrolment'), findsOneWidget);
+      server.learningDenied = true;
+      await courses.learning();
+      await tester.pump();
+      expect(reads(), 3);
+      expect(courses.hasRetainedEnrollment(_course), isFalse);
+      expect(find.text('Verified remote enrolment'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test(
+    'production Vimeo pilot refreshes eligibility after account switch',
+    () async {
+      final english = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      );
+      final hindi = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        pilotId: 8994,
+        pilotIdentifier: 'jmc_pilot_02',
+        course: 173275,
+        lesson: 173375,
+      );
+      var server = english;
+      final api = RemoteDemoBackend(
+        suppliedBase: '$_designatedOrigin/wp-json/jmc-mobile/v1',
+        approvedBase: '$_designatedOrigin/wp-json/jmc-mobile/v1',
+        designatedPreview: true,
+        enableProductionRichReading: true,
+        enableProductionVideoPilot: true,
+        request: (method, uri, {body, bearer, onResponse}) => server.request(
+          method,
+          uri,
+          body: body,
+          bearer: bearer,
+          onResponse: onResponse,
+        ),
+      );
+      addTearDown(api.session.dispose);
+      addTearDown(api.courses!.dispose);
+      await api.check();
+      await _loginPilot(api);
+      await api.courses!.learning();
+      final beforeSwitch =
+          api.learningFor(english.course) as VideoLearningRepository;
+      await beforeSwitch.entitlement();
+      await beforeSwitch.curriculum();
+      expect(beforeSwitch.canPlayVideo(english.lesson), isFalse);
+      await beforeSwitch.refreshVideoEligibility(english.lesson);
+      expect(beforeSwitch.canPlayVideo(english.lesson), isTrue);
+
+      await api.session.signOut();
+      expect(beforeSwitch.canPlayVideo(english.lesson), isFalse);
+      server = hindi;
+      await _loginPilot(api, identifier: hindi.pilotIdentifier);
+      expect(api.learningFor(english.course), isNull);
+      expect(api.learningFor(hindi.course), isNull);
+      expect(await beforeSwitch.issueVideoGrant(english.lesson), isNull);
+      await api.courses!.learning(force: false);
+      final afterSwitch =
+          api.learningFor(hindi.course) as VideoLearningRepository;
+      await afterSwitch.entitlement();
+      await afterSwitch.curriculum();
+      await afterSwitch.refreshVideoEligibility(hindi.lesson);
+      expect(afterSwitch.canPlayVideo(hindi.lesson), isTrue);
+      expect(afterSwitch.canPlayVideo(english.lesson), isFalse);
+
+      final refreshing = api.check();
+      expect(afterSwitch.canPlayVideo(hindi.lesson), isFalse);
+      await refreshing;
+      expect(afterSwitch.canPlayVideo(hindi.lesson), isFalse);
+      await api.courses!.learning(force: false);
+      expect(afterSwitch.canPlayVideo(hindi.lesson), isFalse);
+      await afterSwitch.entitlement();
+      await afterSwitch.curriculum();
+      await afterSwitch.refreshVideoEligibility(hindi.lesson, forGrant: true);
+      expect(afterSwitch.canPlayVideo(hindi.lesson), isTrue);
+      expect(
+        await afterSwitch.issueVideoGrant(hindi.lesson),
+        isA<AccountsSuccess<VideoGrant>>(),
+      );
+      expect(
+        [
+          ...english.calls,
+          ...hindi.calls,
+        ].where((call) => call.$2.endsWith('/video/grant')),
+        [('POST', 'lessons/173375/video/grant')],
+      );
+    },
+  );
+
+  for (final (pilot, identity, course, firstLesson, otherCourse, otherLesson)
+      in [
+        ('jmc_pilot_01', 8993, 178430, 178432, 173275, 173375),
+        ('jmc_pilot_02', 8994, 173275, 173375, 178430, 178432),
+      ]) {
+    for (final lesson in [firstLesson, firstLesson + 1, firstLesson + 2]) {
+      test(
+        'production Vimeo pilot $identity is gated for lesson $lesson',
+        () async {
+          for (final armed in [false, true]) {
+            final backend = _PreviewBackend(
+              origin: _designatedOrigin,
+              designatedPreview: true,
+              pilotId: identity,
+              pilotIdentifier: pilot,
+              course: course,
+              lesson: lesson,
+            );
+            final api = backend.create(rich: true, video: armed);
+            addTearDown(api.session.dispose);
+            await api.check();
+            await _loginPilot(api, identifier: pilot);
+            await api.courses!.learning();
+            final repository =
+                api.learningFor(course) as VideoLearningRepository;
+            await repository.entitlement();
+            await repository.curriculum();
+            expect(repository.supportsLesson(lesson), isTrue);
+            expect(repository.canPlayVideo(lesson), isFalse);
+            await repository.refreshVideoEligibility(lesson, forGrant: true);
+            expect(repository.canPlayVideo(lesson), armed);
+            for (final denied in [
+              otherLesson,
+              otherLesson + 1,
+              otherLesson + 2,
+              firstLesson + 3,
+            ]) {
+              expect(repository.canPlayVideo(denied), isFalse);
+              expect(await repository.issueVideoGrant(denied), isNull);
+              await api.courses!.issueVideoGrant(denied);
+            }
+            if (armed) {
+              final grant =
+                  await repository.issueVideoGrant(lesson)
+                      as AccountsSuccess<VideoGrant>;
+              expect(
+                grant.data.playerPage.toString(),
+                '$_designatedOrigin/wp-json/jmc-mobile/v1/lessons/$lesson/video/player',
+              );
+              expect(grant.data.takeForm(DateTime.now()), 'grant=${'a' * 64}');
+              expect(grant.data.takeForm(DateTime.now()), isNull);
+            } else {
+              expect(await repository.issueVideoGrant(lesson), isNull);
+              await api.courses!.issueVideoGrant(lesson);
+            }
+            expect(repository.canSubmitLesson, isFalse);
+            expect(repository.canSubmitCourse, isFalse);
+            expect(
+              backend.calls.where((call) => call.$2.endsWith('/video/grant')),
+              armed ? [('POST', 'lessons/$lesson/video/grant')] : isEmpty,
+            );
+          }
+        },
+      );
+    }
+    final lesson = firstLesson;
     test(
       'production rich reading is scoped to approved pilot $identity',
       () async {
@@ -478,6 +1705,202 @@ void main() {
   );
 
   testWidgets(
+    'pilot feedback keeps authorized curriculum cards on return from reading',
+    (tester) async {
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      );
+      final api = server.create(
+        rich: true,
+        richRequest: (uri, {required bearer, imageKey, onResponse}) =>
+            server.request('GET', uri, bearer: bearer),
+      );
+      await api.check();
+      await _loginPilot(api);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(NavigationDestination, 'My Learning'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View Curriculum'));
+      await tester.pumpAndSettle();
+      final card = find.widgetWithText(Card, 'Verified remote lesson');
+      expect(card, findsOneWidget);
+      expect(
+        find.descendant(of: card, matching: find.byIcon(Icons.chevron_right)),
+        findsOneWidget,
+      );
+      await tester.tap(find.text('Verified remote lesson'));
+      await tester.pumpAndSettle();
+      expect(find.text('Authoritative remote reading.'), findsOneWidget);
+      final calls = server.calls.length;
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(card, findsOneWidget);
+      expect(server.calls, hasLength(calls));
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'pilot feedback refreshes stale My Learning only after the visible route returns',
+    (tester) async {
+      final server = _PreviewBackend();
+      final api = server.create();
+      addTearDown(api.session.dispose);
+      await api.check();
+      await api.session.login(_login);
+      var clock = DateTime.now();
+      final courses = SessionCoursesRepository(
+        session: api.session,
+        origin: Uri.parse('$_origin/wp-json/jmc-mobile/v1'),
+        request: server.request,
+        clock: () => clock,
+      );
+      addTearDown(courses.dispose);
+      int reads() =>
+          server.calls.where((call) => call == ('GET', 'learning')).length;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => AuthenticatedMyLearning(
+                repository: courses,
+                active: true,
+                onOpenCourse: (_) => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => const Scaffold(
+                      appBar: null,
+                      body: Text('Course route'),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(reads(), 1);
+      await tester.tap(find.text('Verified remote enrolment'));
+      await tester.pumpAndSettle();
+      expect(find.text('Course route'), findsOneWidget);
+      clock = clock.add(const Duration(seconds: 50));
+      await tester.pump(const Duration(seconds: 50));
+      expect(reads(), 1);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Verified remote enrolment'), findsOneWidget);
+      expect(reads(), 2);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  for (final (identifier, identity, course, lesson) in [
+    ('jmc_pilot_01', 8993, 178430, 178432),
+    ('jmc_pilot_02', 8994, 173275, 173375),
+  ]) {
+    testWidgets('unified lesson for pilot $identity reverifies on foreground', (
+      tester,
+    ) async {
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        pilotId: identity,
+        pilotIdentifier: identifier,
+        course: course,
+        lesson: lesson,
+      );
+      final reading = identity == 8994
+          ? 'हिंदी पाठ और English'
+          : 'English reading';
+      final api = server.create(
+        rich: true,
+        video: true,
+        richRequest: (uri, {required bearer, imageKey, onResponse}) async {
+          expectSync(uri.path, '/wp-json/jmc-mobile/v1/lessons/$lesson');
+          server.calls.add(('GET', 'lessons/$lesson'));
+          return _ok({
+            ...server._item(),
+            'course_id': course,
+            'content_format': 'rich_html_v1',
+            'content_html': '<p>$reading</p>',
+            'images': [],
+          });
+        },
+      );
+      await api.check();
+      await _loginPilot(api, identifier: identifier);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(NavigationDestination, 'My Learning'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View Curriculum'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Continue Learning'));
+      await tester.pumpAndSettle();
+      expect(find.text(reading, findRichText: true), findsOneWidget);
+      expect(find.text('Play video'), findsOneWidget);
+
+      final calls = server.calls.length;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pumpAndSettle();
+      expect(server.calls, hasLength(calls));
+      expect(find.text(reading, findRichText: true), findsOneWidget);
+      expect(find.text('Play video'), findsOneWidget);
+
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+      await tester.pump();
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      await tester.pump();
+      await tester.pumpAndSettle();
+      final refreshed = server.calls.skip(calls).toList();
+      expect(
+        refreshed,
+        containsAllInOrder([
+          ('GET', 'app/bootstrap'),
+          ('GET', 'auth/me'),
+          ('GET', 'learning'),
+          ('GET', 'courses/$course/curriculum'),
+          ('GET', 'lessons/$lesson'),
+        ]),
+      );
+      expect(find.text(reading, findRichText: true), findsOneWidget);
+      expect(find.text('Play video'), findsOneWidget);
+      expect(refreshed.where((call) => call.$1 == 'POST'), isEmpty);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(find.text('Verified curriculum'), findsOneWidget);
+
+      await api.session.signOut();
+      await tester.pumpAndSettle();
+      expect(find.text('Verified curriculum'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets(
     'consent rejection reloads an unchecked schema without retrying login',
     (tester) async {
       final server = _PreviewBackend(
@@ -500,6 +1923,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       final checkbox = find.byType(CheckboxListTile);
+      final fields = find.byType(TextField);
+      expect(
+        tester.getTopLeft(fields.last).dy -
+            tester.getBottomLeft(fields.first).dy,
+        greaterThanOrEqualTo(12),
+      );
+      expect(
+        tester.getTopLeft(checkbox).dy - tester.getBottomLeft(fields.last).dy,
+        greaterThanOrEqualTo(12),
+      );
       expect(tester.widget<CheckboxListTile>(checkbox).value, isFalse);
       expect(
         find.widgetWithText(TextButton, 'Terms and conditions'),
@@ -828,18 +2261,15 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('Verified remote enrolment'), findsOneWidget);
-      await tester.tap(find.text('Open curriculum'));
+      await tester.tap(find.text('View Curriculum'));
       await tester.pumpAndSettle();
       expect(find.text('Verified curriculum'), findsOneWidget);
-      expect(
-        find.text('Progress: 0% (0 of 1 items completed)'),
-        findsOneWidget,
-      );
+      expect(find.text('0 of 1 items completed'), findsOneWidget);
       await tester.tap(find.text('Continue Learning'));
       await tester.pumpAndSettle();
       expect(find.text('Authoritative remote reading.'), findsOneWidget);
       expect(find.textContaining('Synthetic reading lesson'), findsNothing);
-      expect(find.text('Mark Complete'), findsNothing);
+      expect(find.text('Mark as Complete'), findsNothing);
       fixture.lessonCompleted = true;
       await tester.pageBack();
       await tester.pumpAndSettle();

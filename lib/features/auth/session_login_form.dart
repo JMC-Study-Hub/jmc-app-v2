@@ -70,7 +70,6 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
       setState(() => _notice = 'Enter the password and accept required terms.');
       return;
     }
-    _identifier.clear();
     _password.clear();
     FocusScope.of(context).unfocus();
     setState(() {
@@ -90,8 +89,16 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
       });
       return;
     }
-    if (state.identity != null) {
-      Navigator.of(context).pop();
+    final scope = widget.session.accountScope;
+    if (state.status == FixtureSessionStatus.authenticated && scope != null) {
+      // Let the route rebuild with its busy pop guard released.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted &&
+            widget.session.accountScope == scope &&
+            ModalRoute.of(context)?.isCurrent == true) {
+          Navigator.of(context).pop();
+        }
+      });
     } else {
       setState(
         () => _notice = switch (state.error) {
@@ -137,6 +144,7 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             Text(widget.instructions),
+            const SizedBox(height: 16),
             TextField(
               controller: _identifier,
               enabled: !_busy,
@@ -146,6 +154,7 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
               textInputAction: TextInputAction.next,
               decoration: InputDecoration(labelText: widget.identifierLabel),
             ),
+            const SizedBox(height: 12),
             TextField(
               controller: _password,
               enabled: !_busy,
@@ -156,6 +165,7 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
               textInputAction: TextInputAction.done,
               decoration: const InputDecoration(labelText: 'Password'),
             ),
+            const SizedBox(height: 12),
             for (final field in options.fields)
               if (field.textOnly)
                 Text(field.title)
@@ -184,6 +194,7 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
               const LinearProgressIndicator(semanticsLabel: 'Signing in'),
             if (_notice case final notice?)
               Semantics(liveRegion: true, child: Text(notice)),
+            const SizedBox(height: 12),
             FilledButton(
               onPressed: _busy ? null : () => _submit(options),
               child: const Text('Sign in'),

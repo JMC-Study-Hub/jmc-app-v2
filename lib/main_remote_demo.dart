@@ -15,11 +15,12 @@ void main() => runApp(
     cache: GuestThumbnailCache(directory: FileCatalogueStorage.guestDirectory),
     child: ApplicationStartup(
       guestDemo: true,
-      initialize: () {
+      initialize: () async {
         final catalogue = ConnectedGuestCatalogueRepository(
           storage: FileCatalogueStorage.guestDemo(),
           offlineCatalogue: CachedCatalogueRepository.bundled(),
         );
+        await catalogue.start();
         return JmcApp.guestDemo(
           repository: catalogue,
           articles: ArticleRepository.production(),

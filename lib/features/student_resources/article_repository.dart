@@ -5,10 +5,13 @@ import '../../shared/json_client.dart';
 import '../../shared/rich_content.dart';
 import '../catalogue/catalogue_storage.dart';
 import '../catalogue/course.dart';
+import '../catalogue/guest_thumbnail_cache.dart';
 
 typedef WordPressPage = ({Object? payload, int? totalPages});
 typedef ArticleQuery = ({String search, int? category});
 typedef EditorialCategory = ({int id, int parent, String name, int count});
+typedef ArticleTag = ({int id, String name});
+typedef ArticleAuthor = ({String name, Uri? avatar});
 
 class EditorialCategories {
   EditorialCategories(
@@ -64,6 +67,10 @@ class Article {
     required this.mediaId,
     required this.link,
     required this.markup,
+    required this.tagIds,
+    required this.tags,
+    required this.author,
+    required this.publishedDate,
   });
 
   static Article fromJson(Object? value, {bool detail = false}) {
@@ -80,6 +87,8 @@ class Article {
     final excerpt = row['excerpt'];
     final content = row['content'];
     final media = row['featured_media'];
+    final tagIds = _tagIds(row['tags']);
+    final embedded = row['_embedded'];
     return Article._(
       id: id,
       title: title,
@@ -92,6 +101,10 @@ class Article {
       markup: detail && content is Map && content['protected'] == false
           ? _rendered(content)
           : null,
+      tagIds: tagIds,
+      tags: detail ? _tags(embedded, tagIds) : const [],
+      author: _author(embedded, row['author']),
+      publishedDate: _publicationDate(row['date']),
     );
   }
 
@@ -102,6 +115,72 @@ class Article {
   final int? mediaId;
   final Uri? link;
   final String? markup;
+  final Set<int> tagIds;
+  final List<ArticleTag> tags;
+  final ArticleAuthor? author;
+  final DateTime? publishedDate;
+
+  static Set<int> _tagIds(Object? tags) => tags is List
+      ? Set.unmodifiable(tags.whereType<int>().where((id) => id > 0))
+      : const {};
+
+  static ArticleAuthor? _author(Object? embedded, Object? authorId) {
+    final authors = embedded is Map ? embedded['author'] : null;
+    if (authorId is! int || authorId <= 0 || authors is! List) return null;
+    for (final author in authors) {
+      if (author is! Map || author['id'] != authorId) continue;
+      final name = _metadataName(author['name']);
+      if (name.isEmpty) continue;
+      final avatars = author['avatar_urls'];
+      return (
+        name: name,
+        avatar: avatars is Map
+            ? verifiedAuthorAvatar(avatars['96']) ??
+                  verifiedAuthorAvatar(avatars['48']) ??
+                  verifiedAuthorAvatar(avatars['24'])
+            : null,
+      );
+    }
+    return null;
+  }
+
+  static List<ArticleTag> _tags(Object? embedded, Set<int> ids) {
+    final groups = embedded is Map ? embedded['wp:term'] : null;
+    if (groups is! List || ids.isEmpty) return const [];
+    final names = <int, String>{};
+    for (final group in groups.whereType<List>()) {
+      for (final term in group.whereType<Map>()) {
+        final id = term['id'];
+        if (term['taxonomy'] != 'post_tag' || id is! int || !ids.contains(id)) {
+          continue;
+        }
+        final name = _metadataName(term['name']);
+        if (name.isNotEmpty) names.putIfAbsent(id, () => name);
+      }
+    }
+    return List.unmodifiable([
+      for (final id in ids)
+        if (names[id] case final name?) (id: id, name: name),
+    ]);
+  }
+
+  static String _metadataName(Object? value) =>
+      value is String ? richContentPlainText(value).trim() : '';
+
+  static DateTime? _publicationDate(Object? value) {
+    // WordPress `date` uses site-local time. Preserve its calendar day.
+    if (value is! String ||
+        !RegExp(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$').hasMatch(value)) {
+      return null;
+    }
+    final parsed = DateTime.tryParse('${value}Z');
+    if (parsed == null ||
+        parsed.year == 0 ||
+        !parsed.toIso8601String().startsWith(value)) {
+      return null;
+    }
+    return DateTime.utc(parsed.year, parsed.month, parsed.day);
+  }
 }
 
 typedef ArticlePage = ({List<Article> articles, bool hasMore});
@@ -133,6 +212,8 @@ class ArticleRepository {
 
   static const _host = 'jmcstudyhub.com';
   static const _fields = 'id,title,excerpt,categories,featured_media,link';
+  static const _feedFields =
+      'id,title,categories,link,date,author,_links,_embedded';
   static const _pageSize = 20;
   static const _feedAge = Duration(minutes: 15);
   static const _categoryAge = Duration(hours: 4);
@@ -190,12 +271,15 @@ class ArticleRepository {
   Future<ArticlePage?> cachedPage(
     ArticleQuery query,
     int page,
-    EditorialCategories categories,
-  ) async {
-    if (!_allowedQuery(query, categories))
+    EditorialCategories categories, {
+    int? tag,
+  }) async {
+    if (!_allowedQuery(query, categories, tag))
       return (articles: const <Article>[], hasMore: false);
-    final entry = await _cache.read(_pageKey(query, page));
-    return entry == null ? null : _parsePage(entry.value, query, categories);
+    final entry = await _cache.read(_pageKey(query, page, tag));
+    return entry == null
+        ? null
+        : _parsePage(entry.value, query, categories, tag);
   }
 
   Future<ArticlePage> page(
@@ -203,12 +287,13 @@ class ArticleRepository {
     int page,
     EditorialCategories categories, {
     bool refresh = false,
+    int? tag,
   }) async {
-    if (!_allowedQuery(query, categories))
+    if (!_allowedQuery(query, categories, tag))
       return (articles: const <Article>[], hasMore: false);
     final exclusions = categories.excluded.toList()..sort();
     final value = await _cache.load(
-      _pageKey(query, page),
+      _pageKey(query, page, tag),
       _feedAge,
       refresh: refresh,
       // A changed policy must trigger a new server query even within the TTL.
@@ -217,11 +302,13 @@ class ArticleRepository {
       fetch: () async {
         final result = await _get(
           _uri('posts', {
-            '_fields': _fields,
+            '_fields': tag == null ? _feedFields : '$_feedFields,tags',
+            '_embed': 'author',
             'per_page': '$_pageSize',
             'page': '$page',
             'categories_exclude': exclusions.join(','),
             if (query.category case final id?) 'categories': '$id',
+            if (tag != null) 'tags': '$tag',
             if (query.search.isNotEmpty) 'search': query.search,
           }),
         );
@@ -231,11 +318,11 @@ class ArticleRepository {
           'more': page < _totalPages(result, rows.length, _pageSize, page),
           'exclusions': exclusions.join(','),
         };
-        _parsePage(value, query, categories);
+        _parsePage(value, query, categories, tag);
         return value;
       },
     );
-    return _parsePage(value, query, categories);
+    return _parsePage(value, query, categories, tag);
   }
 
   Future<Article?> cachedArticle(int id, EditorialCategories categories) async {
@@ -258,12 +345,18 @@ class ArticleRepository {
         'article-$id',
         _feedAge,
         invalidateOnClientError: true,
+        isCurrent: (value) =>
+            value == null || _object(value)['metadataVersion'] == 1,
         fetch: () async {
           final value = (await _get(
-            _uri('posts/$id', {'_fields': '$_fields,content'}),
+            _uri('posts/$id', {
+              '_fields': '$_fields,content,date,author,tags,_links,_embedded',
+              '_embed': 'author,wp:term',
+            }),
           )).payload;
           // Unavailable content replaces any previous cached body.
-          return _detail(value, id, categories) == null ? null : value;
+          if (_detail(value, id, categories) == null) return null;
+          return {..._object(value), 'metadataVersion': 1}..remove('_links');
         },
       );
       return _detail(value, id, categories);
@@ -352,6 +445,7 @@ class ArticleRepository {
     Object? value,
     ArticleQuery query,
     EditorialCategories categories,
+    int? tag,
   ) {
     final row = _object(value);
     final ids = <int>{};
@@ -361,6 +455,7 @@ class ArticleRepository {
           if (categories.allows(item) &&
               (query.category == null ||
                   item.categories.contains(query.category)) &&
+              (tag == null || item.tagIds.contains(tag)) &&
               ids.add(item.id))
             item,
       ],
@@ -382,10 +477,15 @@ class ArticleRepository {
   static bool _allowedQuery(
     ArticleQuery query,
     EditorialCategories categories,
-  ) => query.category == null || categories.allowsFilter(query.category!);
+    int? tag,
+  ) =>
+      (tag == null || tag > 0) &&
+      (query.category == null || categories.allowsFilter(query.category!));
 
-  static String _pageKey(ArticleQuery query, int page) =>
-      'page-$page-${query.category}-${query.search}';
+  static String _pageKey(ArticleQuery query, int page, int? tag) {
+    final key = 'page-$page-${query.category}-${query.search}';
+    return tag == null ? key : 'tag-$tag-$key';
+  }
 
   static Uri _uri(String path, Map<String, String> params) =>
       Uri.https(_host, '/wp-json/wp/v2/$path', params);

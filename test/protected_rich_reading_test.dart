@@ -124,6 +124,7 @@ class _LocalFixture {
   JsonResponse? lessonOverride;
   JsonResponse? imageOverride;
   bool opened = true;
+  bool dripLocked = false;
 
   Future<void> login([String name = 'jmc_test_student_01']) async {
     await session.login(
@@ -181,7 +182,9 @@ class _LocalFixture {
                 'id': _lesson,
                 'title': 'Native reading',
                 'type': 'lesson',
-                'access': 'available',
+                'access': dripLocked ? 'locked' : 'available',
+                if (dripLocked)
+                  'unlock_message': 'Complete the earlier lesson.',
                 'completed': false,
                 'lesson_type': 'reading',
               },
@@ -189,7 +192,7 @@ class _LocalFixture {
           },
         ],
         'progress': {'completed_items': 0, 'total_items': 1, 'percent': 0},
-        'next_item_id': _lesson,
+        'next_item_id': dripLocked ? null : _lesson,
       });
     }
     return _ok(_lessonData(int.parse(path), rich: false));
@@ -207,6 +210,51 @@ class _LocalFixture {
 }
 
 void main() {
+  test(
+    'content drip refresh invalidates a previously cached protected image',
+    () async {
+      final f = _LocalFixture();
+      addTearDown(f.dispose);
+      await f.login();
+      final controller = LocalLearningController(f.repository);
+      addTearDown(controller.dispose);
+      await controller.openLesson(_lesson);
+      final lease = controller.lesson!;
+      expect(await controller.loadReadingImage(_key), base64Decode(_png));
+
+      f.dripLocked = true;
+      await controller.refresh();
+      expect(controller.lesson, isNull);
+      expect(controller.nextLessonId, isNull);
+      expect(
+        controller.curriculum?.curriculum.items.single.unlockMessage,
+        'Complete the earlier lesson.',
+      );
+      expect(await f.repository.image(lease, _key), isNull);
+      expect(f.richCalls.where((call) => call.key != null), hasLength(1));
+    },
+  );
+
+  test(
+    'content drip image denial revokes the open rich reading lease',
+    () async {
+      final f = _LocalFixture();
+      addTearDown(f.dispose);
+      await f.login();
+      final controller = LocalLearningController(f.repository);
+      addTearDown(controller.dispose);
+      await controller.openLesson(_lesson);
+      final lesson = controller.lesson!;
+      f.imageOverride = _error(403, 'CONTENT_LOCKED');
+      expect(await controller.loadReadingImage(_key), isNull);
+      expect(controller.lesson, isNull);
+      expect(f.repository.hasReadingAccess(lesson), isFalse);
+      expect(await f.repository.image(lesson, _key), isNull);
+      expect(f.richCalls.where((call) => call.key != null), hasLength(1));
+      expect(f.session.presentation.status, FixtureSessionStatus.authenticated);
+    },
+  );
+
   test(
     'header wire contract uses bearer, GET and exact lesson route',
     () async {

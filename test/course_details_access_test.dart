@@ -21,6 +21,8 @@ import 'package:jmc_app_v2/main.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as accounts;
 
+import 'fixtures/tab_header_finder.dart';
+
 const _confirmed = 'Fixture enrolment confirmed for this course.';
 const _enrol = 'Simulate free enrolment';
 const _curriculum = 'Start Learning';
@@ -273,7 +275,7 @@ void main() {
       );
 
       await _back(tester);
-      expect(find.widgetWithText(AppBar, 'Home'), findsOneWidget);
+      expect(findTabHeader('Home'), findsOneWidget);
       await _tab(tester, 'Courses');
       await _openCourse(tester);
       expect(find.text(_confirmed), findsOneWidget);

@@ -11,14 +11,67 @@ class CourseDiscoveryTile extends StatelessWidget {
     required this.course,
     required this.onTap,
     required this.showWebsiteInformation,
+    this.vertical = false,
   });
 
   final Course course;
   final VoidCallback onTap;
   final bool showWebsiteInformation;
+  final bool vertical;
 
   @override
   Widget build(BuildContext context) {
+    if (vertical) {
+      final theme = Theme.of(context);
+      return Card(
+        margin: EdgeInsets.zero,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              CourseFeaturedImage(
+                course: course,
+                fit: BoxFit.cover,
+                rounded: false,
+              ),
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(course.title, style: theme.textTheme.titleMedium),
+                    if (course.categories.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Text(
+                        course.categories.map((term) => term.name).join(' · '),
+                      ),
+                    ],
+                    if (course.rating case final rating?)
+                      Text(courseRatingLabel(rating)),
+                    if (showWebsiteInformation)
+                      const Text(websitePurchaseInformation),
+                    const SizedBox(height: 10),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            'View course',
+                            style: theme.textTheme.labelLarge,
+                          ),
+                        ),
+                        const Icon(Icons.chevron_right),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
     final metadata = [
       if (course.categories.isNotEmpty)
         Text(course.categories.map((term) => term.name).join(', ')),

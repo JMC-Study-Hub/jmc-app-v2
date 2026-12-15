@@ -206,10 +206,7 @@ void main() {
     expect(find.text('Saved JMC Study Hub catalogue'), findsOneWidget);
     await tester.tap(find.widgetWithText(NavigationDestination, 'My Learning'));
     await tester.pumpAndSettle();
-    expect(
-      find.text('My Learning is unavailable in Guest Mode.'),
-      findsOneWidget,
-    );
+    expect(find.text('Sign-in is currently unavailable.'), findsOneWidget);
     expect(find.text('Sign in'), findsNothing);
     await tester.tap(find.widgetWithText(NavigationDestination, 'Account'));
     await tester.pumpAndSettle();
@@ -220,7 +217,18 @@ void main() {
     expect(find.text('Register'), findsNothing);
     expect(find.text('Sign in'), findsNothing);
     expect(find.byType(TextField), findsNothing);
+    await tester.tap(find.byTooltip('Profile menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Help and Support'), findsWidgets);
+    expect(find.text('Sign in'), findsNothing);
+    expect(find.text('Sign up'), findsNothing);
+  });
 
+  testWidgets('guest demo shows archived course details', (tester) async {
+    await tester.pumpWidget(
+      JmcApp.guestDemo(repository: CachedCatalogueRepository.bundled()),
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(NavigationDestination, 'Courses'));
     await tester.pumpAndSettle();
     const title =
@@ -228,9 +236,13 @@ void main() {
     await tester.tap(find.text(title));
     await tester.pumpAndSettle();
     expect(find.text(title), findsOneWidget);
-    expect(find.text('Categories'), findsOneWidget);
-    expect(find.text('Tags'), findsOneWidget);
     expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Categories'), 220);
+    await tester.pumpAndSettle();
+    expect(find.text('Exam Preparation'), findsOneWidget);
+    await tester.scrollUntilVisible(find.text('Tags'), 220);
+    await tester.pumpAndSettle();
+    expect(find.text('Journalism'), findsOneWidget);
     expect(find.text('Curriculum'), findsNothing);
     expect(find.textContaining('Description is unavailable'), findsNothing);
     expect(find.text('Advertised previews'), findsNothing);

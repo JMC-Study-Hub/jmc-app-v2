@@ -45,6 +45,7 @@ final class VimeoPlaybackTracker {
   bool ready = false;
   bool buffering = false;
   bool failed = false;
+  bool playbackRequested = false;
   double position = 0;
   double watchedSeconds = 0;
   bool _playing = false;
@@ -62,11 +63,16 @@ final class VimeoPlaybackTracker {
       case 'ready':
         if (ready) return false;
         ready = true;
+      case 'play':
+        playbackRequested = true;
       case 'playing':
+        playbackRequested = true;
         _playing = true;
         _anchor = null;
       case 'pause':
       case 'ended':
+        playbackRequested = false;
+        buffering = false;
         _playing = false;
         _anchor = null;
       case 'bufferstart':
@@ -108,6 +114,7 @@ final class VimeoPlaybackTracker {
         }
       case 'error':
         failed = true;
+        playbackRequested = false;
         buffering = false;
         _anchor = null;
       default:

@@ -8,15 +8,85 @@ import '../../shared/rich_content.dart';
 import '../../shared/pilot_diagnostics.dart';
 import '../catalogue/course.dart';
 import '../catalogue/guest_thumbnail_cache.dart';
+import 'article_header.dart';
+import 'article_list_card.dart';
 import 'article_repository.dart';
 
 /// Owned by the navigation shell so revisiting Articles retains its state.
 class ArticleBrowseSession {
-  ArticleQuery _query = (search: '', category: null);
+  ArticleBrowseSession({int? category})
+    : _query = (search: '', category: category);
+
+  ArticleQuery _query;
   EditorialCategories? _categories;
   final _pages = <int, ArticlePage>{};
   String _typedSearch = '';
   double _offset = 0;
+}
+
+class HomeArticlePreview extends StatefulWidget {
+  const HomeArticlePreview({
+    super.key,
+    required this.repository,
+    required this.images,
+  });
+
+  final ArticleRepository repository;
+  final GuestThumbnailCache images;
+
+  @override
+  State<HomeArticlePreview> createState() => _HomeArticlePreviewState();
+}
+
+class _HomeArticlePreviewState extends State<HomeArticlePreview> {
+  late Future<({EditorialCategories categories, ArticlePage page})> _preview =
+      _load(widget.repository);
+
+  Future<({EditorialCategories categories, ArticlePage page})> _load(
+    ArticleRepository repository,
+  ) async {
+    final categories = await repository.categories();
+    final page = await repository.page(
+      (search: '', category: null),
+      1,
+      categories,
+    );
+    return (categories: categories, page: page);
+  }
+
+  @override
+  void didUpdateWidget(HomeArticlePreview oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.repository != widget.repository) {
+      _preview = _load(widget.repository);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder(
+    future: _preview,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const SizedBox.shrink();
+      }
+      if (snapshot.data case final data?) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            for (final article in data.page.articles.take(2))
+              _ArticleFeedCard(
+                key: ValueKey(article.id),
+                article: article,
+                categories: data.categories,
+                repository: widget.repository,
+                images: widget.images,
+              ),
+          ],
+        );
+      }
+      return const Text('Articles could not be loaded.');
+    },
+  );
 }
 
 class LiveArticlesPage extends StatefulWidget {
@@ -25,11 +95,13 @@ class LiveArticlesPage extends StatefulWidget {
     required this.repository,
     required this.session,
     required this.images,
+    this.tag,
   });
 
   final ArticleRepository repository;
   final ArticleBrowseSession session;
   final GuestThumbnailCache images;
+  final ArticleTag? tag;
 
   @override
   State<LiveArticlesPage> createState() => _LiveArticlesPageState();
@@ -111,7 +183,12 @@ class _LiveArticlesPageState extends State<LiveArticlesPage> {
       }
       if (next && categories != null) {
         final page = _feed._pages.length + 1;
-        final result = await _repository.page(_feed._query, page, categories);
+        final result = await _repository.page(
+          _feed._query,
+          page,
+          categories,
+          tag: widget.tag?.id,
+        );
         if (_current(revision)) setState(() => _feed._pages[page] = result);
         return;
       }
@@ -123,6 +200,7 @@ class _LiveArticlesPageState extends State<LiveArticlesPage> {
           _feed._query,
           1,
           categories,
+          tag: widget.tag?.id,
         );
         if (!_current(revision)) return;
         if (cached != null) setState(() => _feed._pages[1] = cached);
@@ -143,6 +221,7 @@ class _LiveArticlesPageState extends State<LiveArticlesPage> {
         1,
         policy,
         refresh: refresh,
+        tag: widget.tag?.id,
       );
       if (!_current(revision)) return;
       setState(() {
@@ -181,7 +260,13 @@ class _LiveArticlesPageState extends State<LiveArticlesPage> {
     ];
     final more = _feed._pages.values.lastOrNull?.hasMore ?? false;
     return Scaffold(
-      appBar: AppBar(title: const Text('Blog and articles')),
+      appBar: AppBar(
+        title: Text(
+          widget.tag == null
+              ? 'Blog and articles'
+              : 'Articles tagged ${widget.tag!.name}',
+        ),
+      ),
       body: SafeArea(
         child: Column(
           children: [
@@ -247,46 +332,12 @@ class _LiveArticlesPageState extends State<LiveArticlesPage> {
                     if (index == posts.length)
                       return _status(posts.isEmpty, more);
                     final post = posts[index];
-                    final labels = [
-                      for (final id in post.categories)
-                        if (categories!.byId[id] case final category?)
-                          category.name,
-                    ];
-                    return Card(
+                    return _ArticleFeedCard(
                       key: ValueKey(post.id),
-                      child: ListTile(
-                        title: Text(post.title),
-                        subtitle: Text(
-                          [
-                            if (labels.isNotEmpty) labels.join(' • '),
-                            if (post.summary.isNotEmpty) post.summary,
-                          ].join('\n'),
-                          maxLines: 3,
-                          overflow: TextOverflow.ellipsis,
-                        ),
-                        leading: post.mediaId == null
-                            ? null
-                            : _FeaturedImage(
-                                id: post.mediaId!,
-                                repository: _repository,
-                                images: widget.images,
-                                thumbnail: true,
-                              ),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: () {
-                          FocusManager.instance.primaryFocus?.unfocus();
-                          Navigator.of(context).push<void>(
-                            MaterialPageRoute(
-                              builder: (_) => _ReadArticlePage(
-                                summary: post,
-                                categories: categories!,
-                                repository: _repository,
-                                images: widget.images,
-                              ),
-                            ),
-                          );
-                        },
-                      ),
+                      article: post,
+                      categories: categories!,
+                      repository: _repository,
+                      images: widget.images,
                     );
                   },
                 ),
@@ -315,10 +366,49 @@ class _LiveArticlesPageState extends State<LiveArticlesPage> {
     if (empty)
       return const Padding(
         padding: EdgeInsets.only(top: 16),
-        child: Text('No matching articles.'),
+        child: StatusPanel(message: 'No matching articles.'),
       );
     return const SizedBox.shrink();
   }
+}
+
+class _ArticleFeedCard extends StatelessWidget {
+  const _ArticleFeedCard({
+    super.key,
+    required this.article,
+    required this.categories,
+    required this.repository,
+    required this.images,
+  });
+
+  final Article article;
+  final EditorialCategories categories;
+  final ArticleRepository repository;
+  final GuestThumbnailCache images;
+
+  @override
+  Widget build(BuildContext context) => ArticleListCard(
+    title: article.title,
+    categories: [
+      for (final id in article.categories)
+        if (categories.byId[id] case final category?) category.name,
+    ],
+    author: article.author?.name,
+    publishedDate: article.publishedDate,
+    onTap: () {
+      FocusManager.instance.primaryFocus?.unfocus();
+      Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => _ReadArticlePage(
+            summary: article,
+            categories: categories,
+            repository: repository,
+            images: images,
+          ),
+        ),
+      );
+    },
+  );
 }
 
 class _FeaturedImage extends StatefulWidget {
@@ -326,13 +416,11 @@ class _FeaturedImage extends StatefulWidget {
     required this.id,
     required this.repository,
     required this.images,
-    this.thumbnail = false,
   });
 
   final int id;
   final ArticleRepository repository;
   final GuestThumbnailCache images;
-  final bool thumbnail;
 
   @override
   State<_FeaturedImage> createState() => _FeaturedImageState();
@@ -355,34 +443,11 @@ class _FeaturedImageState extends State<_FeaturedImage> {
     future: _media,
     builder: (context, snapshot) {
       final media = snapshot.data;
-      if (media == null)
-        return widget.thumbnail
-            ? const SizedBox(width: 72, child: Icon(Icons.image_outlined))
-            : const SizedBox.shrink();
-      if (!widget.thumbnail)
-        return RichContentImage(
-          bytes: widget.images.load(media.url),
-          alt: media.alt,
-          aspectRatio: 1.6,
-        );
-      return SizedBox(
-        width: 72,
-        height: 52,
-        child: FutureBuilder(
-          future: widget.images.load(media.url),
-          builder: (context, snapshot) {
-            final bytes = snapshot.data;
-            const placeholder = Icon(Icons.image_outlined);
-            if (bytes == null || bytes.isEmpty) return placeholder;
-            return Image.memory(
-              bytes,
-              fit: BoxFit.cover,
-              cacheWidth: 216,
-              semanticLabel: media.alt.isEmpty ? null : media.alt,
-              errorBuilder: (context, error, stack) => placeholder,
-            );
-          },
-        ),
+      if (media == null) return const SizedBox.shrink();
+      return RichContentImage(
+        bytes: widget.images.load(media.url),
+        alt: media.alt,
+        aspectRatio: 1.6,
       );
     },
   );
@@ -430,6 +495,21 @@ class _ReadArticlePageState extends State<_ReadArticlePage> {
   void _attachScroll(double offset) {
     _scroll ??= ScrollController(initialScrollOffset: offset)
       ..addListener(() => _readingOffset = _scroll!.offset);
+  }
+
+  void _browseTaxonomy({int? category, ArticleTag? tag}) {
+    if (category != null && !widget.categories.allowsFilter(category)) return;
+    final session = ArticleBrowseSession(category: category);
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => LiveArticlesPage(
+          repository: widget.repository,
+          session: session,
+          images: widget.images,
+          tag: tag,
+        ),
+      ),
+    );
   }
 
   Future<void> _load() async {
@@ -498,9 +578,12 @@ class _ReadArticlePageState extends State<_ReadArticlePage> {
                   controller: _scroll,
                   padding: const EdgeInsets.all(16),
                   children: [
-                    Text(
-                      article.title,
-                      style: Theme.of(context).textTheme.headlineSmall,
+                    ArticleHeader(
+                      article: article,
+                      categories: widget.categories,
+                      images: widget.images,
+                      onCategory: (id) => _browseTaxonomy(category: id),
+                      onTag: (tag) => _browseTaxonomy(tag: tag),
                     ),
                     const SizedBox(height: 12),
                     if (article.mediaId case final id?)

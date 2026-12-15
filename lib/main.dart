@@ -3,7 +3,8 @@ import 'dart:async';
 // Keep the SDK's Material library while it remains available in this toolchain.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, kDebugMode, kIsWeb;
 
 import 'app_config.dart';
 import 'features/accounts_session/connected_learner.dart';
@@ -29,6 +30,8 @@ import 'features/learner/order_history_page.dart';
 import 'features/notifications/notification_page.dart';
 import 'features/student_resources/article_repository.dart';
 import 'navigation_shell.dart';
+import 'shared/branded_startup.dart';
+import 'shared/jmc_theme.dart';
 import 'shared/json_client.dart';
 import 'shared/recovery_status.dart';
 
@@ -174,6 +177,7 @@ class JmcApp extends StatelessWidget {
       nativeDetails: nativeDetails,
       publicDetails: publicCourseDetails,
       learner: connectedLearner,
+      showAppBar: source == CatalogueSource.controlledLive,
     );
     return source == CatalogueSource.controlledLive
         ? catalogue(null, null, null)
@@ -202,53 +206,12 @@ class JmcApp extends StatelessWidget {
 Widget buildJmcApplication(Widget home) => Builder(
   builder: (context) => MaterialApp(
     title: 'JMC Study Hub',
-    theme: _applicationTheme(
+    theme: jmcTheme(
       reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
     ),
     home: home,
   ),
 );
-
-ThemeData _applicationTheme({required bool reduceMotion}) {
-  const navy = Color(0xFF142D47);
-  return ThemeData(
-    colorScheme: ColorScheme.fromSeed(seedColor: navy).copyWith(
-      primary: navy,
-      onPrimary: Colors.white,
-      secondaryContainer: const Color(0xFFF2D94E),
-      onSecondaryContainer: navy,
-      surface: Colors.white,
-    ),
-    scaffoldBackgroundColor: const Color(0xFFFFFDEB),
-    pageTransitionsTheme: reduceMotion
-        ? PageTransitionsTheme(
-            builders: {
-              for (final platform in TargetPlatform.values)
-                platform: const _ReducedMotionTransitions(),
-            },
-          )
-        : null,
-  );
-}
-
-class _ReducedMotionTransitions extends PageTransitionsBuilder {
-  const _ReducedMotionTransitions();
-
-  @override
-  Duration get transitionDuration => Duration.zero;
-
-  @override
-  Duration get reverseTransitionDuration => Duration.zero;
-
-  @override
-  Widget buildTransitions<T>(
-    PageRoute<T> route,
-    BuildContext context,
-    Animation<double> animation,
-    Animation<double> secondaryAnimation,
-    Widget child,
-  ) => child;
-}
 
 class ApplicationStartup extends StatefulWidget {
   const ApplicationStartup({
@@ -266,10 +229,20 @@ class ApplicationStartup extends StatefulWidget {
 
 class _ApplicationStartupState extends State<ApplicationStartup> {
   late Future<JmcApp> _startup;
+  bool _brandPainted = false;
+  bool _holdingFirstFrame = false;
+  bool _presentingBrand = false;
 
   @override
   void initState() {
     super.initState();
+    final binding = WidgetsBinding.instance;
+    if (!kIsWeb &&
+        defaultTargetPlatform == TargetPlatform.android &&
+        !binding.firstFrameRasterized) {
+      binding.deferFirstFrame();
+      _holdingFirstFrame = true;
+    }
     _initialize();
   }
 
@@ -278,56 +251,75 @@ class _ApplicationStartupState extends State<ApplicationStartup> {
     _startup = Future<JmcApp>.sync(widget.initialize)..ignore();
   }
 
+  void _releaseFirstFrame() {
+    if (!_holdingFirstFrame) return;
+    _holdingFirstFrame = false;
+    WidgetsBinding.instance.allowFirstFrame();
+  }
+
+  Future<void> _presentBrand() async {
+    if (!mounted || _brandPainted || _presentingBrand) return;
+    _presentingBrand = true;
+    if (_holdingFirstFrame) {
+      // Submit the decoded brand as the first Android frame before switching
+      // the route. The splash duration follows rendering and initialization.
+      final binding = WidgetsBinding.instance;
+      _releaseFirstFrame();
+      await binding.waitUntilFirstFrameRasterized;
+      await binding.endOfFrame;
+    }
+    if (mounted) setState(() => _brandPainted = true);
+  }
+
+  @override
+  void dispose() {
+    _releaseFirstFrame();
+    super.dispose();
+  }
+
   @override
   Widget build(BuildContext context) => buildJmcApplication(
     FutureBuilder<JmcApp>(
       future: _startup,
       builder: (context, snapshot) {
+        if (!_brandPainted ||
+            snapshot.connectionState != ConnectionState.done) {
+          return BrandedStartup(
+            onLogoPainted: () => unawaited(_presentBrand()),
+          );
+        }
         if (snapshot.connectionState == ConnectionState.done &&
             snapshot.hasData) {
           return snapshot.requireData._buildHome();
         }
-        final failed =
-            snapshot.connectionState == ConnectionState.done &&
-            snapshot.hasError;
         return Scaffold(
           appBar: AppBar(title: const Text('JMC Study Hub')),
           body: SafeArea(
             child: ListView(
               padding: const EdgeInsets.all(24),
               children: [
-                if (failed) ...[
-                  RecoveryStatus(
-                    message: 'JMC Study Hub could not start.',
-                    onRetry: () => setState(_initialize),
+                RecoveryStatus(
+                  message: 'JMC Study Hub could not start.',
+                  onRetry: () => setState(_initialize),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton(
+                    onPressed: () => setState(() {
+                      _startup = Future.value(
+                        widget.guestDemo
+                            ? JmcApp.guestDemo(
+                                repository: CachedCatalogueRepository.android(),
+                              )
+                            : JmcApp(
+                                repository: CachedCatalogueRepository.android(),
+                                source: CatalogueSource.cached,
+                              ),
+                      );
+                    }),
+                    child: const Text('Open offline catalogue'),
                   ),
-                  Align(
-                    alignment: Alignment.centerLeft,
-                    child: TextButton(
-                      onPressed: () => setState(() {
-                        _startup = Future.value(
-                          widget.guestDemo
-                              ? JmcApp.guestDemo(
-                                  repository:
-                                      CachedCatalogueRepository.android(),
-                                )
-                              : JmcApp(
-                                  repository:
-                                      CachedCatalogueRepository.android(),
-                                  source: CatalogueSource.cached,
-                                ),
-                        );
-                      }),
-                      child: const Text('Open offline catalogue'),
-                    ),
-                  ),
-                ] else
-                  Center(
-                    child: Semantics(
-                      liveRegion: true,
-                      child: const Text('Starting JMC Study Hub'),
-                    ),
-                  ),
+                ),
               ],
             ),
           ),

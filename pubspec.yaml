@@ -19,3 +19,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/catalogue/jmc_catalogue_snapshot.json
+    - assets/brand/jmc-logo-on-navy.png

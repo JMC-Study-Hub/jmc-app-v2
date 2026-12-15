@@ -43,7 +43,7 @@ Future<void> openCatalogue(
       curriculumViewer: curriculumViewer,
     ),
   );
-  await tester.tap(find.text('Browse courses'));
+  await tester.tap(find.byKey(const ValueKey('home-view-all-courses')));
   await tester.pump();
 }
 

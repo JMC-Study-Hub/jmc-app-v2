@@ -538,10 +538,14 @@ GoogleLinkResponse _linked(_Fields fields) =>
     (linked: fields.fixed('linked', true, true));
 
 ProfileResponse _profile(_Fields fields) {
-  final profile = fields.object('profile');
+  final profile = fields.contains('profile')
+      ? fields.object('profile')
+      : fields;
+  final id = profile.read<int>('id');
+  if (id <= 0) throw const FormatException();
   return (
     profile: AccountProfile(
-      id: profile.read<int>('id'),
+      id: id,
       username: profile.read<String>('username'),
       email: profile.read<String>('email'),
       firstName: profile.read<String>('first_name'),
@@ -551,11 +555,14 @@ ProfileResponse _profile(_Fields fields) {
   );
 }
 
-PasswordChangeResponse _passwordChanged(_Fields fields) => (
-  status: fields.fixed(
-    'status',
-    'password_changed',
-    PasswordStatus.passwordChanged,
-  ),
-  reauthenticate: fields.fixed('reauthenticate', true, true),
-);
+PasswordChangeResponse _passwordChanged(_Fields fields) {
+  final confirmed = fields.contains('password_changed');
+  if (confirmed) fields.fixed('password_changed', true, true);
+  if (!confirmed || fields.contains('status')) {
+    fields.fixed('status', 'password_changed', PasswordStatus.passwordChanged);
+  }
+  return (
+    status: PasswordStatus.passwordChanged,
+    reauthenticate: fields.fixed('reauthenticate', true, true),
+  );
+}

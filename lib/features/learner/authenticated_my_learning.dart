@@ -4,6 +4,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 
 import '../accounts_contract/accounts_endpoints.dart';
+import '../catalogue/course.dart';
+import '../catalogue/course_thumbnail.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_repository/session_courses_repository.dart';
 
@@ -17,6 +19,7 @@ class AuthenticatedMyLearning extends StatefulWidget {
     this.courseActions,
     this.resumeOnly = false,
     this.onOpenCourse,
+    this.thumbnailFallback,
   });
 
   final SessionCoursesRepository repository;
@@ -26,6 +29,7 @@ class AuthenticatedMyLearning extends StatefulWidget {
   final Widget? Function(LearningCourseCard course)? courseActions;
   final bool resumeOnly;
   final Future<void> Function(LearningCourseCard)? onOpenCourse;
+  final String? Function(int courseId)? thumbnailFallback;
 
   @override
   AuthenticatedMyLearningState createState() => AuthenticatedMyLearningState();
@@ -37,8 +41,10 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
   int _revision = 0;
   int _page = 1;
   bool _loading = false;
+  bool _routeCurrent = false;
   String? _failure;
   Timer? _revalidate;
+  bool get _showing => widget.active && _routeCurrent;
 
   @override
   void initState() {
@@ -51,7 +57,23 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
     _scope = session.accountScope;
     _authorization = session.authorizationContext;
     widget.repository.addListener(_repositoryChanged);
-    if (widget.active && _scope != null) unawaited(_load(1));
+    if (_showing && _scope != null) unawaited(_load(1));
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final routeCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (_routeCurrent == routeCurrent) return;
+    _routeCurrent = routeCurrent;
+    if (_showing) {
+      if (!widget.repository.productionRichReading ||
+          widget.repository.cachedLearning(_page) == null) {
+        unawaited(_load(_page));
+      }
+    } else {
+      _revalidate?.cancel();
+    }
   }
 
   @override
@@ -80,7 +102,7 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
       _authorization = authorization;
       if (changedAccount) _clear();
     });
-    if (widget.active && scope != null && (changedAccount || recovered)) {
+    if (_showing && scope != null && (changedAccount || recovered)) {
       unawaited(_load(_page));
     }
   }
@@ -94,11 +116,16 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
   }
 
   Future<void> refresh() => _load(_page, force: true);
-  Future<void> revalidate() => _load(_page);
-
   Future<void> _load(int page, {bool force = false}) async {
-    final scope = widget.repository.session.accountScope;
-    if (!widget.active || _loading || scope == null || scope != _scope) return;
+    final repository = widget.repository;
+    final scope = repository.session.accountScope;
+    if (!_showing || _loading || scope == null || scope != _scope) return;
+    if (repository.productionRichReading &&
+        !force &&
+        page == _page &&
+        repository.hasFreshLearning(page)) {
+      return;
+    }
     final revision = ++_revision;
     setState(() {
       _page = page;
@@ -123,7 +150,9 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
             : 'My Learning could not be loaded.';
       }
     });
-    if (widget.active && result is AccountsSuccess<LearningResponse>) {
+    if (_showing &&
+        !repository.productionRichReading &&
+        result is AccountsSuccess<LearningResponse>) {
       _revalidate = Timer(
         SessionCoursesRepository.learningFreshness,
         () => unawaited(_load(_page)),
@@ -137,7 +166,46 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
       return;
     }
     await widget.onOpenCourse?.call(course);
-    if (mounted && widget.active) await _load(_page);
+  }
+
+  Widget _courseCard(LearningCourseCard course, {Widget? actions}) {
+    final thumbnail =
+        verifiedCatalogueThumbnail(course.thumbnailUrl) ??
+        verifiedCatalogueThumbnail(widget.thumbnailFallback?.call(course.id));
+    return Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          if (thumbnail != null)
+            CourseFeaturedImage.fromListing(
+              courseId: course.id,
+              thumbnailUrl: thumbnail.toString(),
+              rounded: false,
+            ),
+          ListTile(
+            title: Text(
+              course.title,
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            onTap: widget.onOpenCourse == null
+                ? null
+                : () => _openCourse(course),
+            subtitle: course.categories.isEmpty
+                ? null
+                : Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(
+                      course.categories.map((term) => term.name).join(' · '),
+                    ),
+                  ),
+            trailing: widget.onOpenCourse == null
+                ? null
+                : const Icon(Icons.chevron_right),
+          ),
+          if (actions != null) actions,
+        ],
+      ),
+    );
   }
 
   @override
@@ -152,6 +220,32 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
     final session = widget.repository.session;
     final signedIn = _scope != null && session.accountScope == _scope;
     final listing = widget.repository.cachedLearning(_page);
+    if (widget.resumeOnly) {
+      if (!signedIn || listing == null) return const SizedBox.shrink();
+      final cards = [
+        for (final course in listing.items)
+          if (widget.courseActions?.call(course) case final actions?)
+            _courseCard(course, actions: actions),
+      ];
+      if (cards.isEmpty) return const SizedBox.shrink();
+      return Padding(
+        padding: const EdgeInsets.only(top: 20),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          spacing: 8,
+          children: [
+            Semantics(
+              header: true,
+              child: Text(
+                'Continue learning',
+                style: Theme.of(context).textTheme.titleLarge,
+              ),
+            ),
+            ...cards,
+          ],
+        ),
+      );
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -175,34 +269,11 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
             onPressed: refresh,
             child: const Text('Refresh My Learning'),
           ),
-        ] else if (widget.resumeOnly) ...[
-          for (final course in listing.items)
-            if (widget.courseActions?.call(course) case final actions?) actions,
         ] else ...[
           if (listing.items.isEmpty)
             const Text('No courses were returned on this page.'),
           for (final course in listing.items)
-            Card(
-              child: Column(
-                children: [
-                  ListTile(
-                    title: Text(course.title),
-                    onTap: widget.onOpenCourse == null
-                        ? null
-                        : () => _openCourse(course),
-                    subtitle: course.categories.isEmpty
-                        ? null
-                        : Text(
-                            course.categories
-                                .map((term) => term.name)
-                                .join(', '),
-                          ),
-                  ),
-                  if (widget.courseActions?.call(course) case final actions?)
-                    actions,
-                ],
-              ),
-            ),
+            _courseCard(course, actions: widget.courseActions?.call(course)),
           if (listing.items.isEmpty && widget.onBrowseCourses != null)
             FilledButton(
               onPressed: widget.onBrowseCourses,

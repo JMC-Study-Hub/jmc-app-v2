@@ -111,9 +111,11 @@ final class RemoteDemoBackend extends ChangeNotifier
     JsonRequest? request,
     ProtectedReadingRequest? richRequest,
     SecureSessionStorage? sessionStorage,
+    DateTime Function()? clock,
     this.learningFlags,
     this.designatedPreview = false,
     bool enableProductionRichReading = false,
+    bool enableProductionVideoPilot = false,
   }) : _base = authorizedStagingBase(
          suppliedBase,
          approvedBase,
@@ -122,7 +124,9 @@ final class RemoteDemoBackend extends ChangeNotifier
        _request = request ?? const JsonClient().requestResponse,
        _richRequest = richRequest ?? _productionReadingRequest,
        _enableProductionRichReading = enableProductionRichReading,
+       _enableProductionVideoPilot = enableProductionVideoPilot,
        _sessionStorage = sessionStorage,
+       _clock = clock ?? DateTime.now,
        _status = suppliedBase.isEmpty && approvedBase.isEmpty
            ? RemoteDemoStatus.unconfigured
            : RemoteDemoStatus.unauthorized {
@@ -133,7 +137,9 @@ final class RemoteDemoBackend extends ChangeNotifier
   final JsonRequest _request;
   final ProtectedReadingRequest _richRequest;
   final bool _enableProductionRichReading;
+  final bool _enableProductionVideoPilot;
   final SecureSessionStorage? _sessionStorage;
+  final DateTime Function() _clock;
   final RemoteLearningFlags? learningFlags;
   final bool designatedPreview;
   static const _pilots = {'jmc_pilot_01': 8993, 'jmc_pilot_02': 8994};
@@ -155,6 +161,18 @@ final class RemoteDemoBackend extends ChangeNotifier
         id,
       ) ??
       false;
+
+  bool _allowsVideoGrant(int id) {
+    final course = _pilotCourse;
+    return _enableProductionVideoPilot &&
+        productionRichReading &&
+        _readingAvailable &&
+        session.authorizationContext != null &&
+        course != null &&
+        _listed(course) &&
+        _allowsPilotLesson(id);
+  }
+
   LoginOptions? _previewLoginOptions;
   int? _listedScope;
   final _listedPages = <int, Set<int>>{};
@@ -165,7 +183,7 @@ final class RemoteDemoBackend extends ChangeNotifier
 
   late final session = FixtureSessionController(
     repository: this,
-    clock: DateTime.now,
+    clock: _clock,
     persistence: _base != null && _sessionStorage != null
         ? (storage: _sessionStorage, origin: Uri.parse(_base.origin))
         : null,
@@ -181,6 +199,7 @@ final class RemoteDemoBackend extends ChangeNotifier
           allowsLearning: () => myLearningAvailable,
           productionRichReading: productionRichReading,
           learningCountsAreCandidates: !designatedPreview,
+          clock: _clock,
         );
 
   RemoteDemoStatus get status => _status;
@@ -223,10 +242,14 @@ final class RemoteDemoBackend extends ChangeNotifier
   void _invalidateLearning() {
     _listedScope = null;
     _listedPages.clear();
-    for (final repository in _learningRepositories.values) {
-      repository.invalidateAccess();
-    }
-    _learningRepositories.clear();
+    _learningRepositories.removeWhere((_, repository) {
+      final retain =
+          productionRichReading &&
+          !repository.courses.isDisposed &&
+          repository.accountScope == session.accountScope;
+      repository.invalidateAccess(retainReader: retain);
+      return !retain;
+    });
   }
 
   void _recordLearningPage(int scope, int page, LearningResponse? data) {
@@ -417,7 +440,7 @@ final class RemoteDemoBackend extends ChangeNotifier
         bearer == null ||
         !isAccountsHex64(bearer) ||
         body != null ||
-        !_allowedCourseRequest(method, uri) ||
+        !_allowedCourseRequest(method, uri, dispatch: true) ||
         (rich &&
             (!productionRichReading ||
                 method != 'GET' ||
@@ -481,7 +504,7 @@ final class RemoteDemoBackend extends ChangeNotifier
     onResponse: onResponse,
   );
 
-  bool _allowedCourseRequest(String method, Uri uri) {
+  bool _allowedCourseRequest(String method, Uri uri, {bool dispatch = false}) {
     if (uri.path == '${CoursesRequest.namespace}/learning') {
       final page = int.tryParse(uri.queryParameters['page'] ?? '');
       return myLearningAvailable &&
@@ -492,6 +515,14 @@ final class RemoteDemoBackend extends ChangeNotifier
           uri.query == 'page=$page&per_page=20';
     }
     if (uri.hasQuery) return false;
+    if (_videoGrantRoute.firstMatch(uri.path) case final match?) {
+      final repository = _learningRepositories[_pilotCourse];
+      final id = int.parse(match[1]!);
+      return method == 'POST' &&
+          (dispatch
+              ? repository?.takeVideoGrantAuthorization(id) == true
+              : repository?.canPlayVideo(id) == true);
+    }
     final match = _courseRoute.firstMatch(uri.path);
     if (match == null) return false;
     if (productionRichReading) {
@@ -517,6 +548,9 @@ final class RemoteDemoBackend extends ChangeNotifier
   static final _courseRoute = RegExp(
     r'^/wp-json/jmc-mobile/v1/(courses|lessons)/[1-9][0-9]{0,9}(?:/(entitlement|curriculum|completion|complete))?$',
   );
+  static final _videoGrantRoute = RegExp(
+    r'^/wp-json/jmc-mobile/v1/lessons/([1-9][0-9]{0,9})/video/grant$',
+  );
 }
 
 Future<JsonResponse> _productionReadingRequest(
@@ -532,14 +566,18 @@ Future<JsonResponse> _productionReadingRequest(
   onResponse: onResponse,
 );
 
-final class _RemoteLearningRepository with RichLearningAccess {
-  _RemoteLearningRepository(this.backend, this.courses, this.courseId);
+final class _RemoteLearningRepository
+    with RichLearningAccess, VerifiedVideoLearning
+    implements VideoLearningRepository, PilotCurriculumNavigation {
+  _RemoteLearningRepository(this.backend, this.courses, this.courseId)
+    : accountScope = courses.session.accountScope!;
 
   final RemoteDemoBackend backend;
   @override
   final SessionCoursesRepository courses;
   @override
   final int courseId;
+  final int accountScope;
   @override
   late final ProtectedReadingRepository? richReader =
       backend.productionRichReading
@@ -556,15 +594,22 @@ final class _RemoteLearningRepository with RichLearningAccess {
   int? _verifiedIncompleteLesson;
   bool _courseEligible = false;
   AccountsSuccess<LocalCurriculumResponse>? _previewCurriculum;
+  DateTime? _previewVerifiedAt;
 
-  void invalidateAccess() {
-    disposeRichReading();
+  void invalidateAccess({bool retainReader = false}) {
+    clearVideoEligibility();
+    if (retainReader) {
+      invalidateReadingAccess();
+    } else {
+      disposeRichReading();
+    }
     _entitledScope = null;
     _readingLessons = {};
     _incompleteReadingLessons = {};
     _verifiedIncompleteLesson = null;
     _courseEligible = false;
     _previewCurriculum = null;
+    _previewVerifiedAt = null;
   }
 
   bool get _entitled =>
@@ -593,20 +638,51 @@ final class _RemoteLearningRepository with RichLearningAccess {
       (!backend.productionRichReading || backend._allowsPilotLesson(id));
 
   @override
-  Future<AccountsResult<EntitlementResponse>?> entitlement() async {
+  bool supportsVideoPlayback(int id) =>
+      backend._pilotCourse == courseId &&
+      supportsLesson(id) &&
+      backend._allowsVideoGrant(id);
+
+  @override
+  Uri videoPlayerPage(int id) => courses.videoPlayerPage(id);
+
+  @override
+  Future<AccountsResult<EntitlementResponse>?> navigationEntitlement() =>
+      _verifyEntitlement(reuseCurriculum: true);
+
+  @override
+  Future<AccountsResult<EntitlementResponse>?> entitlement() =>
+      _verifyEntitlement();
+
+  Future<AccountsResult<EntitlementResponse>?> _verifyEntitlement({
+    bool reuseCurriculum = false,
+  }) async {
     if (!canRead) return null;
     if (backend.designatedPreview) {
-      _previewCurriculum = null;
-      _entitledScope = null;
-      if (courses.session.accountScope == null || !backend._listed(courseId))
+      if (accountScope != courses.session.accountScope ||
+          !backend._listed(courseId))
         return null;
-      final result = await courses.readProtected(
-        CoursesRequests.localCurriculum(courseId),
-      );
+      final age = _previewVerifiedAt == null
+          ? null
+          : backend._clock().difference(_previewVerifiedAt!);
+      final cached =
+          reuseCurriculum &&
+              _entitled &&
+              age != null &&
+              !age.isNegative &&
+              age < SessionCoursesRepository.learningFreshness
+          ? _previewCurriculum
+          : null;
+      final result =
+          cached ??
+          await courses.readProtected(
+            CoursesRequests.localCurriculum(courseId),
+          );
       final scope = courses.session.authorizationContext;
-      if (scope == null || !backend._listed(courseId)) return null;
+      if (scope == null || scope.scope != accountScope || !canRead) return null;
       if (result is AccountsSuccess<LocalCurriculumResponse>) {
         _previewCurriculum = result;
+        if (cached == null) _previewVerifiedAt = backend._clock();
         _entitledScope = scope;
         return AccountsSuccess(result.status, result.requestId!, (
           courseId: courseId,
@@ -614,8 +690,19 @@ final class _RemoteLearningRepository with RichLearningAccess {
           reason: null,
         ));
       }
-      _readingLessons = {};
-      invalidateReadingAccess();
+      if (!backend.productionRichReading ||
+          !_entitled ||
+          !isTemporaryCoursesFailure(result)) {
+        _previewCurriculum = null;
+        _previewVerifiedAt = null;
+        _entitledScope = null;
+        _readingLessons = {};
+        invalidateReadingAccess();
+        if (backend.productionRichReading &&
+            const {401, 403, 404}.contains(result?.status)) {
+          courses.invalidateLearning();
+        }
+      }
       if (result is AccountsApiFailure<LocalCurriculumResponse>) {
         return AccountsApiFailure(
           result.status,
@@ -626,7 +713,13 @@ final class _RemoteLearningRepository with RichLearningAccess {
           message: result.message,
         );
       }
-      return null;
+      return result is InvalidAccountsResponse<LocalCurriculumResponse>
+          ? InvalidAccountsResponse(
+              result.status,
+              result.requestId,
+              result.kind,
+            )
+          : null;
     }
     final reply = await courses.entitlement(courseId);
     final scope = courses.session.authorizationContext;
@@ -683,11 +776,12 @@ final class _RemoteLearningRepository with RichLearningAccess {
   Future<AccountsResult<ProtectedLessonResponse>?> lesson(int id) async {
     _verifiedIncompleteLesson = null;
     if (!supportsLesson(id)) return null;
-    final result =
-        await (richReader?.lesson(id) ??
-            courses.readProtected(
-              CoursesRequests.localReadingLesson(courseId, id),
-            ));
+    final reading =
+        richReader?.lesson(id) ??
+        courses.readProtected(CoursesRequests.localReadingLesson(courseId, id));
+    final result = await (supportsVideoPlayback(id)
+        ? verifyVideoFromReading(id, reading)
+        : reading);
     if (supportsLesson(id) &&
         result is AccountsSuccess<ProtectedLessonResponse> &&
         !result.data.completed) {

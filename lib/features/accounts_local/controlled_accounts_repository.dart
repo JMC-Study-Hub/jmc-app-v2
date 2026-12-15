@@ -9,10 +9,17 @@ import '../accounts_contract/accounts_requests.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_repository/accounts_repository.dart';
 
+const localProgressAcceptanceStudentId = 8989;
+const localQuizStudentId = 8988;
+
 const approvedLocalStudents = {
   'jmc_test_student_01': 8983,
   'jmc_test_student_02': 8984,
+  'jmc_test_drip_01': 8987,
+  'jmc_test_quiz_01': localQuizStudentId,
+  'jmc_test_progress_02': localProgressAcceptanceStudentId,
 };
+const approvedLocalAccountMutationStudent = 8985;
 
 typedef _Endpoint = AccountsEndpoint<AccountsRequest, Object?>;
 typedef LocalAccountsRequest =
@@ -45,6 +52,9 @@ final class ControlledAccountsRepository implements AccountsRepository {
     AccountsEndpoints.registrationOptions: AccountLifecycle.registration,
     AccountsEndpoints.register: AccountLifecycle.registration,
     AccountsEndpoints.passwordForgot: AccountLifecycle.passwordRecovery,
+    AccountsEndpoints.profile: AccountLifecycle.profile,
+    AccountsEndpoints.updateProfile: AccountLifecycle.profile,
+    AccountsEndpoints.changePassword: AccountLifecycle.passwordChange,
   };
 
   static Set<DebugLocalRoute> get authorizedRoutes => routesFor(const {});
@@ -75,7 +85,9 @@ final class ControlledAccountsRepository implements AccountsRepository {
 
   bool get _allowRegisteredStudent =>
       _acceptedLifecycle.contains(AccountLifecycle.registration) ||
-      _acceptedLifecycle.contains(AccountLifecycle.passwordRecovery);
+      _acceptedLifecycle.contains(AccountLifecycle.passwordRecovery) ||
+      _acceptedLifecycle.contains(AccountLifecycle.profile) ||
+      _acceptedLifecycle.contains(AccountLifecycle.passwordChange);
 
   bool get _allowVerificationStudent =>
       _acceptedLifecycle.contains(AccountLifecycle.registration);
@@ -149,6 +161,37 @@ final class ControlledAccountsRepository implements AccountsRepository {
         : null;
     if (request is LoginRequest && expectedId == null) {
       throw ArgumentError('Only approved synthetic usernames are permitted.');
+    }
+    if (endpoint == AccountsEndpoints.updateProfile ||
+        endpoint == AccountsEndpoints.changePassword) {
+      // Verify the bearer owner even when no login occurred in this process.
+      final actor = await send(
+        AccountsEndpoints.me,
+        const NoAccountsBody(),
+        accessToken: accessToken,
+      );
+      if (actor case final AccountsApiFailure<CurrentUserResponse> failure) {
+        return AccountsApiFailure(
+          failure.status,
+          failure.requestId,
+          envelope: failure.envelope,
+          code: failure.code,
+          wireCode: failure.wireCode,
+          message: failure.message,
+        );
+      }
+      if (actor is! AccountsSuccess<CurrentUserResponse> ||
+          actor.data.user.id != approvedLocalAccountMutationStudent ||
+          lifecycle?.available(_acceptedLifecycle, _bootstrap) != true) {
+        return const AccountsApiFailure(
+          403,
+          null,
+          envelope: AccountsErrorEnvelope.jmc,
+          code: null,
+          wireCode: 'LOCAL_ACCOUNT_OPERATION_UNAVAILABLE',
+          message: 'The controlled account operation is unavailable.',
+        );
+      }
     }
     if (endpoint == AccountsEndpoints.bootstrap) {
       _bootstrap = null;

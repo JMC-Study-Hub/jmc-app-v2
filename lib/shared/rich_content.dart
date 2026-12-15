@@ -260,7 +260,12 @@ class _RichContentState extends State<RichContent> {
 
   Widget _paragraph(List<InlineSpan> spans, {TextStyle? style}) => Padding(
     padding: const EdgeInsets.only(bottom: 12),
-    child: Text.rich(TextSpan(children: spans), style: _body.merge(style)),
+    child: Text.rich(
+      TextSpan(children: spans),
+      style: _body
+          .merge(style)
+          .copyWith(fontFamilyFallback: _body.fontFamilyFallback),
+    ),
   );
 
   Widget _block(dom.Element element) {

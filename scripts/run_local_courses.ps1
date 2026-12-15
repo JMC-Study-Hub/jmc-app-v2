@@ -4,6 +4,8 @@ param(
     [string]$Mode = 'Courses',
     [switch]$EnableCompletion,
     [switch]$EnableRichReading,
+    [switch]$EnableVideo,
+    [string]$ReadinessServiceInfo,
     [switch]$KeepReverse
 )
 
@@ -13,6 +15,12 @@ if ($EnableCompletion -and $Mode -notin @('Integration', 'Unified')) {
 }
 if ($EnableRichReading -and $Mode -ne 'Unified') {
     throw 'Rich reading is available only in controlled Unified mode.'
+}
+if ($EnableVideo -and $Mode -ne 'Unified') {
+    throw 'Video is available only in controlled Unified mode.'
+}
+if ($ReadinessServiceInfo -and $Mode -ne 'Unified') {
+    throw 'The read-only readiness diagnostic requires controlled Unified mode.'
 }
 $project = Split-Path -Parent $PSScriptRoot
 $certificatePath = Join-Path $env:APPDATA 'Local\run\router\nginx\certs\jmc-dev.local.crt'
@@ -57,7 +65,13 @@ try {
     $localCheck = $Mode.ToLowerInvariant()
     $completion = $EnableCompletion.IsPresent.ToString().ToLowerInvariant()
     $richReading = $EnableRichReading.IsPresent.ToString().ToLowerInvariant()
-    flutter run --debug --no-pub -d $DeviceId -t lib/main_local_courses.dart "--dart-define=JMC_LOCAL_CHECK=$localCheck" "--dart-define=JMC_LOCAL_COMPLETION=$completion" "--dart-define=JMC_LOCAL_RICH_READING=$richReading"
+    $video = $EnableVideo.IsPresent.ToString().ToLowerInvariant()
+    $diagnostic = @()
+    if ($ReadinessServiceInfo) {
+        $diagnostic += "--vmservice-out-file=$ReadinessServiceInfo"
+        $diagnostic += '--dart-define=JMC_LOCAL_PROGRESS_READINESS=true'
+    }
+    flutter run --debug --no-pub -d $DeviceId -t lib/main_local_courses.dart "--dart-define=JMC_LOCAL_CHECK=$localCheck" "--dart-define=JMC_LOCAL_COMPLETION=$completion" "--dart-define=JMC_LOCAL_RICH_READING=$richReading" "--dart-define=JMC_LOCAL_VIDEO=$video" @diagnostic
     if ($LASTEXITCODE -ne 0) { throw 'Flutter could not launch controlled local mode.' }
 } finally {
     if ($addedReverse -and -not $KeepReverse) {

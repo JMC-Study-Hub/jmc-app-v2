@@ -53,6 +53,7 @@ final class FixtureSessionController extends ChangeNotifier {
   bool _restorationPending = false;
   bool _persistenceUnavailable = false;
   int _generation = 0;
+  int? _passwordChangeGeneration;
   bool _disposed = false;
 
   bool get restoring => _restoring;
@@ -340,7 +341,9 @@ final class FixtureSessionController extends ChangeNotifier {
     AccountsEndpoints.profile,
     const NoAccountsBody(),
     replayRead: true,
-    onSuccess: (data) => _profile = data.profile,
+    validate: (data, user) => data.profile.id == user.id,
+    onSuccess: _applyProfile,
+    requireCurrentToken: true,
   );
 
   Future<AccountsResult<ProfileResponse>?> updateProfile(
@@ -348,8 +351,18 @@ final class FixtureSessionController extends ChangeNotifier {
   ) => _protected(
     AccountsEndpoints.updateProfile,
     request,
-    onSuccess: (data) => _profile = data.profile,
+    validate: (data, user) => data.profile.id == user.id,
+    onSuccess: _applyProfile,
+    requireCurrentToken: true,
   );
+
+  void _applyProfile(ProfileResponse data) {
+    _profile = data.profile;
+    _identity = AccountIdentity(
+      id: data.profile.id,
+      displayName: data.profile.displayName,
+    );
+  }
 
   Future<AccountsResult<GoogleLinkResponse>?> linkGoogle(
     GoogleLinkRequest request,
@@ -359,13 +372,23 @@ final class FixtureSessionController extends ChangeNotifier {
     PasswordChangeRequest request,
   ) async {
     final generation = _generation;
-    final result = await _protected(AccountsEndpoints.changePassword, request);
-    if (_isCurrent(generation) &&
-        result is AccountsSuccess<PasswordChangeResponse> &&
-        result.data.reauthenticate) {
-      await _end(FixtureSessionStatus.reauthenticationRequired);
+    if (_passwordChangeGeneration == generation) return null;
+    _passwordChangeGeneration = generation;
+    try {
+      final result = await _protected(
+        AccountsEndpoints.changePassword,
+        request,
+      );
+      if (_isCurrent(generation) &&
+          result is AccountsSuccess<PasswordChangeResponse> &&
+          result.data.reauthenticate) {
+        await _end(FixtureSessionStatus.reauthenticationRequired);
+      }
+      return result;
+    } finally {
+      if (_passwordChangeGeneration == generation)
+        _passwordChangeGeneration = null;
     }
-    return result;
   }
 
   /// Clears local state before attempting optional fixture-side revocation.
@@ -430,6 +453,7 @@ final class FixtureSessionController extends ChangeNotifier {
     Request request, {
     bool replayRead = false,
     bool allowRefresh = true,
+    bool requireCurrentToken = false,
     bool Function(Response, AccountIdentity)? validate,
     void Function(Response)? onSuccess,
     VoidCallback? onFailure,
@@ -440,7 +464,7 @@ final class FixtureSessionController extends ChangeNotifier {
     validate: validate,
     onSuccess: onSuccess,
     onFailure: onFailure,
-    requireCurrentToken: onFailure != null,
+    requireCurrentToken: requireCurrentToken || onFailure != null,
   );
 
   /// A separately authorized read uses the same session and single-flight
@@ -448,23 +472,27 @@ final class FixtureSessionController extends ChangeNotifier {
   Future<AccountsResult<Response>?> readWithSession<Response>(
     Future<AccountsResult<Response>> Function(String token) read, {
     VoidCallback? onVerified,
+    bool reportDependencyFailure = true,
   }) => _readSession(
     read,
     replayRead: true,
     allowRefresh: true,
     requireCurrentToken: true,
     onVerified: onVerified,
+    reportDependencyFailure: reportDependencyFailure,
   );
 
   /// May rotate an expired session after rejection. The caller must never
   /// replay the submitted mutation automatically.
   Future<AccountsResult<Response>?> writeWithSession<Response>(
-    Future<AccountsResult<Response>> Function(String token) write,
-  ) => _readSession(
+    Future<AccountsResult<Response>> Function(String token) write, {
+    bool reportDependencyFailure = true,
+  }) => _readSession(
     write,
     replayRead: false,
     allowRefresh: true,
     requireCurrentToken: true,
+    reportDependencyFailure: reportDependencyFailure,
   );
 
   Future<AccountsResult<Response>?> _readSession<Response>(
@@ -472,6 +500,7 @@ final class FixtureSessionController extends ChangeNotifier {
     required bool replayRead,
     required bool allowRefresh,
     bool requireCurrentToken = false,
+    bool reportDependencyFailure = true,
     bool Function(Response, AccountIdentity)? validate,
     void Function(Response)? onSuccess,
     VoidCallback? onFailure,
@@ -517,12 +546,15 @@ final class FixtureSessionController extends ChangeNotifier {
           _publish(FixtureSessionStatus.authenticated);
         }
       } else {
-        await _applyProtectedFailure(
-          _errorCode(result) ??
-              (persistence != null && result?.status == 401
-                  ? AccountsErrorCode.authRequired
-                  : null),
-        );
+        final failure =
+            _errorCode(result) ??
+            (persistence != null && result?.status == 401
+                ? AccountsErrorCode.authRequired
+                : null);
+        if (reportDependencyFailure ||
+            failure != AccountsErrorCode.dependencyUnavailable) {
+          await _applyProtectedFailure(failure);
+        }
         if (_hasSession(generation) && identical(used, _session)) {
           onFailure?.call();
         }

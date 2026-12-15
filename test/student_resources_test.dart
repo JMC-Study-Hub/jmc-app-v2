@@ -13,6 +13,8 @@ import 'package:jmc_app_v2/features/notifications/notification_page.dart';
 import 'package:jmc_app_v2/features/student_resources/articles_page.dart';
 import 'package:jmc_app_v2/main.dart';
 
+import 'fixtures/tab_header_finder.dart';
+
 const _app = JmcApp(
   repository: FixtureCourseRepository(),
   source: CatalogueSource.fixture,
@@ -28,69 +30,70 @@ Future<void> _tap(WidgetTester tester, Finder target) async {
 Finder _tab(String label) => find.widgetWithText(NavigationDestination, label);
 
 void main() {
-  testWidgets(
-    'normal mode keeps actual courses and suppresses fixture resources',
-    (tester) async {
-      await tester.binding.setSurfaceSize(const Size(800, 1150));
-      addTearDown(() => tester.binding.setSurfaceSize(null));
-      final snapshot = File(
-        'assets/catalogue/jmc_catalogue_snapshot.json',
-      ).readAsStringSync();
-      await tester.pumpWidget(
-        JmcApp(
-          repository: CachedCatalogueRepository(
-            readCache: () async => null,
-            readBundledSnapshot: () async => snapshot,
-          ),
-          source: CatalogueSource.cached,
-          notificationPresentation: NotificationPresentation.populated,
-          learnerPresentation: LearnerPresentation.enrolled,
-          authFixtureScenario: AuthFixtureScenario.demo,
+  testWidgets('normal mode keeps actual courses and suppresses fixture resources', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(800, 1150));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final snapshot = File(
+      'assets/catalogue/jmc_catalogue_snapshot.json',
+    ).readAsStringSync();
+    await tester.pumpWidget(
+      JmcApp(
+        repository: CachedCatalogueRepository(
+          readCache: () async => null,
+          readBundledSnapshot: () async => snapshot,
         ),
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.text(
-          'UGC NET Mass Communication & Journalism Full Course (English Version)',
-        ),
-        findsOneWidget,
-      );
-      expect(find.text('My Enrolled Courses'), findsNothing);
-      expect(find.text('Synthetic promotion'), findsNothing);
+        source: CatalogueSource.cached,
+        notificationPresentation: NotificationPresentation.populated,
+        learnerPresentation: LearnerPresentation.enrolled,
+        authFixtureScenario: AuthFixtureScenario.demo,
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.text(
+        'UGC NET Mass Communication & Journalism Full Course (English Version)',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('My Enrolled Courses'), findsNothing);
+    expect(find.text('Synthetic promotion'), findsNothing);
 
-      await _tap(tester, find.text('Articles'));
-      expect(find.text('Articles are currently unavailable.'), findsOneWidget);
-      expect(find.text('Build a weekly revision plan'), findsNothing);
-      await tester.pageBack();
-      await tester.pumpAndSettle();
-      await _tap(tester, find.byTooltip('Notifications'));
-      expect(
-        find.text('Notifications are currently unavailable.'),
-        findsOneWidget,
-      );
-      expect(find.text('Sample notification'), findsNothing);
-      await tester.pageBack();
-      await tester.pumpAndSettle();
+    await _tap(tester, find.byKey(const ValueKey('home-view-all-articles')));
+    expect(find.text('Articles are currently unavailable.'), findsOneWidget);
+    expect(find.text('Build a weekly revision plan'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await _tap(tester, find.byTooltip('Notifications'));
+    expect(
+      find.text('Notifications are currently unavailable.'),
+      findsOneWidget,
+    );
+    expect(find.text('Sample notification'), findsNothing);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
 
-      await _tap(tester, _tab('My Learning'));
-      expect(
-        find.textContaining('Sign in to view your courses.'),
-        findsOneWidget,
-      );
-      expect(find.text('Certificates'), findsNothing);
-      expect(find.textContaining('Sample progress'), findsNothing);
-      await _tap(tester, _tab('Account'));
-      expect(find.text('Order History'), findsNothing);
-      expect(find.textContaining('Sample Student'), findsNothing);
-      await _tap(tester, find.text('Live class schedule'));
-      expect(
-        find.text('Live class schedule is currently unavailable.'),
-        findsOneWidget,
-      );
-      expect(find.text('No live classes scheduled'), findsNothing);
-      expect(find.byType(Card), findsNothing);
-    },
-  );
+    await _tap(tester, _tab('My Learning'));
+    expect(
+      find.textContaining('Sign in to view your enrolled courses'),
+      findsOneWidget,
+    );
+    expect(find.text('Certificates'), findsNothing);
+    expect(find.textContaining('Sample progress'), findsNothing);
+    await _tap(tester, _tab('Account'));
+    expect(find.text('Order History'), findsNothing);
+    expect(find.textContaining('Sample Student'), findsNothing);
+    await _tap(tester, find.text('Live class schedule'));
+    expect(
+      find.text(
+        'Your upcoming live classes will appear here when scheduling becomes available.',
+      ),
+      findsOneWidget,
+    );
+    expect(find.text('No live classes scheduled'), findsNothing);
+    expect(find.byType(Card), findsNothing);
+  });
 
   testWidgets(
     'Home articles combine local filters and retain them after reading',
@@ -98,7 +101,7 @@ void main() {
       await tester.binding.setSurfaceSize(const Size(800, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
       await tester.pumpWidget(_app);
-      await _tap(tester, find.text('Articles'));
+      await _tap(tester, find.byKey(const ValueKey('home-view-all-articles')));
       expect(find.text('Sample articles'), findsOneWidget);
 
       await _tap(tester, find.widgetWithText(ChoiceChip, 'Mathematics'));
@@ -151,7 +154,7 @@ void main() {
     }
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.widgetWithText(AppBar, 'Account'), findsOneWidget);
+    expect(findTabHeader('Account'), findsOneWidget);
   });
 
   testWidgets(

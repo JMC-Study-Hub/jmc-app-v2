@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../accounts_contract/account_lifecycle.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_contract/accounts_requests.dart';
 import '../accounts_contract/accounts_responses.dart';
@@ -12,6 +13,7 @@ import '../catalogue/consumption_only.dart';
 part 'fixture_account_content.dart';
 part 'support_information.dart';
 part 'connected_account_content.dart';
+part 'account_management_forms.dart';
 
 enum AccountDestination {
   profile('Student Profile', requiresLearner: true),

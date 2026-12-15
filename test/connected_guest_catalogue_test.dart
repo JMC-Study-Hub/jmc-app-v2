@@ -167,6 +167,46 @@ void main() {
       expect(requests, 1);
     },
   );
+
+  test('author avatars use a restricted cache and skip missing photos', () async {
+    final directory = await Directory.systemTemp.createTemp('jmc-avatar-test-');
+    addTearDown(() => directory.delete(recursive: true));
+    final uri = Uri.parse(
+      'https://secure.gravatar.com/avatar/0123456789abcdef0123456789abcdef?s=48&d=mm',
+    );
+    final bytes = Uint8List.fromList([1, 2, 3]);
+    final requests = <Uri>[];
+    final cache = GuestThumbnailCache(
+      directory: () async => directory,
+      download: (url) async {
+        requests.add(url);
+        return bytes;
+      },
+    );
+    expect(await cache.load(uri), isNull);
+    expect(
+      await cache.loadAuthorAvatar(uri.replace(host: 'example.test')),
+      isNull,
+    );
+    final first = cache.loadAuthorAvatar(uri);
+    expect(cache.loadAuthorAvatar(uri), same(first));
+    expect(await first, bytes);
+    expect(requests.single.queryParameters, {'s': '96', 'd': '404', 'r': 'g'});
+    final restarted = GuestThumbnailCache(
+      directory: () async => directory,
+      download: (_) => throw StateError('Unexpected download'),
+    );
+    expect(await restarted.loadAuthorAvatar(uri), bytes);
+
+    final missing = uri.replace(
+      path: '/avatar/aaaaaaaabbbbbbbbccccccccdddddddd',
+    );
+    final unavailable = GuestThumbnailCache(
+      directory: () async => directory,
+      download: (_) async => throw const SocketException('No image available'),
+    );
+    expect(await unavailable.loadAuthorAvatar(missing), isNull);
+  });
 }
 
 final class _MemoryStorage implements CatalogueStorage {

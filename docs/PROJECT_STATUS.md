@@ -1,5 +1,14 @@
 # Project status
 
+## Flutter development milestone, 15 December 2026
+
+- Secure Android Vimeo playback and captions are integrated into the unified lesson screen above Rich Reader. Controlled physical playback acceptance passed 11/11, with all six approved pilot videos playing across the controlled runs. Standalone playback still requires current server eligibility and a fresh grant. Production video activation and completion writes remain outside this milestone.
+- LocalWP native progress and formal completion passed 18/18 physical acceptance checks. Completion uses Tutor LMS state, refreshes curriculum and `next_item_id`, and reflects Content Drip changes. An ambiguous response, including HTTP 302, triggers one read-only reconciliation with a manual status check available if needed.
+- Shared branding, Home and Course Discovery, the eight consolidated screen refinements, and the guest My Learning and profile menu are integrated. Guest and profile menu verification passed eight focused widget tests. The archived course-details test also passes after scrolling to its genuine category and tag chips.
+- The native quiz foundation is read-only. It shows an authorized overview and supports fixture practice for Single Choice, Multiple Choice, Matching and Ordering. Native attempt creation, submission, grading and persistence await backend contracts and a coordinated acceptance run.
+
+See the [15 December Flutter Master SOP and Context Transfer](05-implementation/FLUTTER_MASTER_SOP_AND_CONTEXT_TRANSFER_2026-12-15.md) for the six signed APK checksums, release restrictions, remaining dependencies and next steps.
+
 ## FL-CP-007 Accounts contract foundation, 3 December 2026
 
 The offline Dart contracts follow Accounts 0.5.0-rc.1 and its source-defined handoff. Every route below uses the prefix `/wp-json/jmc-mobile/v1`. Bearer requirements are contract metadata for a future Accounts transport.

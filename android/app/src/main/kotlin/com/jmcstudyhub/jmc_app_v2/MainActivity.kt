@@ -3,6 +3,9 @@ package com.jmcstudyhub.jmc_app_v2
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.util.Log
 import android.view.WindowManager
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -11,10 +14,37 @@ import java.io.File
 import java.net.URI
 
 class MainActivity : FlutterActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            // Flutter paints the complete brand on its own initialization screen.
+            splashScreen.setOnExitAnimationListener { it.remove() }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        if (packageName != richPilotPackage || !intent.hasExtra(videoPilotExtra)) return
+        val wasArmed = isProductionVideoPilotArmed()
+        setIntent(intent)
+        // Flutter reads arming at startup. Restart its activity for an explicit change.
+        if (wasArmed != isProductionVideoPilotArmed()) recreate()
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
         if (packageName == richPilotPackage) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/video_pilot")
+                .setMethodCallHandler { call, result ->
+                    if (call.method == "isArmed") {
+                        val armed = isProductionVideoPilotArmed()
+                        Log.i("JMC_VIMEO_PILOT", "armed=$armed")
+                        result.success(armed)
+                    } else {
+                        result.notImplemented()
+                    }
+                }
         }
         SecureSessionStore.register(applicationContext, flutterEngine.dartExecutor.binaryMessenger)
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/public_links")

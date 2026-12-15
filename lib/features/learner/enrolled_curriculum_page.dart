@@ -3,16 +3,20 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_session/fixture_session_controller.dart';
 import '../../shared/pilot_diagnostics.dart';
 import '../courses_access/fixture_course_access_controller.dart';
 import '../courses_access/local_learning_controller.dart';
 import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_responses.dart';
+import '../courses_contract/video_grant.dart';
 import '../courses_repository/fixture_courses_repository.dart';
 import '../courses_repository/protected_learning_repository.dart';
 import 'guarded_fixture_lesson.dart';
+import 'curriculum_lesson_card.dart';
 import 'reading_lesson_preview.dart';
+import 'protected_vimeo_view.dart';
 
 part 'local_learning_views.dart';
 
@@ -101,7 +105,11 @@ class _CurriculumLayout extends StatelessWidget {
     this.sessionBound = false,
     this.loading = false,
     this.retry,
+    this.refreshAccess,
+    this.isLocked,
     this.lessonAction,
+    this.lessonMedia,
+    this.lessonAvailable,
     this.openProgress,
     this.local = false,
     this.localCurriculum,
@@ -118,7 +126,11 @@ class _CurriculumLayout extends StatelessWidget {
   final bool sessionBound;
   final bool loading;
   final VoidCallback? retry;
+  final VoidCallback? refreshAccess;
+  final bool Function(CurriculumItem)? isLocked;
   final VoidCallback? Function(CurriculumItem)? lessonAction;
+  final CurriculumLessonMedia? Function(CurriculumItem)? lessonMedia;
+  final bool Function(CurriculumItem)? lessonAvailable;
   final VoidCallback? openProgress;
   final bool local;
   final LocalCurriculumResponse? localCurriculum;
@@ -131,8 +143,19 @@ class _CurriculumLayout extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final curriculum = data;
+    var lessonNumber = 0;
     return Scaffold(
-      appBar: AppBar(title: const Text('Enrolled curriculum')),
+      appBar: AppBar(
+        title: const Text('Enrolled curriculum'),
+        actions: [
+          if (refreshAccess != null)
+            IconButton(
+              tooltip: 'Refresh curriculum access',
+              onPressed: refreshAccess,
+              icon: const Icon(Icons.refresh),
+            ),
+        ],
+      ),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
@@ -183,7 +206,10 @@ class _CurriculumLayout extends StatelessWidget {
                 child: const Text('Retry curriculum'),
               ),
             if (localCurriculum case final native? when showNativeProgress)
-              Text(_progressLabel(native.progress)),
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 12),
+                child: _EnrolledCourseProgress(progress: native.progress),
+              ),
             if (courseCompleted && message != _courseCompletionConfirmed)
               const Text(_courseCompletionConfirmed),
             if (courseCompletionIssue case final issue?)
@@ -195,16 +221,27 @@ class _CurriculumLayout extends StatelessWidget {
               ),
             if (localCurriculum case final native?) ...[
               for (final topic in native.topics) ...[
-                Text(
-                  topic.title,
-                  style: Theme.of(context).textTheme.titleMedium,
+                Padding(
+                  padding: const EdgeInsets.only(top: 12, bottom: 8),
+                  child: Text(
+                    topic.title,
+                    style: Theme.of(context).textTheme.titleMedium,
+                  ),
                 ),
                 for (final item in topic.items)
-                  _CurriculumRow(
-                    item: item,
-                    local: true,
-                    onTap: lessonAction?.call(item),
-                  ),
+                  if (item.type == CourseItemType.lesson)
+                    CurriculumLessonCard(
+                      lesson: item,
+                      number: ++lessonNumber,
+                      locked:
+                          isLocked?.call(item) ??
+                          item.reason == 'CONTENT_LOCKED',
+                      available: lessonAvailable?.call(item) ?? false,
+                      media: lessonMedia?.call(item),
+                      onTap: lessonAction?.call(item),
+                    )
+                  else
+                    _CurriculumRow(item: item, local: true),
               ],
             ] else if (curriculum != null) ...[
               Text('Sample progress ${curriculum.progressPercent}%'),
@@ -720,43 +757,70 @@ class _CurriculumRow extends StatelessWidget {
     this.showTopic = false,
     this.onTap,
     this.local = false,
+    this.locked = false,
   });
 
   final CurriculumItem item;
   final bool showTopic;
   final VoidCallback? onTap;
   final bool local;
+  final bool locked;
 
   @override
-  Widget build(BuildContext context) => ListTile(
-    contentPadding: EdgeInsets.zero,
-    title: Text(item.title),
-    onTap: onTap,
-    subtitle: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Text(item.type == CourseItemType.lesson ? 'Lesson' : 'Quiz'),
-        if (showTopic) Text('Topic ${item.topicId}'),
-        Text(
-          local
-              ? (item.accessible ? 'Available' : 'Restricted')
-              : (item.accessible
-                    ? 'Sample access: accessible'
-                    : 'Sample access: restricted'),
-        ),
-        Text(item.mobileAvailable ? 'Mobile available' : 'Mobile unavailable'),
-        Text(switch (item.completed) {
-          true => 'Completed',
-          false => 'Incomplete',
-          null => 'Completion unavailable',
-        }),
-        if (item.reason case final reason?)
-          Text(switch (reason) {
-            'CONTENT_LOCKED' => 'Content locked',
-            'DEPENDENCY_UNAVAILABLE' => 'Dependency unavailable',
-            _ => 'Reason unavailable',
+  Widget build(BuildContext context) {
+    final tile = ListTile(
+      contentPadding: local
+          ? const EdgeInsets.symmetric(horizontal: 16, vertical: 6)
+          : EdgeInsets.zero,
+      title: Text(item.title),
+      onTap: locked ? null : onTap,
+      trailing: locked
+          ? const Icon(Icons.lock_outline)
+          : local && onTap != null
+          ? const Icon(Icons.chevron_right)
+          : null,
+      subtitle: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(item.type == CourseItemType.lesson ? 'Lesson' : 'Quiz'),
+          if (showTopic) Text('Topic ${item.topicId}'),
+          Text(
+            local
+                ? (locked
+                      ? 'Locked'
+                      : item.accessible
+                      ? 'Available'
+                      : 'Restricted')
+                : (item.accessible
+                      ? 'Sample access: accessible'
+                      : 'Sample access: restricted'),
+          ),
+          if (!locked)
+            Text(
+              item.mobileAvailable ? 'Mobile available' : 'Mobile unavailable',
+            ),
+          Text(switch (item.completed) {
+            true => 'Completed',
+            false => 'Incomplete',
+            null => 'Completion unavailable',
           }),
-      ],
-    ),
-  );
+          if (item.unlockMessage case final message? when locked)
+            Text(message)
+          else if (item.reason case final reason? when !locked)
+            Text(switch (reason) {
+              'CONTENT_LOCKED' => 'Content locked',
+              'DEPENDENCY_UNAVAILABLE' => 'Dependency unavailable',
+              _ => 'Reason unavailable',
+            }),
+        ],
+      ),
+    );
+    return local
+        ? Card(
+            margin: const EdgeInsets.only(top: 6, bottom: 6),
+            clipBehavior: Clip.antiAlias,
+            child: tile,
+          )
+        : tile;
+  }
 }

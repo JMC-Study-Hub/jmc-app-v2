@@ -69,6 +69,7 @@ typedef CurriculumItem = ({
   CourseItemType type,
   bool accessible,
   String? reason,
+  String? unlockMessage,
   bool mobileAvailable,
   bool? completed,
 });
@@ -114,6 +115,13 @@ typedef ProtectedLessonResponse = ({
   String contentHtml,
   bool completed,
   ProtectedRichContent? richContent,
+  VideoPlaybackEligibility? videoPlayback,
+});
+
+typedef VideoPlaybackEligibility = ({
+  bool canPlay,
+  bool? hasVideo,
+  bool? hasSupportedVideo,
 });
 
 enum EnrollmentStatus { enrolled }

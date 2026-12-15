@@ -136,17 +136,25 @@ class AccountContent extends StatelessWidget {
                 ? 'Guest account. Sign-in and registration are currently unavailable.'
                 : 'Guest account',
           ),
-          Wrap(
-            spacing: 8,
-            children: [
-              FilledButton(onPressed: onSignIn, child: const Text('Sign in')),
-              if (!controlledLocal && !connected)
-                OutlinedButton(
-                  onPressed: onRegister,
-                  child: const Text('Register'),
-                ),
-            ],
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton(
+              onPressed: onSignIn,
+              child: const Text('Sign in'),
+            ),
           ),
+          if (!controlledLocal && !connected) ...[
+            const SizedBox(height: 8),
+            SizedBox(
+              width: double.infinity,
+              child: OutlinedButton(
+                onPressed: onRegister,
+                child: const Text('Register'),
+              ),
+            ),
+          ],
+          const SizedBox(height: 12),
         ],
       ] else if (fixtureSession?.identity case final identity?) ...[
         Text(
@@ -161,15 +169,12 @@ class AccountContent extends StatelessWidget {
               ? '${identity.displayName} (ID ${identity.id})'
               : 'Simulated account: ${identity.displayName}',
         ),
-        OutlinedButton(
+        const SizedBox(height: 12),
+        _AccountSessionActions(
+          onSwitchAccount: onSwitchAccount,
           onPressed: onSignOut == null ? null : () => onSignOut!(false),
-          child: const Text('Sign out'),
         ),
-        if (onSwitchAccount != null)
-          TextButton(
-            onPressed: onSwitchAccount,
-            child: const Text('Switch account'),
-          ),
+        const SizedBox(height: 12),
       ] else ...[
         Text(
           presentation == LearnerPresentation.registered
@@ -201,4 +206,44 @@ class AccountContent extends StatelessWidget {
         ),
     ],
   );
+}
+
+class _AccountSessionActions extends StatelessWidget {
+  const _AccountSessionActions({required this.onPressed, this.onSwitchAccount});
+
+  final VoidCallback? onPressed;
+  final VoidCallback? onSwitchAccount;
+
+  @override
+  Widget build(BuildContext context) {
+    final signOut = OutlinedButton(
+      onPressed: onPressed,
+      child: const Text('Sign out', textAlign: TextAlign.center),
+    );
+    if (onSwitchAccount == null) {
+      return SizedBox(width: double.infinity, child: signOut);
+    }
+    final switchAccount = TextButton(
+      onPressed: onSwitchAccount,
+      child: const Text('Switch account', textAlign: TextAlign.center),
+    );
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final minimumWidth = MediaQuery.textScalerOf(context).scale(14) * 19;
+        if (constraints.maxWidth < minimumWidth) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [switchAccount, const SizedBox(height: 8), signOut],
+          );
+        }
+        return Row(
+          children: [
+            Expanded(child: switchAccount),
+            const SizedBox(width: 12),
+            Expanded(child: signOut),
+          ],
+        );
+      },
+    );
+  }
 }

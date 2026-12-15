@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../shared/recovery_status.dart';
 import 'resource_page.dart';
 
 enum _ClassStatus {
@@ -42,9 +43,16 @@ class LiveClassSchedulePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ResourcePage(
-    title: 'Live class schedule',
+    title: 'Live Class Schedule',
     children: !showFixtures
-        ? const [Text('Live class schedule is currently unavailable.')]
+        ? const [
+            StatusPanel(
+              icon: Icons.calendar_month_outlined,
+              title: 'Coming Soon',
+              message:
+                  'Your upcoming live classes will appear here when scheduling becomes available.',
+            ),
+          ]
         : [
             const Text('Sample schedule'),
             for (final classEntry in _classFixtures)

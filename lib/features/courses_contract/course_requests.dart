@@ -88,6 +88,7 @@ abstract final class CoursesRequests {
     int courseId,
     int quizId, {
     bool academic = false,
+    bool stageAReadOnly = false,
   }) => CoursesRequest._(
     CoursesOperation.quizOverview,
     '/quizzes/$quizId',
@@ -95,10 +96,17 @@ abstract final class CoursesRequests {
       courseId: courseId,
       quizId: quizId,
       academic: academic,
+      stageAReadOnly: stageAReadOnly,
     ),
     courseId: courseId,
     lessonId: quizId,
   );
+
+  /// The Stage A discovery contract never enables attempt writes.
+  static CoursesRequest<QuizOverview> stageAQuizOverview(
+    int courseId,
+    int quizId,
+  ) => quizOverview(courseId, quizId, academic: true, stageAReadOnly: true);
 
   static String videoGrantPath(int id) => '/lessons/$id/video/grant';
 
@@ -133,12 +141,19 @@ abstract final class CoursesRequests {
   static CoursesRequest<LocalCurriculumResponse> localCurriculum(
     int courseId, {
     bool full = false,
+    bool stageA = false,
   }) => CoursesRequest._(
     CoursesOperation.curriculum,
     '/courses/$courseId/curriculum${full ? '/full' : ''}',
-    (adapter) => adapter.localCurriculum(courseId: courseId, full: full),
+    (adapter) =>
+        adapter.localCurriculum(courseId: courseId, full: full, stageA: stageA),
     courseId: courseId,
   );
+
+  /// Strict Stage A full curriculum; ordinary local academic flows are unchanged.
+  static CoursesRequest<LocalCurriculumResponse> stageAFullCurriculum(
+    int courseId,
+  ) => localCurriculum(courseId, full: true, stageA: true);
 
   static CoursesRequest<ProtectedLessonResponse> localReadingLesson(
     int courseId,

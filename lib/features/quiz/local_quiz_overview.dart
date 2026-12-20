@@ -313,12 +313,14 @@ class QuizOverviewPanel extends StatelessWidget {
     super.key,
     required this.quiz,
     this.interactive = false,
+    this.summaryOnly = false,
     this.history,
     this.actions,
   });
 
   final QuizOverview quiz;
   final bool interactive;
+  final bool summaryOnly;
   final QuizHistory? history;
   final Widget? actions;
 
@@ -374,7 +376,9 @@ class QuizOverviewPanel extends StatelessWidget {
                     ),
                     if (!interactive)
                       Text(
-                        quiz.activeAttemptExists
+                        summaryOnly
+                            ? 'Attempt details are read-only in the app.'
+                            : quiz.activeAttemptExists
                             ? 'You have an active attempt. Previous answers can be reviewed after it ends.'
                             : quiz.attemptsRemaining == 0
                             ? 'You have used all available attempts.'
@@ -386,6 +390,40 @@ class QuizOverviewPanel extends StatelessWidget {
               ),
             ),
             if (actions case final controls?) controls,
+            if (!interactive && quiz.attemptHistory.isNotEmpty)
+              Card(
+                margin: EdgeInsets.zero,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Padding(
+                      padding: EdgeInsets.fromLTRB(16, 16, 16, 8),
+                      child: Text('Your previous attempts'),
+                    ),
+                    for (final attempt in quiz.attemptHistory)
+                      ListTile(
+                        title: Text('Attempt ${attempt.id}'),
+                        subtitle: Text(switch (attempt.status) {
+                          'attempt_started' => 'In progress',
+                          'attempt_timeout' => 'Time expired',
+                          'review_required' => 'Awaiting review',
+                          _ => switch (attempt.result) {
+                            'pass' => 'Passed',
+                            'fail' => 'Did not pass',
+                            _ => 'Completed',
+                          },
+                        }),
+                        trailing:
+                            attempt.totalMarks == null ||
+                                attempt.earnedMarks == null
+                            ? null
+                            : Text(
+                                '${attempt.earnedMarks} / ${attempt.totalMarks}',
+                              ),
+                      ),
+                  ],
+                ),
+              ),
             Card(
               margin: EdgeInsets.zero,
               child: Padding(

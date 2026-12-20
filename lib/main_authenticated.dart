@@ -47,6 +47,7 @@ Future<void> main() async {
     enableStakeholderProfileRead: stakeholderProfileRead,
     productionAccounts: designatedPreview,
     enableProductionGoogle: enableGoogle,
+    enableStageARead: const bool.fromEnvironment('JMC_AUTH_STAGE_A_READ'),
     enableProductionVideoPilot: enableVideo,
     enableProductionRichReading: const bool.fromEnvironment(
       'JMC_AUTH_RICH_PILOT',

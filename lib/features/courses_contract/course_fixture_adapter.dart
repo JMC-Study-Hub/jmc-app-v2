@@ -237,22 +237,37 @@ class CoursesFixtureAdapter {
   CoursesResult<LocalCurriculumResponse> localCurriculum({
     required int courseId,
     bool full = false,
+    bool stageA = false,
   }) => _parse((data) {
+    if (stageA && !full) {
+      throw const FormatException('Stage A requires a full curriculum');
+    }
     data.matchId('course_id', courseId);
     data.fixed('access_mode', 'enrolled', true);
-    if (full) data.read<String>('drip_mode');
-    final quizProgress =
-        <
-          int,
-          ({bool attempted, bool passed, bool completed, bool passRequired})
-        >{};
+    final dripMode = full ? data.read<String>('drip_mode') : null;
+    if (stageA &&
+        !const {
+          'off',
+          'unlock_by_date',
+          'specific_days',
+          'unlock_sequentially',
+          'after_finishing_prerequisites',
+        }.contains(dripMode)) {
+      throw const FormatException('Unsupported Stage A drip mode');
+    }
+    final quizProgress = <int, CurriculumQuizProgress>{};
     final topics = data.list('topics', (topic) {
       final id = topic.id('id');
       return (
         id: id,
         title: topic.read<String>('title'),
         items: topic.list('items', (item) {
-          final value = _localCurriculumItem(item, id, full: full);
+          final value = _localCurriculumItem(
+            item,
+            id,
+            full: full,
+            stageA: stageA,
+          );
           if (full) {
             final progress = item.nullableObject(
               'quiz_progress',
@@ -261,6 +276,9 @@ class CoursesFixtureAdapter {
                 passed: fields.read<bool>('passed'),
                 completed: fields.read<bool>('completed'),
                 passRequired: fields.read<bool>('pass_required'),
+                nativeAttemptCompleted: stageA
+                    ? fields.read<bool>('native_attempt_completed')
+                    : null,
               ),
             );
             if ((value.type == CourseItemType.quiz) != (progress != null)) {
@@ -290,6 +308,9 @@ class CoursesFixtureAdapter {
               (!full || item.mobileAvailable),
         )
         .firstOrNull;
+    if (stageA && next != null && nextItem == null) {
+      throw const FormatException('Invalid Stage A next item');
+    }
     return (
       curriculum: (
         courseId: courseId,
@@ -302,6 +323,7 @@ class CoursesFixtureAdapter {
       ),
       topics: topics,
       progress: progress,
+      dripMode: dripMode,
       nextItemId: nextItem?.id,
       quizProgress: Map.unmodifiable(quizProgress),
     );
@@ -396,8 +418,14 @@ class CoursesFixtureAdapter {
     required int courseId,
     required int quizId,
     bool academic = false,
+    bool stageAReadOnly = false,
   }) => _parse((data) {
-    if (academic) {
+    if (stageAReadOnly && !academic) {
+      throw const FormatException('Stage A requires academic metadata');
+    }
+    if (stageAReadOnly) {
+      data.fixed('mode', 'read_only', true);
+    } else if (academic) {
       final mode = data.read<String>('mode');
       if (mode != 'read_only' && mode != 'attempt_api') {
         throw const FormatException('Unsupported quiz overview mode');
@@ -407,7 +435,7 @@ class CoursesFixtureAdapter {
     }
     final settings = data.object('settings');
     // Discovery describes the quiz settings. Only owned review can reveal answers.
-    if (academic) {
+    if (academic && !stageAReadOnly) {
       settings.read<bool>('answer_reveal');
     } else {
       settings.fixed('answer_reveal', false, true);
@@ -432,7 +460,10 @@ class CoursesFixtureAdapter {
     final used = data.read<int>('attempts_used');
     final remaining = data.read<int>('attempts_remaining');
     final active = data.read<bool>('active_attempt_exists');
-    final history = data.list('attempt_history', _quizAttempt);
+    final history = data.list(
+      'attempt_history',
+      (attempt) => _quizAttempt(attempt, stageA: stageAReadOnly),
+    );
     final activeCount = history.where((attempt) => attempt.active).length;
     final title = data.read<String>('title').trim();
     if (title.isEmpty ||
@@ -465,10 +496,15 @@ class CoursesFixtureAdapter {
       attemptsRemaining: remaining,
       questionTypes: Map.unmodifiable(counts),
       activeAttemptExists: active,
-      canStart: academic
+      attemptHistory: List.unmodifiable(history),
+      canStart: stageAReadOnly
+          ? data.fixed('can_start', false, false)
+          : academic
           ? (data.has('can_start') && data.read<bool>('can_start'))
           : data.fixed('can_start', false, false),
-      canSubmit: academic
+      canSubmit: stageAReadOnly
+          ? data.fixed('can_submit', false, false)
+          : academic
           ? (data.has('can_submit') && data.read<bool>('can_submit'))
           : data.fixed('can_submit', false, false),
     );
@@ -627,13 +663,26 @@ CourseTerm _term(_Fields fields) => (
   slug: fields.read<String>('slug'),
 );
 
-({int id, bool active}) _quizAttempt(_Fields fields) {
+QuizAttemptSummary _quizAttempt(_Fields fields, {required bool stageA}) {
   final id = fields.id('attempt_id');
   final status = fields.read<String>('status');
-  if (status == 'attempt_started') return (id: id, active: true);
+  if (status == 'attempt_started') {
+    return (
+      id: id,
+      status: status,
+      result: null,
+      totalMarks: null,
+      earnedMarks: null,
+      active: true,
+    );
+  }
   final result = fields.read<String?>('result');
-  fields.finiteNumber('total_marks');
-  fields.finiteNumber('earned_marks');
+  final totalMarks = fields.finiteNumber('total_marks');
+  final earnedMarks = fields.finiteNumber('earned_marks');
+  if (stageA &&
+      (totalMarks < 0 || earnedMarks < 0 || earnedMarks > totalMarks)) {
+    throw const FormatException('Invalid Stage A attempt marks');
+  }
   if (!(switch (status) {
     'attempt_ended' => const {'pass', 'fail', 'pending'}.contains(result),
     'attempt_timeout' || 'review_required' => result == null,
@@ -641,7 +690,14 @@ CourseTerm _term(_Fields fields) => (
   })) {
     throw const FormatException('Invalid read-only quiz attempt');
   }
-  return (id: id, active: false);
+  return (
+    id: id,
+    status: status,
+    result: result,
+    totalMarks: totalMarks,
+    earnedMarks: earnedMarks,
+    active: false,
+  );
 }
 
 LearningCourseCard _learningCard(_Fields fields) {
@@ -727,6 +783,7 @@ CurriculumItem _localCurriculumItem(
   _Fields fields,
   int topicId, {
   bool full = false,
+  bool stageA = false,
 }) {
   final type = switch (fields.read<String>('type')) {
     'lesson' => CourseItemType.lesson,
@@ -739,13 +796,35 @@ CurriculumItem _localCurriculumItem(
   if (full) fields.read<String>('native_type');
   final access = fields.read<String>('access');
   final lockReason = full ? fields.read<String?>('lock_reason') : null;
+  if (stageA &&
+      (!const {'available', 'locked'}.contains(access) ||
+          (access == 'locked' &&
+              !const {
+                'CONTENT_LOCKED',
+                'DEPENDENCY_UNAVAILABLE',
+              }.contains(lockReason)) ||
+          (access == 'available' && lockReason != null))) {
+    throw const FormatException('Contradictory Stage A item access');
+  }
   final completed = fields.read<bool?>('completed');
-  final lessonType = type == CourseItemType.quiz && !fields.has('lesson_type')
+  final lessonType =
+      !stageA && type == CourseItemType.quiz && !fields.has('lesson_type')
       ? null
       : fields.read<String?>('lesson_type');
-  final unlockMessage = fields.has('unlock_message')
+  final unlockMessage = stageA || fields.has('unlock_message')
       ? fields.read<String?>('unlock_message')
       : null;
+  final mobileAvailable = full
+      ? fields.read<bool>('mobile_available')
+      : type == CourseItemType.lesson && lessonType == 'reading';
+  if (stageA &&
+      (mobileAvailable
+          ? access != 'available' ||
+                type != CourseItemType.lesson ||
+                lessonType != 'reading'
+          : lessonType != null)) {
+    throw const FormatException('Contradictory Stage A mobile availability');
+  }
   return (
     id: fields.id('id'),
     topicId: topicId,
@@ -754,9 +833,7 @@ CurriculumItem _localCurriculumItem(
     accessible: access == 'available',
     reason: access == 'locked' ? (lockReason ?? 'CONTENT_LOCKED') : null,
     unlockMessage: access == 'locked' ? _unlockText(unlockMessage) : null,
-    mobileAvailable: full
-        ? fields.read<bool>('mobile_available')
-        : type == CourseItemType.lesson && lessonType == 'reading',
+    mobileAvailable: mobileAvailable,
     completed: completed,
   );
 }

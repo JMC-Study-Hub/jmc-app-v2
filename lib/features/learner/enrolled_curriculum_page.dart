@@ -1006,8 +1006,7 @@ class _CurriculumRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool local;
   final bool locked;
-  final ({bool attempted, bool passed, bool completed, bool passRequired})?
-  quizProgress;
+  final CurriculumQuizProgress? quizProgress;
 
   @override
   Widget build(BuildContext context) {
@@ -1025,6 +1024,8 @@ class _CurriculumRow extends StatelessWidget {
           ? 'Passed'
           : item.completed == true
           ? 'Completed'
+          : quizProgress?.nativeAttemptCompleted == true
+          ? 'Attempt completed'
           : quizProgress?.attempted == true
           ? 'Attempted'
           : onTap != null

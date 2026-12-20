@@ -14,6 +14,7 @@ import '../accounts_session/fixture_session_controller.dart';
 import '../accounts_session/secure_session_storage.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
+import '../courses_contract/quiz_overview.dart';
 import '../courses_repository/protected_learning_repository.dart';
 import '../courses_repository/protected_reading_repository.dart';
 import '../courses_repository/session_courses_repository.dart';
@@ -118,6 +119,7 @@ final class RemoteDemoBackend extends ChangeNotifier
     this.enableStakeholderProfileRead = false,
     this.productionAccounts = false,
     this.enableProductionGoogle = false,
+    this.enableStageARead = false,
     bool enableProductionRichReading = false,
     bool enableProductionVideoPilot = false,
   }) : _base = authorizedStagingBase(
@@ -141,6 +143,13 @@ final class RemoteDemoBackend extends ChangeNotifier
   final bool enableStakeholderProfileRead;
   final bool productionAccounts;
   final bool enableProductionGoogle;
+  final bool enableStageARead;
+
+  bool get _stageARead =>
+      enableStageARead &&
+      designatedPreview &&
+      productionAccounts &&
+      _base?.origin == 'https://jmcstudyhub.com';
 
   bool get _googleReady =>
       designatedPreview &&
@@ -302,7 +311,7 @@ final class RemoteDemoBackend extends ChangeNotifier
           courseId < 1 ||
           courseId > 9999999999 ||
           (designatedPreview && !_listed(courseId)) ||
-          (productionRichReading && _pilotCourse != courseId)
+          (productionRichReading && !_stageARead && _pilotCourse != courseId)
       ? null
       : _learningRepositories.putIfAbsent(
           courseId,
@@ -668,6 +677,19 @@ final class RemoteDemoBackend extends ChangeNotifier
           uri.query == 'page=$page&per_page=20';
     }
     if (uri.hasQuery) return false;
+    if (_stageARead &&
+        method == 'GET' &&
+        session.authorizationContext != null) {
+      if (_stageACurriculumRoute.firstMatch(uri.path) case final match?) {
+        return _readingAvailable && _listed(int.parse(match[1]!));
+      }
+      if (_stageAQuizRoute.firstMatch(uri.path) case final match?) {
+        final id = int.parse(match[1]!);
+        return _learningRepositories.values.any(
+          (repository) => repository.canDiscoverQuiz(id),
+        );
+      }
+    }
     if (_videoGrantRoute.firstMatch(uri.path) case final match?) {
       final repository = _learningRepositories[_pilotCourse];
       final id = int.parse(match[1]!);
@@ -678,7 +700,7 @@ final class RemoteDemoBackend extends ChangeNotifier
     }
     final match = _courseRoute.firstMatch(uri.path);
     if (match == null) return false;
-    if (productionRichReading) {
+    if (productionRichReading || _stageARead) {
       final id = int.tryParse(uri.pathSegments[4]);
       if (id == null ||
           (match[1] == 'lessons'
@@ -698,6 +720,12 @@ final class RemoteDemoBackend extends ChangeNotifier
     };
   }
 
+  static final _stageACurriculumRoute = RegExp(
+    r'^/wp-json/jmc-mobile/v1/courses/([1-9][0-9]{0,9})/curriculum/full$',
+  );
+  static final _stageAQuizRoute = RegExp(
+    r'^/wp-json/jmc-mobile/v1/quizzes/([1-9][0-9]{0,9})$',
+  );
   static final _courseRoute = RegExp(
     r'^/wp-json/jmc-mobile/v1/(courses|lessons)/[1-9][0-9]{0,9}(?:/(entitlement|curriculum|completion|complete))?$',
   );
@@ -721,7 +749,10 @@ Future<JsonResponse> _productionReadingRequest(
 
 final class _RemoteLearningRepository
     with RichLearningAccess, VerifiedVideoLearning
-    implements VideoLearningRepository, PilotCurriculumNavigation {
+    implements
+        VideoLearningRepository,
+        PilotCurriculumNavigation,
+        ReadOnlyQuizDiscovery {
   _RemoteLearningRepository(this.backend, this.courses, this.courseId)
     : accountScope = courses.session.accountScope!;
 
@@ -778,7 +809,8 @@ final class _RemoteLearningRepository
   @override
   bool get canReadProgress => backend._progressAvailable;
   @override
-  bool get canReadCompletion => backend._completionStatusAvailable;
+  bool get canReadCompletion =>
+      !backend._stageARead && backend._completionStatusAvailable;
   @override
   bool get canSubmitLesson => _entitled && backend._lessonCompletionAvailable;
   @override
@@ -788,7 +820,35 @@ final class _RemoteLearningRepository
       canRead &&
       _entitled &&
       _readingLessons.contains(id) &&
-      (!backend.productionRichReading || backend._allowsPilotLesson(id));
+      (!(backend.productionRichReading || backend._stageARead) ||
+          (backend._pilotCourse == courseId && backend._allowsPilotLesson(id)));
+
+  @override
+  bool canDiscoverQuiz(int id) =>
+      backend._stageARead &&
+      canRead &&
+      _entitled &&
+      (_previewCurriculum?.data.curriculum.items.any(
+            (item) =>
+                item.id == id &&
+                item.type == CourseItemType.quiz &&
+                item.accessible,
+          ) ??
+          false);
+
+  @override
+  Future<AccountsResult<QuizOverview>?> quizOverview(int id) async {
+    if (!canDiscoverQuiz(id)) return null;
+    final authorization = courses.session.authorizationContext;
+    final result = await courses.readProtected(
+      CoursesRequests.stageAQuizOverview(courseId, id),
+      reportDependencyFailure: false,
+    );
+    return authorization == courses.session.authorizationContext &&
+            canDiscoverQuiz(id)
+        ? result
+        : null;
+  }
 
   @override
   bool supportsVideoPlayback(int id) =>
@@ -838,7 +898,10 @@ final class _RemoteLearningRepository
       final result =
           cached ??
           await courses.readProtected(
-            CoursesRequests.localCurriculum(courseId),
+            backend._stageARead
+                ? CoursesRequests.stageAFullCurriculum(courseId)
+                : CoursesRequests.localCurriculum(courseId),
+            reportDependencyFailure: !backend._stageARead,
           );
       final scope = courses.session.authorizationContext;
       if (backend.productionAccounts && cached == null)
@@ -912,7 +975,11 @@ final class _RemoteLearningRepository
     final scope = _entitledScope;
     final result =
         _previewCurriculum ??
-        await courses.readProtected(CoursesRequests.localCurriculum(courseId));
+        (backend._stageARead
+            ? null
+            : await courses.readProtected(
+                CoursesRequests.localCurriculum(courseId),
+              ));
     if (scope != courses.session.authorizationContext || !canRead) return null;
     final items = result is AccountsSuccess<LocalCurriculumResponse>
         ? result.data.curriculum.items.where(isAccessibleReading)

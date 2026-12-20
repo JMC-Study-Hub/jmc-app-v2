@@ -114,7 +114,9 @@ final class LocalLearningController extends ChangeNotifier {
   }
 
   bool isLessonLocked(CurriculumItem item) =>
-      item.reason == 'CONTENT_LOCKED' || item.id == _deniedLessonId;
+      item.reason == 'CONTENT_LOCKED' ||
+      item.reason == 'DEPENDENCY_UNAVAILABLE' ||
+      item.id == _deniedLessonId;
 
   bool _canNavigateTo(CurriculumItem item) =>
       !isLessonLocked(item) &&
@@ -222,7 +224,10 @@ final class LocalLearningController extends ChangeNotifier {
   }
 
   Future<void> refreshProgress() {
-    if (!repository.courses.productionRichReading) return refresh();
+    if (!repository.courses.productionRichReading ||
+        !repository.canReadCompletion) {
+      return refresh();
+    }
     return _run(() async {
       if (!_authorizedCourse) {
         if (!await _confirmEntitlement(reuseCurriculum: true)) return;

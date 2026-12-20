@@ -22,6 +22,7 @@ import 'package:jmc_app_v2/features/catalogue/guest_thumbnail_cache.dart';
 import 'package:jmc_app_v2/features/courses_access/local_learning_controller.dart';
 import 'package:jmc_app_v2/features/courses_contract/course_fixture_adapter.dart';
 import 'package:jmc_app_v2/features/courses_contract/course_responses.dart';
+import 'package:jmc_app_v2/features/courses_contract/course_requests.dart';
 import 'package:jmc_app_v2/features/courses_contract/video_grant.dart';
 import 'package:jmc_app_v2/features/courses_contract/protected_rich_reading.dart';
 import 'package:jmc_app_v2/features/courses_repository/protected_learning_repository.dart';
@@ -32,6 +33,7 @@ import 'package:jmc_app_v2/features/learner/learner_presentation.dart';
 import 'package:jmc_app_v2/features/learner/protected_vimeo_view.dart';
 import 'package:jmc_app_v2/features/learner/reading_lesson_preview.dart';
 import 'package:jmc_app_v2/features/learner/enrolled_curriculum_page.dart';
+import 'package:jmc_app_v2/features/learner/curriculum_lesson_card.dart';
 import 'package:jmc_app_v2/features/remote_demo/remote_demo_backend.dart';
 import 'package:jmc_app_v2/main.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
@@ -40,6 +42,7 @@ import 'package:jmc_app_v2/shared/jmc_logo.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as fixture;
 import 'fixtures/ui_refinement_capture.dart';
+import 'fixtures/stage_a_rc1.dart';
 
 const _origin = 'https://preview.example.org';
 const _designatedOrigin = 'https://jmcstudyhub.com';
@@ -144,6 +147,7 @@ class _PreviewBackend {
     bool rich = false,
     bool video = false,
     bool productionAccounts = false,
+    bool stageA = false,
     ProtectedReadingRequest? richRequest,
     DateTime Function()? clock,
   }) => RemoteDemoBackend(
@@ -151,6 +155,7 @@ class _PreviewBackend {
     approvedBase: '$origin/wp-json/jmc-mobile/v1',
     designatedPreview: designatedPreview,
     productionAccounts: productionAccounts,
+    enableStageARead: stageA,
     request: request,
     enableProductionRichReading: rich,
     enableProductionVideoPilot: video,
@@ -322,6 +327,8 @@ class _PreviewBackend {
       ),
       ('POST', 'auth/logout') => _ok(fixture.revoked),
       ('GET', 'learning') => _learning(uri),
+      ('GET', 'courses/26580/curriculum/full') => _ok(stageACurriculum),
+      ('GET', 'quizzes/26583') => _ok(stageAQuiz),
       ('GET', final resource) when resource == 'courses/$course/entitlement' =>
         _ok({'course_id': course, 'entitled': true, 'reason': null}),
       ('GET', final resource) when resource == 'courses/$course/curriculum' =>
@@ -451,6 +458,80 @@ Future<void> _loginPilot(
 }
 
 void main() {
+  testWidgets(
+    'Stage A My Learning fetches full curriculum and owned read-only quiz overview',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 26580,
+      );
+      final api = server.create(
+        rich: true,
+        productionAccounts: true,
+        stageA: true,
+      );
+      await api.check();
+      await _loginPilot(api);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(NavigationDestination, 'My Learning'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View Curriculum'));
+      await tester.pumpAndSettle();
+      expect(find.text('Research topic'), findsOneWidget);
+      expect(find.textContaining('Attempt completed'), findsOneWidget);
+      expect(find.text('Complete the preceding quiz.'), findsOneWidget);
+      final locked = tester.widget<CurriculumLessonCard>(
+        find.widgetWithText(CurriculumLessonCard, 'Locked reading'),
+      );
+      expect(locked.locked, isTrue);
+      expect(locked.onTap, isNull);
+      final beforeDeniedReads = server.calls.length;
+      await api.courses!.readProtected(
+        CoursesRequests.stageAFullCurriculum(26599),
+      );
+      await api.courses!.readProtected(
+        CoursesRequests.stageAQuizOverview(26580, 26599),
+      );
+      expect(server.calls, hasLength(beforeDeniedReads));
+      final quiz = find.widgetWithText(ListTile, 'Research methods quiz');
+      await tester.ensureVisible(quiz);
+      final beforeQuiz = server.calls.length;
+      await tester.tap(quiz);
+      await tester.pumpAndSettle();
+      expect(server.calls.skip(beforeQuiz), [('GET', 'quizzes/26583')]);
+      expect(find.text('Attempt 77'), findsOneWidget);
+      expect(find.text('10 / 10'), findsOneWidget);
+      expect(find.textContaining('read-only'), findsOneWidget);
+      expect(find.byType(FilledButton), findsNothing);
+      expect(server.calls, contains(('GET', 'courses/26580/curriculum/full')));
+      expect(
+        server.calls
+            .where((call) => call.$2.startsWith('courses/26580'))
+            .every((call) => call == ('GET', 'courses/26580/curriculum/full')),
+        isTrue,
+      );
+      await api.session.signOut();
+      await tester.pumpAndSettle();
+      expect(find.text('Attempt 77'), findsNothing);
+      expect(
+        find.textContaining('Quiz access is no longer available'),
+        findsOneWidget,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   test(
     'standalone eligibility parses both reading formats and fails closed',
     () {

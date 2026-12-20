@@ -204,7 +204,7 @@ void main() {
                 token: issued.isEmpty ? _token : List.filled(64, 'b').join(),
               );
               issued.add(grant);
-              return grant;
+              return AccountsSuccess(200, 'fixture-video-grant', grant);
             },
             authorized: () => true,
             changes: harness.session,
@@ -463,7 +463,11 @@ void main() {
               page: _page,
               issue: () async {
                 issues++;
-                return _grant(DateTime.now());
+                return AccountsSuccess(
+                  200,
+                  'fixture-video-grant',
+                  _grant(DateTime.now()),
+                );
               },
               authorized: () => true,
               changes: harness.session,
@@ -509,7 +513,7 @@ void main() {
       messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
       if (player != null) messenger.setMockMethodCallHandler(player!, null);
     });
-    final pending = Completer<VideoGrant?>();
+    final pending = Completer<AccountsResult<VideoGrant>?>();
     await tester.pumpWidget(
       MaterialApp(
         home: VideoLessonPreview.redeem(
@@ -528,7 +532,7 @@ void main() {
     expect(calls, ['prepare']);
     await harness.session.signOut();
     final late = _grant(DateTime.now());
-    pending.complete(late);
+    pending.complete(AccountsSuccess(200, 'fixture-video-grant', late));
     await tester.pump();
     expect(calls, ['prepare', 'close']);
     expect(late.takeForm(DateTime.now()), isNull);

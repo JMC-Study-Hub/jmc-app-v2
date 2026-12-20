@@ -1403,7 +1403,21 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Progress: 0%'), findsOneWidget);
+      expect(find.text('Course progress'), findsOneWidget);
+      expect(find.text('0%'), findsOneWidget);
+      expect(find.text('0 of 2 items completed'), findsOneWidget);
+      expect(
+        tester
+            .widget<LinearProgressIndicator>(
+              find.byWidgetPredicate(
+                (widget) =>
+                    widget is LinearProgressIndicator &&
+                    widget.semanticsLabel == 'Course progress',
+              ),
+            )
+            .value,
+        0,
+      );
       await tester.tap(find.text('Open curriculum'));
       await tester.pumpAndSettle();
       expect(find.text('Native topic'), findsOneWidget);

@@ -402,6 +402,61 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
     if (mounted) await _refresh();
   }
 
+  Future<void> _openReadOnlyQuiz(
+    ReadOnlyQuizDiscovery repository,
+    int id,
+  ) async {
+    final session = controller.session;
+    final authorization = session.authorizationContext;
+    if (authorization == null || !repository.canDiscoverQuiz(id)) return;
+    final request = repository.quizOverview(id);
+    await _open(
+      Scaffold(
+        appBar: AppBar(title: const Text('Quiz overview')),
+        body: SafeArea(
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) {
+                  if (session.authorizationContext != authorization ||
+                      !repository.canDiscoverQuiz(id)) {
+                    return const StatusPanel(
+                      message:
+                          'Quiz access is no longer available. Reopen the quiz from the curriculum.',
+                    );
+                  }
+                  return FutureBuilder<AccountsResult<QuizOverview>?>(
+                    future: request,
+                    builder: (context, snapshot) {
+                      if (snapshot.connectionState != ConnectionState.done) {
+                        return const LinearProgressIndicator(
+                          semanticsLabel: 'Loading quiz details',
+                        );
+                      }
+                      final result = snapshot.data;
+                      return switch (result) {
+                        AccountsSuccess<QuizOverview>(:final data) =>
+                          QuizOverviewPanel(quiz: data, summaryOnly: true),
+                        _ => StatusPanel(
+                          icon: Icons.info_outline,
+                          message: result?.status == 403
+                              ? 'This account does not have access to the quiz.'
+                              : 'Quiz details could not be loaded. Reopen the quiz to try again.',
+                        ),
+                      };
+                    },
+                  );
+                },
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   bool _canOpenAcademicQuiz(CurriculumItem item) =>
       _academicQuiz != null &&
       item.type == CourseItemType.quiz &&
@@ -472,6 +527,12 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
           if (!ready) return null;
           if (_canOpenAcademicQuiz(item))
             return () => _openAcademicQuiz(item.id);
+          if (controller.repository case final ReadOnlyQuizDiscovery discovery
+              when item.type == CourseItemType.quiz &&
+                  item.accessible &&
+                  discovery.canDiscoverQuiz(item.id)) {
+            return () => _openReadOnlyQuiz(discovery, item.id);
+          }
           return controller.canOpenLesson(item.id)
               ? () => _read(item.id)
               : null;

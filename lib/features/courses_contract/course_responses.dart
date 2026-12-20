@@ -88,13 +88,21 @@ typedef LocalCurriculumTopic = ({
   String title,
   List<CurriculumItem> items,
 });
+typedef CurriculumQuizProgress = ({
+  bool attempted,
+  bool passed,
+  bool completed,
+  bool passRequired,
+  bool? nativeAttemptCompleted,
+});
+
 typedef LocalCurriculumResponse = ({
   CurriculumResponse curriculum,
   List<LocalCurriculumTopic> topics,
   LearningProgress progress,
+  String? dripMode,
   int? nextItemId,
-  Map<int, ({bool attempted, bool passed, bool completed, bool passRequired})>
-  quizProgress,
+  Map<int, CurriculumQuizProgress> quizProgress,
 });
 
 typedef LocalCourseCompletion = ({

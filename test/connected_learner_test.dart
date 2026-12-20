@@ -158,8 +158,9 @@ void main() {
           home: NavigationShell(
             connectedLearner: learner,
             savedCatalogue: catalogue,
-            buildCatalogue: (key, _, _) => CataloguePage(
+            buildCatalogue: (key, _, _, onTaxonomy) => CataloguePage(
               key: key,
+              onTaxonomy: onTaxonomy,
               repository: catalogue,
               source: CatalogueSource.cached,
               guestDemo: true,

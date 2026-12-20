@@ -9,14 +9,17 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
+  google_sign_in: ^7.2.0
   html: ^0.15.7
 
 dev_dependencies:
   flutter_test:
     sdk: flutter
+  google_sign_in_platform_interface: ^3.1.0
 
 flutter:
   uses-material-design: true
   assets:
     - assets/catalogue/jmc_catalogue_snapshot.json
     - assets/brand/jmc-logo-on-navy.png
+    - assets/brand/google-sign-in-light.png

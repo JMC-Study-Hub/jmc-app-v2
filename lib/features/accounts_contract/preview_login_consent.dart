@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:html/parser.dart' as html;
 
 import 'accounts_responses.dart';
@@ -29,6 +31,10 @@ const previewTermsUrl = 'https://jmcstudyhub.com/terms-of-service/';
 
 bool isPreviewLoginSchema(LoginOptions options) =>
     options.consentVersion.trim().isNotEmpty &&
+    utf8.encode(options.consentVersion).length <= 8192 &&
     options.fields.map((field) => field.name).toSet().length ==
         options.fields.length &&
-    options.fields.any((field) => previewTerms(field) != null);
+    options.fields.every(
+      (field) =>
+          field.name.trim().isNotEmpty && utf8.encode(field.name).length <= 200,
+    );

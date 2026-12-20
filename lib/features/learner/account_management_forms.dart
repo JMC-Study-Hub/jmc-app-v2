@@ -115,12 +115,19 @@ class _AccountPasswordFormState extends State<_AccountPasswordForm> {
   final _previous = TextEditingController();
   final _new = TextEditingController();
   final _confirmation = TextEditingController();
+  final _visible = <String>{};
   String? _error;
 
   void _submit() {
     if (widget.busy) return;
     if (_previous.text.isEmpty) {
       setState(() => _error = 'Enter your current password.');
+      return;
+    }
+    if (_new.text.runes.length < 8) {
+      setState(
+        () => _error = 'Use at least eight characters for your new password.',
+      );
       return;
     }
     if (_new.text != _confirmation.text) {
@@ -135,16 +142,16 @@ class _AccountPasswordFormState extends State<_AccountPasswordForm> {
         passwordConfirmation: _confirmation.text,
       );
     } on ArgumentError {
-      setState(
-        () => _error =
-            'Use a new password that meets the password length requirements.',
-      );
+      setState(() => _error = 'Use at most 4,096 UTF-8 bytes per password.');
       return;
     }
     _previous.clear();
     _new.clear();
     _confirmation.clear();
-    setState(() => _error = null);
+    setState(() {
+      _visible.clear();
+      _error = null;
+    });
     FocusScope.of(context).unfocus();
     widget.onChange(request);
   }
@@ -159,7 +166,8 @@ class _AccountPasswordFormState extends State<_AccountPasswordForm> {
 
   @override
   Widget build(BuildContext context) => Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    spacing: 12,
     children: [
       const Text('You’ll need to sign in again after changing your password.'),
       for (final (label, controller) in [
@@ -170,21 +178,45 @@ class _AccountPasswordFormState extends State<_AccountPasswordForm> {
         TextField(
           controller: controller,
           enabled: !widget.busy,
-          obscureText: true,
+          obscureText: !_visible.contains(label),
           autocorrect: false,
           enableSuggestions: false,
           enableIMEPersonalizedLearning: false,
-          decoration: InputDecoration(labelText: label),
+          decoration: InputDecoration(
+            labelText: label,
+            suffixIcon: IconButton(
+              tooltip:
+                  '${_visible.contains(label) ? "Hide" : "Show"} ${label.toLowerCase()}',
+              icon: Icon(
+                _visible.contains(label)
+                    ? Icons.visibility_off_outlined
+                    : Icons.visibility_outlined,
+              ),
+              onPressed: widget.busy
+                  ? null
+                  : () => setState(() {
+                      if (!_visible.remove(label)) _visible.add(label);
+                    }),
+            ),
+          ),
         ),
       if (_error case final error?)
         Semantics(liveRegion: true, child: Text(error)),
-      FilledButton(
-        onPressed: widget.busy ? null : _submit,
-        child: const Text('Update password'),
-      ),
-      TextButton(
-        onPressed: widget.busy ? null : widget.onCancel,
-        child: const Text('Cancel'),
+      Align(
+        alignment: AlignmentDirectional.centerEnd,
+        child: Wrap(
+          spacing: 8,
+          children: [
+            TextButton(
+              onPressed: widget.busy ? null : widget.onCancel,
+              child: const Text('Cancel'),
+            ),
+            FilledButton(
+              onPressed: widget.busy ? null : _submit,
+              child: const Text('Update password'),
+            ),
+          ],
+        ),
       ),
     ],
   );

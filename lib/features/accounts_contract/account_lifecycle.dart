@@ -6,18 +6,24 @@ enum AccountLifecycle {
   registration,
   passwordRecovery,
   profile,
-  passwordChange;
+  passwordChange,
+  verificationResend,
+  accountDeletion;
 
   bool available(Set<AccountLifecycle> accepted, BootstrapResponse? bootstrap) {
     if (!accepted.contains(this) || bootstrap == null) return false;
     final features = bootstrap.features;
     return switch (this) {
       registration =>
-        features[AccountsFeature.registration] == true &&
+        bootstrap.registrationMode == RegistrationMode.nativeCandidate &&
+            features[AccountsFeature.registration] == true &&
             features[AccountsFeature.nativeRegistration] == true,
       passwordRecovery => features[AccountsFeature.passwordRecovery] == true,
       profile => features[AccountsFeature.profile] == true,
       passwordChange => bootstrap.additionalFeatures['password_change'] == true,
+      verificationResend =>
+        bootstrap.additionalFeatures['verification_resend'] == true,
+      accountDeletion => features[AccountsFeature.accountDeletion] == true,
     };
   }
 }

@@ -44,6 +44,7 @@ class _LocalFixture {
     bool completionEnabled = true,
     bool videoEnabled = false,
     this.progressAcceptance = false,
+    this.academic = false,
   }) {
     accounts = ControlledAccountsRepository((
       _,
@@ -68,14 +69,21 @@ class _LocalFixture {
       clock: () => fixture.fixtureClock,
       repository: accounts,
     );
-    final courses = progressAcceptance
+    final courses = progressAcceptance || academic
         ? controlledLocalCourses(session: session, request: _request)
         : SessionCoursesRepository(
             session: session,
             origin: Uri.parse('https://jmc-dev.local'),
             request: _request,
           );
-    repository = progressAcceptance
+    repository = academic
+        ? LocalLearningRepository.academic(
+            courses,
+            courseId: course,
+            writesEnabled: completionEnabled,
+            quizFor: (_) => throw UnsupportedError('Lesson fixture only'),
+          )
+        : progressAcceptance
         ? LocalLearningRepository.progressAcceptance(
             courses,
             completionEnabled: completionEnabled,
@@ -87,13 +95,27 @@ class _LocalFixture {
           );
   }
 
-  final bool progressAcceptance;
+  final bool progressAcceptance, academic;
+  bool academicWindow = false;
+  int academicChecks = 0;
   late final ControlledAccountsRepository accounts;
   late final FixtureSessionController session;
   late final LocalLearningRepository repository;
-  int get course => progressAcceptance ? 26555 : _course;
-  int get firstLesson => progressAcceptance ? 26557 : _first;
-  int get secondLesson => progressAcceptance ? 26558 : _second;
+  int get course => academic
+      ? 26602
+      : progressAcceptance
+      ? 26555
+      : _course;
+  int get firstLesson => academic
+      ? 26604
+      : progressAcceptance
+      ? 26557
+      : _first;
+  int get secondLesson => academic
+      ? 26606
+      : progressAcceptance
+      ? 26558
+      : _second;
   int learningReads = 0;
   final submissions = <String>[];
   final done = <int>{};
@@ -138,6 +160,12 @@ class _LocalFixture {
     'type': 'lesson',
     'completed': done.contains(id),
     'lesson_type': 'reading',
+    if (academic) ...{
+      'mobile_available': true,
+      'native_type': 'lesson',
+      'lock_reason': locked.contains(id) ? 'CONTENT_LOCKED' : null,
+      'quiz_progress': null,
+    },
   };
 
   Future<JsonResponse> _request(
@@ -152,8 +180,23 @@ class _LocalFixture {
     expectSync(body, isNull);
     expectSync(bearer, isNotNull);
     switch ((method, uri.pathSegments.last)) {
+      case ('GET', 'write-authorization') when academic:
+        academicChecks++;
+        final now = DateTime.now().toUtc();
+        return _ok({
+          'contract_version': 'academic.6.1',
+          'actor_id': 8997,
+          'server_now': now.toIso8601String(),
+          'window_open': academicWindow,
+          'window_expires_at': academicWindow
+              ? now.add(const Duration(minutes: 1)).toIso8601String()
+              : null,
+          'quiz_write_ids': <int>[],
+          'lesson_completion_ids': academicWindow ? [firstLesson] : <int>[],
+          'course_completion': false,
+        });
       case ('GET', 'learning'):
-        expectSync(progressAcceptance, isTrue);
+        expectSync(progressAcceptance || academic, isTrue);
         expectSync(uri.query, 'page=1&per_page=20');
         learningReads++;
         return _ok({
@@ -163,8 +206,8 @@ class _LocalFixture {
               'title': _progressTitle,
               'slug': 'jmc-v2-progress-acceptance-course',
               'thumbnail_url': null,
-              'categories': [],
-              'tags': [],
+              'categories': <Object?>[],
+              'tags': <Object?>[],
               'price_type': 'free',
               'pricing': null,
             },
@@ -186,12 +229,13 @@ class _LocalFixture {
           'entitled': entitled,
           'reason': entitled ? null : 'ENROLLMENT_REQUIRED',
         });
-      case ('GET', 'curriculum'):
+      case ('GET', 'curriculum' || 'full'):
         curriculumReads++;
         if (failCurriculum) return _error(503, 'DEPENDENCY_UNAVAILABLE');
         return _ok({
           'course_id': course,
           'access_mode': 'enrolled',
+          if (academic) 'drip_mode': 'off',
           'topics': [
             {
               'id': progressAcceptance ? 26556 : 26540,
@@ -217,7 +261,14 @@ class _LocalFixture {
         if (locked.contains(id)) return _error(403, 'CONTENT_LOCKED');
         if (delayedLesson case final pending?) return pending;
         return _ok({
-          ..._item(id),
+          ..._item(id)..removeWhere(
+            (key, _) => const {
+              'mobile_available',
+              'native_type',
+              'lock_reason',
+              'quiz_progress',
+            }.contains(key),
+          ),
           'course_id': course,
           'content_html': '<p>Read safely.</p><ul><li>First point</li></ul>',
           if (repository.videoEnabled && id == firstLesson)
@@ -270,6 +321,45 @@ class _LocalFixture {
 }
 
 void main() {
+  testWidgets(
+    'academic lesson completion binds retained enrollment and checks fresh policy',
+    (tester) async {
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      final f = _LocalFixture(academic: true)..nativeAcknowledgments = true;
+      addTearDown(f.repository.courses.dispose);
+      addTearDown(f.session.dispose);
+      await f.login('jmc_v2_physical_lab');
+      expect(await f.repository.curriculum(), isNull);
+      await f.repository.courses.learning();
+      final curriculum = await f.repository.curriculum();
+      expect(curriculum, isA<AccountsSuccess<LocalCurriculumResponse>>());
+      expect(f.repository.supportsLesson(f.firstLesson), isTrue);
+      expect(f.repository.canSubmitLesson, isTrue);
+      expect(
+        await f.repository.lesson(f.firstLesson),
+        isA<AccountsSuccess<ProtectedLessonResponse>>(),
+      );
+      final closed = await f.repository.completeLesson(f.firstLesson);
+      expect(
+        closed,
+        isA<AccountsMutationNotDispatched<LessonCompletionResponse>>(),
+      );
+      expect(f.academicChecks, 1);
+      expect(f.submissions, isEmpty);
+      f.academicWindow = true;
+      f.locked.add(f.secondLesson);
+      expect(await f.repository.completeLesson(f.secondLesson), isNull);
+      expect(f.academicChecks, 1);
+      final result = await f.repository.completeLesson(f.firstLesson);
+      expect(result, isA<AccountsSuccess<LessonCompletionResponse>>());
+      expect(f.academicChecks, 2);
+      expect(f.submissions, [
+        CoursesRequests.completeLesson(f.course, f.firstLesson).route,
+      ]);
+      expect(await f.repository.completeCourse(), isNull);
+    },
+  );
+
   testWidgets(
     'LocalWP readiness covers listing, Drip and native formal completion',
     (tester) async {
@@ -799,8 +889,13 @@ void main() {
       addTearDown(f.session.dispose);
       addTearDown(f.repository.courses.dispose);
       await f.login('jmc_test_drip_01');
+      await tester.binding.setSurfaceSize(const Size(460, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final theme = await refinementTheme(tester);
       await tester.pumpWidget(
         MaterialApp(
+          theme: theme,
+          builder: (_, child) => refinementCapture(child!),
           home: Scaffold(
             body: LocalLearningActions(
               courseTitle: 'LocalWP course',
@@ -817,24 +912,22 @@ void main() {
         find.descendant(of: locked, matching: find.byIcon(Icons.lock_outline)),
         findsOneWidget,
       );
-      expect(
-        find.text('Unlocks after <em>the release date</em>.'),
-        findsOneWidget,
-      );
+      expect(find.text('Unlocks after the release date.'), findsOneWidget);
       expect(
         tester
-            .widget<ListTile>(find.widgetWithText(ListTile, 'Reading $_first'))
+            .widget<InkWell>(find.widgetWithText(InkWell, 'Reading $_first'))
             .onTap,
         isNull,
       );
       expect(f.lessonReads, isEmpty);
+      await captureRefinement(tester, 'stakeholder-drip-fixture');
       await tester.tap(find.text('Continue Learning'));
       await tester.pumpAndSettle();
       expect(f.lessonReads, [_second]);
       final reads = f.curriculumReads;
       await tester.pageBack();
       await tester.pumpAndSettle();
-      expect(f.curriculumReads, reads);
+      expect(f.curriculumReads, reads + 1);
       expect(locked, findsOneWidget);
 
       f.locked.clear();
@@ -844,7 +937,7 @@ void main() {
       expect(find.byIcon(Icons.lock_outline), findsNothing);
       expect(
         tester
-            .widget<ListTile>(find.widgetWithText(ListTile, 'Reading $_first'))
+            .widget<InkWell>(find.widgetWithText(InkWell, 'Reading $_first'))
             .onTap,
         isNotNull,
       );
@@ -876,7 +969,7 @@ void main() {
       f.lockDuringRead = _first;
       await controller.openLesson(_first);
       expect(controller.lesson, isNull);
-      expect(controller.notice, 'Unlocks after <em>the release date</em>.');
+      expect(controller.notice, 'Unlocks after the release date.');
       expect(controller.curriculum?.curriculum.items.first.accessible, isFalse);
       expect(controller.nextLessonId, _second);
       expect(f.session.presentation.status, FixtureSessionStatus.authenticated);
@@ -930,6 +1023,53 @@ void main() {
       );
     },
   );
+
+  test('mixed curriculum retains every native row and strips drip markup', () {
+    final result = CoursesRequests.localCurriculum(_course).parseDecoded(
+      200,
+      _ok({
+        'course_id': _course,
+        'access_mode': 'enrolled',
+        'topics': [
+          for (final topic in [90, 20])
+            {
+              'id': topic,
+              'title': 'Topic $topic',
+              'items': [
+                for (var n = 30; n > 0; n--)
+                  {
+                    'id': topic * 100 + n,
+                    'title': 'Activity $n',
+                    'type': n == 23 ? 'quiz' : 'lesson',
+                    'access': n >= 23 ? 'locked' : 'available',
+                    if (n != 23) 'lesson_type': 'reading',
+                    'completed': false,
+                    'unlock_message': n == 23
+                        ? '<div>पहले &lt;em&gt;पाठ&lt;/em&gt;<br>पूरा करें &amp; review.</div><script>secret</script>'
+                        : '<style>hidden</style>',
+                  },
+              ],
+            },
+        ],
+        'progress': {'completed_items': 0, 'total_items': 60, 'percent': 0},
+        'next_item_id': 2001,
+      }).payload,
+    );
+    final data = (result as CoursesSuccess<LocalCurriculumResponse>).data;
+    expect(data.topics.map((t) => t.id), [90, 20]);
+    expect(data.curriculum.items.map((item) => item.id), [
+      for (final topic in [90, 20])
+        for (var n = 30; n > 0; n--) topic * 100 + n,
+    ]);
+    expect(data.curriculum.items[7].type, CourseItemType.quiz);
+    expect(data.curriculum.items[7].accessible, isFalse);
+    expect(
+      data.curriculum.items[7].unlockMessage,
+      'पहले पाठ पूरा करें & review.',
+    );
+    expect(data.curriculum.items.first.unlockMessage, isNull);
+    expect(data.curriculum.nextLessonId, 2001);
+  });
 
   test(
     'native curriculum trusts only a supported and accessible server next item',
@@ -1194,7 +1334,14 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.tap(find.text('Open curriculum'));
+      expect(
+        find.text(
+          'Learning items completed. Course completion is recorded separately.',
+        ),
+        findsOneWidget,
+      );
+      await captureRefinement(tester, 'optimized-completed-course-actions');
+      await tester.tap(find.text('Review curriculum'));
       await tester.pumpAndSettle();
       expect(find.text('2 of 2 items completed'), findsOneWidget);
       expect(find.text('Complete Course'), findsNothing);

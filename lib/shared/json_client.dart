@@ -131,15 +131,30 @@ class JsonClient {
   Future<JsonResponse> requestResponse(
     String method,
     Uri uri, {
+    int successStatus = HttpStatus.ok,
     Map<String, Object?>? body,
     String? bearer,
     void Function(int status, Duration elapsed)? onResponse,
   }) => _get(
     uri,
     method: method,
+    successStatus: successStatus,
     body: body,
     bearer: bearer,
     onResponse: onResponse,
+    readHttpErrors: true,
+  );
+
+  Future<JsonResponse> postExactJsonResponse(
+    Uri uri, {
+    required List<int> bytes,
+    required String bearer,
+  }) => _get(
+    uri,
+    method: 'POST',
+    exactBody: bytes,
+    bearer: bearer,
+    onResponse: null,
     readHttpErrors: true,
   );
 
@@ -147,8 +162,10 @@ class JsonClient {
     Uri uri, {
     required void Function(int status, Duration elapsed)? onResponse,
     bool readHttpErrors = false,
+    int successStatus = HttpStatus.ok,
     String method = 'GET',
     Map<String, Object?>? body,
+    List<int>? exactBody,
     String? bearer,
     void Function(HttpHeaders)? onHeaders,
     Map<String, String> headers = const {},
@@ -159,8 +176,10 @@ class JsonClient {
       uri,
       onResponse,
       readHttpErrors,
+      successStatus,
       method,
       body,
+      exactBody,
       bearer,
       onHeaders,
       headers,
@@ -185,8 +204,10 @@ class JsonClient {
     Uri uri,
     void Function(int status, Duration elapsed)? onResponse,
     bool readHttpErrors,
+    int successStatus,
     String method,
     Map<String, Object?>? payload,
+    List<int>? exactBody,
     String? bearer,
     void Function(HttpHeaders)? onHeaders,
     Map<String, String> headers,
@@ -201,7 +222,11 @@ class JsonClient {
     if (bearer != null) {
       request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $bearer');
     }
-    if (payload != null) {
+    if (exactBody != null) {
+      request.headers.contentType = ContentType.json;
+      request.contentLength = exactBody.length;
+      request.add(exactBody);
+    } else if (payload != null) {
       request.headers.contentType = ContentType.json;
       request.add(utf8.encode(jsonEncode(payload)));
     } else if (method == 'POST') {
@@ -210,7 +235,7 @@ class JsonClient {
     final response = await request.close();
     onHeaders?.call(response.headers);
     final status = response.statusCode;
-    if (status != HttpStatus.ok &&
+    if (status != successStatus &&
         (!readHttpErrors || status < 400 || status >= 600)) {
       onResponse?.call(status, stopwatch.elapsed);
       throw JsonHttpException(

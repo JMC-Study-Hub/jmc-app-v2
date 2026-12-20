@@ -65,33 +65,114 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
     }
   }
 
+  Future<void> _requestDeletion() async {
+    if (_busy || !_canManage(AccountLifecycle.accountDeletion)) return;
+    final form = GlobalKey<FormState>();
+    var password = '';
+    var confirmation = '';
+    final request = await showDialog<AccountDeletionRequest>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Request account deletion'),
+        content: Form(
+          key: form,
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'This records a request for retention review. Your account and current session remain active.',
+                ),
+                TextFormField(
+                  obscureText: true,
+                  autocorrect: false,
+                  enableSuggestions: false,
+                  enableIMEPersonalizedLearning: false,
+                  decoration: const InputDecoration(
+                    labelText: 'Current password',
+                  ),
+                  onChanged: (value) => password = value,
+                  validator: (value) =>
+                      value == null ||
+                          value.isEmpty ||
+                          utf8.encode(value).length > 4096
+                      ? 'Enter your current password.'
+                      : null,
+                ),
+                TextFormField(
+                  decoration: const InputDecoration(labelText: 'Type DELETE'),
+                  onChanged: (value) => confirmation = value,
+                  validator: (_) => confirmation == 'DELETE'
+                      ? null
+                      : 'Type DELETE to confirm.',
+                ),
+              ],
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState?.validate() == true) {
+                Navigator.pop(
+                  context,
+                  AccountDeletionRequest(password, confirmation),
+                );
+              }
+            },
+            child: const Text('Record deletion request'),
+          ),
+        ],
+      ),
+    );
+    password = '';
+    confirmation = '';
+    if (request == null || !_current) return;
+    await _run(() async {
+      await _loadCapabilities(retry: true);
+      if (!_canManage(AccountLifecycle.accountDeletion)) return;
+      final result = await _session.requestAccountDeletion(request);
+      if (!_current) return;
+      _notice = switch (result) {
+        AccountsSuccess<bool>(data: true) =>
+          'Your deletion request was recorded. Your account remains active while retention review is pending.',
+        AccountsApiFailure<bool>(code: AccountsErrorCode.invalidCredentials) =>
+          'The current password was rejected.',
+        _ =>
+          'The deletion request could not be confirmed. Check its status before retrying.',
+      };
+    });
+  }
+
   Future<void> _loadCapabilities({bool retry = false}) async {
     final result = await widget.learner.bootstrap(retry: retry);
     if (_current) _capabilities = result;
   }
 
   Future<void> _loadProfile() async {
+    _session.clearProfile();
+    _capabilities = null;
     final identity = await _session.currentUser();
     if (!_current) return;
     if (identity is! AccountsSuccess<CurrentUserResponse>) {
       _notice = 'The account could not be verified. Try refreshing.';
       return;
     }
-    if (!widget.learner.acceptedLifecycle.contains(AccountLifecycle.profile))
+    if (!widget.learner.readOnlyProfile &&
+        !widget.learner.acceptedLifecycle.contains(AccountLifecycle.profile))
       return;
     // Opening or explicitly refreshing Profile must see LocalWP capability
     // changes even when sign-in bootstrap is still fresh.
     await _loadCapabilities(retry: true);
     if (!_current) return;
-    if (!widget.learner.lifecycleAvailable(
-      AccountLifecycle.profile,
-      _capabilities,
-    )) {
-      _notice = 'Full profile information is currently unavailable.';
-      return;
-    }
-    if (!_canManage(AccountLifecycle.profile)) {
-      _notice = 'Full profile information is unavailable for this account.';
+    if (!widget.learner.canReadProfile(_capabilities)) {
+      _notice = _capabilities?.features[AccountsFeature.profile] == true
+          ? 'Full profile information is unavailable for this account.'
+          : 'Full profile information is currently unavailable.';
       return;
     }
     final result = await _session.loadProfile();
@@ -111,6 +192,7 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
     await _loadCapabilities(retry: true);
     if (!_canManage(AccountLifecycle.profile)) {
       if (_current) {
+        _session.clearProfile();
         _editing = false;
         _notice = 'Profile editing is currently unavailable.';
       }
@@ -119,12 +201,17 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
     final result = await _session.updateProfile(request);
     if (!_current) return;
     if (result is! AccountsSuccess<ProfileResponse>) {
-      _notice =
+      final invalid =
           result is AccountsApiFailure<ProfileResponse> &&
-              {
-                AccountsErrorCode.validationFailed,
-                AccountsErrorCode.invalidRequest,
-              }.contains(result.code)
+          {
+            AccountsErrorCode.validationFailed,
+            AccountsErrorCode.invalidRequest,
+          }.contains(result.code);
+      if (!invalid) {
+        _editing = false;
+        _session.clearProfile();
+      }
+      _notice = invalid
           ? 'Check the edited names and try again.'
           : 'The profile update could not be confirmed. Refresh the profile before submitting again.';
       return;
@@ -154,6 +241,12 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
       _notice = _session.persistenceUnavailable
           ? 'Password changed. The saved sign-in could not be cleared from this device. Sign in again with your new password.'
           : 'Password changed. Sign in again with your new password.';
+      if (widget.learner.productionAccounts &&
+          !_session.persistenceUnavailable) {
+        Navigator.of(
+          context,
+        ).pushReplacement<void, void>(connectedLoginRoute(widget.learner));
+      }
     } else if (_current) {
       _notice =
           result is AccountsApiFailure<PasswordChangeResponse> &&
@@ -186,12 +279,7 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
     builder: (context, _) {
       final authorized = _current && _session.authorizationContext != null;
       final identity = authorized ? _session.presentation.identity : null;
-      final profile =
-          authorized &&
-              widget.learner.lifecycleAvailable(
-                AccountLifecycle.profile,
-                _capabilities,
-              )
+      final profile = authorized && widget.learner.canReadProfile(_capabilities)
           ? _session.presentation.profile
           : null;
       return ListView(
@@ -215,10 +303,11 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
                 detail: 'Student account',
               )
             else
-              const Padding(
-                padding: EdgeInsets.only(bottom: 12),
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
                 child: Text(
-                  'Your account identity is temporarily unavailable.',
+                  _session.accessRecoveryMessage ??
+                      'Your account identity is temporarily unavailable.',
                 ),
               ),
             _AccountPanel(
@@ -241,13 +330,24 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
                     ),
                   const Divider(),
                 ],
+                if (_canManage(AccountLifecycle.accountDeletion))
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.delete_outline),
+                    title: const Text('Request account deletion'),
+                    onTap: _busy ? null : _requestDeletion,
+                  ),
                 ListTile(
                   contentPadding: EdgeInsets.zero,
                   leading: const Icon(Icons.shield_outlined),
                   title: const Text('Sign out all sessions'),
-                  subtitle: const Text('End your active account sessions'),
+                  subtitle: const Text(
+                    'Sign out of the JMC app on every device',
+                  ),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy ? null : () => _signOut(true),
+                  onTap: _busy || widget.onSignOut == null
+                      ? null
+                      : () => _signOut(true),
                 ),
               ],
             ),
@@ -255,14 +355,18 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
               style: OutlinedButton.styleFrom(
                 side: BorderSide(color: Theme.of(context).colorScheme.primary),
               ),
-              onPressed: _busy ? null : () => _signOut(false),
+              onPressed: _busy || widget.onSignOut == null
+                  ? null
+                  : () => _signOut(false),
               icon: const Icon(Icons.logout),
               label: const Text('Sign out'),
             ),
           ] else ...[
             if (identity != null)
               _AccountIdentity(
-                name: profile?.displayName ?? identity.displayName,
+                name: profile != null && profile.displayName.trim().isNotEmpty
+                    ? profile.displayName
+                    : identity.displayName,
                 detail: 'Student ID ${identity.id}',
               ),
             if (profile != null) ...[
@@ -308,7 +412,8 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
                 children: [
                   Text(
                     identity == null
-                        ? 'Your profile is unavailable. Refresh to verify your account.'
+                        ? _session.accessRecoveryMessage ??
+                              'Your profile is unavailable. Refresh to verify your account.'
                         : 'Profile details and editing are unavailable for this account.',
                   ),
                 ],
@@ -316,7 +421,13 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
             ],
             if (!_editing)
               TextButton(
-                onPressed: _busy ? null : () => _run(_loadProfile),
+                onPressed:
+                    _busy ||
+                        _session.foregroundChecking ||
+                        _session.coordinating ||
+                        _session.refreshUncertain
+                    ? null
+                    : () => _run(_loadProfile),
                 child: const Text('Refresh profile'),
               ),
           ],
@@ -393,7 +504,7 @@ class _ProfileField extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(label, style: Theme.of(context).textTheme.labelMedium),
-        Text(value.isEmpty ? 'Not provided' : value),
+        Text(value.trim().isEmpty ? 'Not provided' : value),
       ],
     ),
   );

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../../shared/protected_reading_format.dart';
+import '../../shared/rich_content.dart' show richContentPlainText;
 import 'protected_rich_reading.dart';
 
 import 'course_responses.dart';
@@ -111,8 +112,8 @@ class CoursesFixtureAdapter {
           title: data.read<String>('title'),
           slug: data.read<String>('slug'),
           thumbnailUrl: data.read<String?>('thumbnail_url'),
-          categories: data.list('categories', _term),
-          tags: data.list('tags', _term),
+          categories: _terms(data, 'categories'),
+          tags: _terms(data, 'tags'),
           pricing: data.nullableObject('pricing', _pricing),
           descriptionHtml: data.read<String>('description_html'),
           previews: data.list(
@@ -235,15 +236,40 @@ class CoursesFixtureAdapter {
 
   CoursesResult<LocalCurriculumResponse> localCurriculum({
     required int courseId,
+    bool full = false,
   }) => _parse((data) {
     data.matchId('course_id', courseId);
     data.fixed('access_mode', 'enrolled', true);
+    if (full) data.read<String>('drip_mode');
+    final quizProgress =
+        <
+          int,
+          ({bool attempted, bool passed, bool completed, bool passRequired})
+        >{};
     final topics = data.list('topics', (topic) {
       final id = topic.id('id');
       return (
         id: id,
         title: topic.read<String>('title'),
-        items: topic.list('items', (item) => _localCurriculumItem(item, id)),
+        items: topic.list('items', (item) {
+          final value = _localCurriculumItem(item, id, full: full);
+          if (full) {
+            final progress = item.nullableObject(
+              'quiz_progress',
+              (fields) => (
+                attempted: fields.read<bool>('attempted'),
+                passed: fields.read<bool>('passed'),
+                completed: fields.read<bool>('completed'),
+                passRequired: fields.read<bool>('pass_required'),
+              ),
+            );
+            if ((value.type == CourseItemType.quiz) != (progress != null)) {
+              throw const FormatException('Unexpected quiz progress');
+            }
+            if (progress != null) quizProgress[value.id] = progress;
+          }
+          return value;
+        }),
       );
     });
     final progress = _localProgress(data.object('progress'));
@@ -255,22 +281,29 @@ class CoursesFixtureAdapter {
         items.map((item) => item.id).toSet().length != items.length) {
       throw const FormatException('Duplicate curriculum identifiers');
     }
-    final nextReading = items.any(
-      (item) =>
-          item.id == next &&
-          isAccessibleReading(item) &&
-          item.completed == false,
-    );
+    final nextItem = items
+        .where(
+          (item) =>
+              item.id == next &&
+              item.accessible &&
+              item.completed == false &&
+              (!full || item.mobileAvailable),
+        )
+        .firstOrNull;
     return (
       curriculum: (
         courseId: courseId,
         items: items,
-        nextLessonId: nextReading ? next : null,
+        nextLessonId: nextItem != null && isAccessibleReading(nextItem)
+            ? nextItem.id
+            : null,
         resumeStrategy: ResumeStrategy.firstIncompleteAccessible,
         progressPercent: progress.percent,
       ),
       topics: topics,
       progress: progress,
+      nextItemId: nextItem?.id,
+      quizProgress: Map.unmodifiable(quizProgress),
     );
   });
 
@@ -362,10 +395,23 @@ class CoursesFixtureAdapter {
   CoursesResult<QuizOverview> quizOverview({
     required int courseId,
     required int quizId,
+    bool academic = false,
   }) => _parse((data) {
-    data.fixed('mode', 'read_only', true);
+    if (academic) {
+      final mode = data.read<String>('mode');
+      if (mode != 'read_only' && mode != 'attempt_api') {
+        throw const FormatException('Unsupported quiz overview mode');
+      }
+    } else {
+      data.fixed('mode', 'read_only', true);
+    }
     final settings = data.object('settings');
-    settings.fixed('answer_reveal', false, true);
+    // Discovery describes the quiz settings. Only owned review can reveal answers.
+    if (academic) {
+      settings.read<bool>('answer_reveal');
+    } else {
+      settings.fixed('answer_reveal', false, true);
+    }
     final questionCount = settings.read<int>('question_count');
     final totalMarks = settings.finiteNumber('total_marks');
     final duration = settings.read<int>('time_limit_seconds');
@@ -419,8 +465,12 @@ class CoursesFixtureAdapter {
       attemptsRemaining: remaining,
       questionTypes: Map.unmodifiable(counts),
       activeAttemptExists: active,
-      canStart: data.fixed('can_start', false, false),
-      canSubmit: data.fixed('can_submit', false, false),
+      canStart: academic
+          ? (data.has('can_start') && data.read<bool>('can_start'))
+          : data.fixed('can_start', false, false),
+      canSubmit: academic
+          ? (data.has('can_submit') && data.read<bool>('can_submit'))
+          : data.fixed('can_submit', false, false),
     );
   });
 
@@ -564,6 +614,13 @@ class CoursesFixtureAdapter {
   }
 }
 
+List<CourseTerm> _terms(_Fields fields, String key) {
+  final seen = <int>{};
+  return List.unmodifiable(
+    fields.list(key, _term).where((term) => seen.add(term.id)),
+  );
+}
+
 CourseTerm _term(_Fields fields) => (
   id: fields.read<int>('id'),
   name: fields.read<String>('name'),
@@ -603,8 +660,8 @@ LearningCourseCard _learningCard(_Fields fields) {
     title: fields.read<String>('title'),
     slug: fields.read<String>('slug'),
     thumbnailUrl: fields.read<String?>('thumbnail_url'),
-    categories: fields.list('categories', _term),
-    tags: fields.list('tags', _term),
+    categories: _terms(fields, 'categories'),
+    tags: _terms(fields, 'tags'),
     pricing: fields.nullableObject('pricing', _pricing),
   );
 }
@@ -658,13 +715,36 @@ CurriculumItem _curriculumItem(_Fields fields) {
   return item;
 }
 
-CurriculumItem _localCurriculumItem(_Fields fields, int topicId) {
-  final type = _itemType(fields);
+String? _unlockText(String? message) {
+  if (message == null) return null;
+  var text = richContentPlainText(message);
+  // Some Tutor messages contain entity-escaped markup inside the HTML.
+  if (text.contains('<')) text = richContentPlainText(text);
+  return text.isEmpty ? null : text;
+}
+
+CurriculumItem _localCurriculumItem(
+  _Fields fields,
+  int topicId, {
+  bool full = false,
+}) {
+  final type = switch (fields.read<String>('type')) {
+    'lesson' => CourseItemType.lesson,
+    'quiz' => CourseItemType.quiz,
+    'assignment' when full => CourseItemType.assignment,
+    'meeting' when full => CourseItemType.meeting,
+    'other' when full => CourseItemType.other,
+    _ => throw const FormatException('Unexpected course item type'),
+  };
+  if (full) fields.read<String>('native_type');
   final access = fields.read<String>('access');
+  final lockReason = full ? fields.read<String?>('lock_reason') : null;
   final completed = fields.read<bool?>('completed');
-  final lessonType = fields.read<String?>('lesson_type');
+  final lessonType = type == CourseItemType.quiz && !fields.has('lesson_type')
+      ? null
+      : fields.read<String?>('lesson_type');
   final unlockMessage = fields.has('unlock_message')
-      ? fields.read<String?>('unlock_message')?.trim()
+      ? fields.read<String?>('unlock_message')
       : null;
   return (
     id: fields.id('id'),
@@ -672,11 +752,11 @@ CurriculumItem _localCurriculumItem(_Fields fields, int topicId) {
     title: fields.read<String>('title'),
     type: type,
     accessible: access == 'available',
-    reason: access == 'locked' ? 'CONTENT_LOCKED' : null,
-    unlockMessage: access == 'locked' && unlockMessage?.isNotEmpty == true
-        ? unlockMessage
-        : null,
-    mobileAvailable: type == CourseItemType.lesson && lessonType == 'reading',
+    reason: access == 'locked' ? (lockReason ?? 'CONTENT_LOCKED') : null,
+    unlockMessage: access == 'locked' ? _unlockText(unlockMessage) : null,
+    mobileAvailable: full
+        ? fields.read<bool>('mobile_available')
+        : type == CourseItemType.lesson && lessonType == 'reading',
     completed: completed,
   );
 }

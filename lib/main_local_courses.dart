@@ -24,12 +24,19 @@ import 'features/catalogue/local_public_catalogue_page.dart';
 import 'features/student_resources/resource_page.dart';
 import 'features/courses_contract/course_requests.dart';
 import 'features/courses_repository/local_learning_repository.dart';
+import 'features/courses_contract/academic_write_authorization.dart';
 import 'features/courses_repository/local_quiz_repository.dart';
+import 'features/quiz/quiz_draft.dart';
+import 'features/quiz/local_quiz_readiness.dart';
 import 'features/courses_repository/local_progress_readiness.dart';
 import 'main.dart' show buildJmcApplication;
 import 'main_authenticated.dart' show buildAuthenticatedApplication;
+import 'features/auth/google_authentication.dart';
 import 'shared/debug_local_https_transport.dart';
 import 'shared/recovery_status.dart';
+import 'features/mock_tests/mock_test_repository.dart';
+import 'features/mock_tests/mock_draft_storage.dart';
+import 'features/mock_tests/mock_test_readiness.dart';
 
 // Controlled LocalWP handoffs. Runtime bootstrap still controls access.
 const _acceptedLifecycle = {
@@ -37,6 +44,8 @@ const _acceptedLifecycle = {
   AccountLifecycle.passwordRecovery,
   AccountLifecycle.profile,
   AccountLifecycle.passwordChange,
+  AccountLifecycle.verificationResend,
+  AccountLifecycle.accountDeletion,
 };
 
 Future<void> main() async {
@@ -60,6 +69,47 @@ Future<void> main() async {
     const completionEnabled = bool.fromEnvironment('JMC_LOCAL_COMPLETION');
     const richReading = bool.fromEnvironment('JMC_LOCAL_RICH_READING');
     const videoEnabled = bool.fromEnvironment('JMC_LOCAL_VIDEO');
+    const quizAttempts = bool.fromEnvironment('JMC_LOCAL_QUIZ_ATTEMPTS');
+    final enableQuiz = check == 'unified' && quizAttempts && !completionEnabled;
+    const quizReview = bool.fromEnvironment('JMC_LOCAL_QUIZ_REVIEW');
+    const fullCurriculum = bool.fromEnvironment('JMC_LOCAL_FULL_CURRICULUM');
+    const catalogueFilters = bool.fromEnvironment(
+      'JMC_LOCAL_CATALOGUE_FILTERS',
+    );
+    const mockTests = bool.fromEnvironment('JMC_LOCAL_MOCK_TESTS');
+    final enableMockTests =
+        check == 'unified' && mockTests && !completionEnabled;
+    const mockWrites = bool.fromEnvironment('JMC_LOCAL_MOCK_TEST_WRITES');
+    final enableQuizReview =
+        check == 'unified' && quizReview && !completionEnabled && !mockWrites;
+    if (mockWrites && (!enableMockTests || quizAttempts || videoEnabled)) {
+      throw ArgumentError(
+        'Writable mock tests require Unified MTP without other write or video options.',
+      );
+    }
+    const mockReadiness = bool.fromEnvironment('JMC_LOCAL_MOCK_TEST_READINESS');
+    if (mockWrites && mockReadiness) {
+      throw ArgumentError(
+        'MTP readiness probes require writes to be disabled.',
+      );
+    }
+    // Runtime-cleared only for the pinned LocalWP Unified configuration.
+    const googleRequested = bool.fromEnvironment('JMC_LOCAL_GOOGLE_AUTH');
+    const approvedAudience =
+        '150905822943-n6erog6pcraphiklj281pq7m69hb2cit.apps.googleusercontent.com';
+    final unifiedGoogle =
+        googleRequested &&
+        check == 'unified' &&
+        !completionEnabled &&
+        !quizAttempts &&
+        !mockWrites &&
+        !mockReadiness &&
+        !videoEnabled &&
+        GoogleOAuthConfiguration.local.serverClientId == approvedAudience;
+    final acceptedLifecycle =
+        check == 'unified' && !mockWrites && !mockReadiness
+        ? _acceptedLifecycle
+        : const <AccountLifecycle>{};
     final authorizedPaths = switch (check) {
       'accounts' => LocalAccountsClient.authorizedPaths,
       'courses' => LocalCourseClient.authorizedPaths,
@@ -68,6 +118,34 @@ Future<void> main() async {
       _ => throw ArgumentError('Unknown controlled local check.'),
     };
     final asset = await rootBundle.load('jmc-dev-local-public.der');
+    final academicEnabled =
+        check == 'unified' && fullCurriculum && enableQuizReview;
+    FixtureSessionController? academicSession;
+    bool academicRoute(DebugLocalRoute route) {
+      if (!academicEnabled ||
+          academicSession?.presentation.identity?.id !=
+              academicPhysicalActorId ||
+          academicSession?.authorizationContext == null ||
+          !route.bearer ||
+          route.query != null)
+        return false;
+      if (route == academicWriteAuthorizationRoute) return true;
+      const prefix = '/wp-json/jmc-mobile/v1';
+      const id = r'[1-9][0-9]{0,9}';
+      if (route.method == 'GET' && !route.body) {
+        return RegExp(
+          '^$prefix/(courses/$id/(entitlement|curriculum/full)|'
+          'lessons/$id|quizzes/$id(/attempts(/history|/$id(/review|/result)?)?)?)\$',
+        ).hasMatch(route.path);
+      }
+      if (!enableQuiz || route.method != 'POST') return false;
+      return route.body
+          ? RegExp(
+              '^$prefix/quizzes/$id/attempts(/$id/(submit|expire))?\$',
+            ).hasMatch(route.path)
+          : RegExp('^$prefix/lessons/$id/complete\$').hasMatch(route.path);
+    }
+
     final transport = DebugLocalHttpsTransport(
       certificate: asset.buffer.asUint8List(
         asset.offsetInBytes,
@@ -75,18 +153,36 @@ Future<void> main() async {
       ),
       authorizedPaths: authorizedPaths,
       richReadingEnabled: check == 'unified' && richReading,
+      dynamicRoute: (route) =>
+          academicRoute(route) ||
+          (enableQuiz &&
+              academicSession?.presentation.identity?.id !=
+                  academicPhysicalActorId &&
+              LocalQuizRepository.allowsAttemptRoute(route)) ||
+          (enableQuizReview && LocalQuizRepository.allowsReviewRoute(route)) ||
+          (catalogueFilters &&
+              check == 'unified' &&
+              LocalPublicCataloguePage.allowsFilteredRoute(route)) ||
+          (enableMockTests && mockTestReadRoute(route)) ||
+          (mockWrites && mockTestWriteRoute(route)),
       authorizedRoutes: check == 'integration' || check == 'unified'
           ? {
               ...ControlledAccountsRepository.routesFor(
-                check == 'unified' ? _acceptedLifecycle : const {},
+                acceptedLifecycle,
+                unifiedGoogle: unifiedGoogle,
               ),
-              LocalPublicCataloguePage.route,
+              for (var page = 1; page <= 500; page++)
+                LocalPublicCataloguePage.routeFor(page),
               LocalCourseEntitlement.route,
               if (check == 'unified') LocalQuizRepository.overviewRoute,
+              if (enableQuiz) LocalQuizRepository.curriculumRoute,
+              if (check == 'unified' && fullCurriculum)
+                LocalQuizRepository.fullCurriculumRoute,
               ...localProtectedLearningRoutes(
                 completion: completionEnabled,
                 video: check == 'unified' && videoEnabled,
                 progressAcceptance: check == 'unified',
+                fullCurriculum: check == 'unified' && fullCurriculum,
               ),
               for (var page = 1; page <= 500; page++)
                 (
@@ -102,8 +198,21 @@ Future<void> main() async {
     if (check == 'unified') {
       final accounts = ControlledAccountsRepository(
         transport.requestResponse,
-        acceptedLifecycle: _acceptedLifecycle,
+        account1: true,
+        account3: true,
+        googleVerificationEmail: unifiedGoogle
+            ? const String.fromEnvironment(
+                'JMC_LOCAL_GOOGLE_VERIFICATION_EMAIL',
+              )
+            : '',
+        acceptedLifecycle: acceptedLifecycle,
+        unifiedGoogle: unifiedGoogle,
+        onStatus: unifiedGoogle
+            ? (path, status) =>
+                  debugPrint('JMC_LOCAL_ACCOUNTS path=$path HTTP=$status')
+            : null,
       );
+      final google = unifiedGoogle ? GoogleAccountsAdapter(accounts) : null;
       final origin = Uri.https(localCoursesHost);
       final session = FixtureSessionController(
         repository: accounts,
@@ -115,37 +224,173 @@ Future<void> main() async {
           origin: origin,
         ),
       );
+      academicSession = session;
+      ({int scope, int revision})? observedAcademicSession;
+      if (academicEnabled) {
+        session.addListener(() {
+          final scope = session.authorizationContext;
+          if (scope == observedAcademicSession) return;
+          observedAcademicSession = scope;
+          if (scope == null ||
+              session.presentation.identity?.id != academicPhysicalActorId)
+            return;
+          session
+              .readWithSession((bearer) async {
+                final response = await transport.requestResponse(
+                  'GET',
+                  Uri.https(
+                    localCoursesHost,
+                    academicWriteAuthorizationRoute.path,
+                  ),
+                  bearer: bearer,
+                );
+                return parseAccountsEnvelope(
+                  response.status,
+                  response.payload,
+                  AcademicWriteAuthorization.parse,
+                );
+              }, reportDependencyFailure: false)
+              .then(
+                (result) {
+                  if (session.authorizationContext != scope) return;
+                  if (result is AccountsSuccess<AcademicWriteAuthorization>) {
+                    final data = result.data;
+                    debugPrint(
+                      'JMC_ACADEMIC actor=$academicPhysicalActorId '
+                      'window_open=${data.expiresAt != null} '
+                      'quiz_scopes=${data.quizIds.length} lesson_scopes=${data.lessonIds.length} '
+                      'expires_at=${data.expiresAt} course_completion=false',
+                    );
+                  } else {
+                    debugPrint('JMC_ACADEMIC authorization unavailable');
+                  }
+                },
+                onError: (Object _) {
+                  debugPrint('JMC_ACADEMIC authorization unavailable');
+                },
+              );
+        });
+      }
       final courses = controlledLocalCourses(
         session: session,
         request: transport.requestResponse,
       );
+      final academicCourses = <int, LocalLearningRepository>{};
+      final quiz = LocalQuizRepository(
+        session: session,
+        request: transport.requestResponse,
+        attemptRoutesEnabled: enableQuiz,
+        reviewRoutesEnabled: enableQuizReview,
+        fullCurriculum: fullCurriculum,
+        clearDraft: const AndroidQuizDraftStore().clear,
+        invalidateLearning: courses.invalidateLearning,
+      );
+      if (enableQuiz &&
+          const bool.fromEnvironment('JMC_LOCAL_QUIZ_READINESS')) {
+        registerLocalQuizReadiness(quiz);
+      }
       if (const bool.fromEnvironment('JMC_LOCAL_PROGRESS_READINESS')) {
         registerLocalProgressReadiness(
           courses,
           richReading ? transport.getProtectedReading : null,
         );
       }
+      final mockRepository = enableMockTests
+          ? MockTestRepository(
+              session,
+              (method, uri, bearer, body) async {
+                final response = switch ((method, body)) {
+                  ('GET', null) => await transport.requestResponse(
+                    method,
+                    uri,
+                    bearer: bearer,
+                  ),
+                  ('POST', final String bytes) when mockWrites =>
+                    await transport.postExactJsonResponse(
+                      uri,
+                      exactBody: bytes,
+                      bearer: bearer,
+                    ),
+                  _ => throw const MockFailure(403, 'ACCESS_DENIED'),
+                };
+                debugPrint(
+                  'JMC_LOCAL_MTP $method ${uri.path} HTTP=${response.status}',
+                );
+                return response;
+              },
+              mutationsEnabled: mockWrites,
+              writeScope: localMockWriteScope,
+              clearDraft: (student) async {
+                await Future.wait([
+                  AndroidMockDraftStorage(student, 3).clear(),
+                  AndroidMockDraftStorage(
+                    student,
+                    localMockWriteScope.test,
+                  ).clear(),
+                ]);
+              },
+            )
+          : null;
+      if (mockRepository != null && mockReadiness) {
+        registerMockTestReadiness(mockRepository);
+      }
       runApp(
         buildAuthenticatedApplication(
           ConnectedLearner(
             accounts: accounts,
+            googleAuthentication: GoogleOAuthConfiguration.local.bind(
+              challenge: google?.challenge,
+              exchange: google?.exchange,
+            ),
             session: session,
             courses: courses,
-            localQuiz: LocalQuizRepository(
-              session: session,
-              request: transport.requestResponse,
-            ),
+            localQuiz: quiz,
+            academicLearning: academicEnabled
+                ? (courseId) {
+                    if (session.presentation.identity?.id !=
+                            academicPhysicalActorId ||
+                        !courses.hasRetainedEnrollment(courseId))
+                      return null;
+                    return academicCourses.putIfAbsent(
+                      courseId,
+                      () => LocalLearningRepository.academic(
+                        courses,
+                        courseId: courseId,
+                        writesEnabled: enableQuiz,
+                        quizFor: (quizId) => LocalQuizRepository(
+                          session: session,
+                          request: transport.requestResponse,
+                          academic: true,
+                          courseId: courseId,
+                          quizId: quizId,
+                          attemptRoutesEnabled: enableQuiz,
+                          reviewRoutesEnabled: enableQuizReview,
+                          fullCurriculum: true,
+                          expiryDevelopmentEnabled: enableQuiz,
+                          invalidateLearning: () {
+                            courses.invalidateLearning();
+                            courses.learning(force: true).ignore();
+                          },
+                        ),
+                      ),
+                    );
+                  }
+                : null,
+            localServerCatalogue: catalogueFilters ? transport.get : null,
+            mockTests: mockRepository,
             localLearning: LocalLearningRepository(
               courses,
               completionEnabled: completionEnabled,
               videoEnabled: videoEnabled,
               richReading: richReading ? transport.getProtectedReading : null,
+              fullCurriculum: fullCurriculum,
             ),
             additionalLocalLearning: [
               LocalLearningRepository.progressAcceptance(
                 courses,
                 completionEnabled: completionEnabled,
                 richReading: richReading ? transport.getProtectedReading : null,
+                fullCurriculum: fullCurriculum,
               ),
             ],
             bootstrap: () async {
@@ -159,8 +404,11 @@ Future<void> main() async {
                   : null;
             },
             validateIdentifier: accounts.validateIdentifier,
-            acceptedLifecycle: _acceptedLifecycle,
+            acceptedLifecycle: acceptedLifecycle,
             accountMutationStudent: approvedLocalAccountMutationStudent,
+            account1: true,
+            isDisposableAccount: accounts.isDisposableAccount,
+            isProfileOnlyAccount: accounts.isGoogleProfileStudent,
           ),
         ),
       );

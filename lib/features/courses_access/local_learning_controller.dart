@@ -259,6 +259,13 @@ final class LocalLearningController extends ChangeNotifier {
 
   Future<void> retry({int? lessonId, bool resume = false}) async {
     if (!sameAccount) return;
+    if (repository.courses.productionRichReading &&
+        (session.authorizationSuspended ||
+            session.accessTokenExpired ||
+            !repository.canRead)) {
+      await session.currentUser();
+      if (session.authorizationContext == null || busy) return;
+    }
     if (!_listed) await repository.courses.learning();
     if (lessonId == null) {
       await refresh();
@@ -416,6 +423,7 @@ final class LocalLearningController extends ChangeNotifier {
       _hideLesson('Lesson access could not be verified.');
       return false;
     }
+    if (forGrant && isTemporaryCoursesFailure(result)) return false;
     final eligibility = _data(result)?.videoPlayback;
     _lesson = (
       id: reading.id,
@@ -644,7 +652,18 @@ final class LocalLearningController extends ChangeNotifier {
     Future<void> Function() operation, {
     bool submittingLesson = false,
   }) async {
-    if (!sameAccount || _busy || !repository.canRead || !_listed) return;
+    if (!sameAccount || _busy || !repository.canRead || !_listed) {
+      if (session.coordinateProductionSession && !_disposed && !_busy) {
+        debugPrint(
+          'JMC_SESSION lesson work skipped reason=${!sameAccount
+              ? 'account_changed'
+              : !_listed
+              ? 'enrolment_not_verified'
+              : 'reading_not_ready'}',
+        );
+      }
+      return;
+    }
     _busy = true;
     _submittingLesson = submittingLesson;
     _notice = null;
@@ -668,13 +687,17 @@ final class LocalLearningController extends ChangeNotifier {
     bool reuseCurriculum = false,
   }) async {
     final provider = repository;
+    final started = session.authorizationContext;
     final result =
         await (reuseCurriculum &&
                 repository.courses.productionRichReading &&
                 provider is PilotCurriculumNavigation
             ? provider.navigationEntitlement()
             : provider.entitlement());
-    if (!sameAccount) return false;
+    if (!sameAccount ||
+        (repository.courses.productionRichReading &&
+            started != session.authorizationContext))
+      return false;
     final entitlement = _data(result);
     if (repository.courses.productionRichReading &&
         _authorizedCourse &&
@@ -700,7 +723,9 @@ final class LocalLearningController extends ChangeNotifier {
       _invalidateCourse();
       _notice = _failure(
         result,
-        'Course entitlement was not confirmed.',
+        entitlement?.entitled == false
+            ? 'This account does not have access to this course.'
+            : 'Course access could not be verified. Try again.',
         repository.controlledLocal,
       );
     }
@@ -850,6 +875,9 @@ final class LocalLearningController extends ChangeNotifier {
     if (_disposed || _busy || _recovering || authorization == null) return;
     _pendingRecovery = null;
     _recovering = true;
+    final timing = session.coordinateProductionSession
+        ? (Stopwatch()..start())
+        : null;
     unawaited(
       Future<void>.microtask(() async {
         try {
@@ -861,15 +889,26 @@ final class LocalLearningController extends ChangeNotifier {
           if (!sameAccount || session.authorizationContext != authorization)
             return;
           if (!_listed || !repository.canRead) {
-            _notice = 'Course access could not be reverified.';
+            if (session.coordinateProductionSession)
+              debugPrint(
+                'JMC_SESSION recovery skipped reason=enrolment_not_verified '
+                'revision=${session.authorizationRevision}',
+              );
+            _notice = 'Course access could not be verified. Try again.';
             return;
           }
           if (_readingRoute case final reading?) {
-            await _openLesson(reading.id, resume: reading.resume);
+            await _openLesson(reading.id, resume: false);
           } else {
             await refresh();
           }
         } finally {
+          if (timing != null) {
+            debugPrint(
+              'JMC_SESSION course_recovery revision=${authorization.revision} '
+              'elapsed_ms=${timing.elapsedMilliseconds} verified=${_authorizedCourse}',
+            );
+          }
           _recovering = false;
           if (!_disposed) notifyListeners();
           _scheduleRecovery();
@@ -932,7 +971,7 @@ String _failure(AccountsResult<Object?>? result, String fallback, bool local) =>
           'The session needs to be refreshed. No completion was retried.',
         (409, _) =>
           'Completion could not be confirmed. Refresh to check its status.',
-        (503, _) =>
+        (500 || 503, _) =>
           local
               ? 'The LocalWP learning service is unavailable.'
               : 'The learning service is temporarily unavailable.',

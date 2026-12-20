@@ -8,6 +8,8 @@ import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_contract/accounts_requests.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_repository/accounts_repository.dart';
+import '../courses_contract/academic_write_authorization.dart'
+    show academicPhysicalActorId;
 
 const localProgressAcceptanceStudentId = 8989;
 const localQuizStudentId = 8988;
@@ -17,9 +19,13 @@ const approvedLocalStudents = {
   'jmc_test_student_02': 8984,
   'jmc_test_drip_01': 8987,
   'jmc_test_quiz_01': localQuizStudentId,
+  'jmc_v2_physical_lab': academicPhysicalActorId,
   'jmc_test_progress_02': localProgressAcceptanceStudentId,
+  'jmc_mtp_lab_enrolled_20261215': 8990,
+  'jmc_mtp_lab_denied_20261215': 8991,
 };
 const approvedLocalAccountMutationStudent = 8985;
+const approvedLocalGoogleProfileStudent = 9010;
 
 typedef _Endpoint = AccountsEndpoint<AccountsRequest, Object?>;
 typedef LocalAccountsRequest =
@@ -35,6 +41,10 @@ final class ControlledAccountsRepository implements AccountsRepository {
   ControlledAccountsRepository(
     this._request, {
     this.onStatus,
+    this.unifiedGoogle = false,
+    this.account1 = false,
+    this.account3 = false,
+    this.googleVerificationEmail = '',
     Set<AccountLifecycle> acceptedLifecycle = const {},
   }) : _acceptedLifecycle = Set.unmodifiable(acceptedLifecycle);
 
@@ -48,20 +58,39 @@ final class ControlledAccountsRepository implements AccountsRepository {
     AccountsEndpoints.logoutAll,
   };
 
+  static const _googleEndpoints = <_Endpoint>{
+    AccountsEndpoints.googleSignedChallenge,
+    AccountsEndpoints.googleExchange,
+    AccountsEndpoints.googlePasswordLink,
+    AccountsEndpoints.googleRegistrationOptions,
+    AccountsEndpoints.googleRegister,
+    AccountsEndpoints.googleContinue,
+    AccountsEndpoints.googleCancel,
+  };
+
   static const _lifecycleEndpoints = <_Endpoint, AccountLifecycle>{
     AccountsEndpoints.registrationOptions: AccountLifecycle.registration,
+    AccountsEndpoints.account1RegistrationOptions:
+        AccountLifecycle.registration,
     AccountsEndpoints.register: AccountLifecycle.registration,
     AccountsEndpoints.passwordForgot: AccountLifecycle.passwordRecovery,
     AccountsEndpoints.profile: AccountLifecycle.profile,
     AccountsEndpoints.updateProfile: AccountLifecycle.profile,
     AccountsEndpoints.changePassword: AccountLifecycle.passwordChange,
+    AccountsEndpoints.accountVerificationResend:
+        AccountLifecycle.verificationResend,
+    AccountsEndpoints.requestAccountDeletion: AccountLifecycle.accountDeletion,
   };
 
   static Set<DebugLocalRoute> get authorizedRoutes => routesFor(const {});
 
-  static Set<DebugLocalRoute> routesFor(Set<AccountLifecycle> accepted) => {
+  static Set<DebugLocalRoute> routesFor(
+    Set<AccountLifecycle> accepted, {
+    bool unifiedGoogle = false,
+  }) => {
     for (final endpoint in {
       ..._endpoints,
+      if (unifiedGoogle) ..._googleEndpoints,
       for (final entry in _lifecycleEndpoints.entries)
         if (accepted.contains(entry.value)) entry.key,
     })
@@ -75,6 +104,124 @@ final class ControlledAccountsRepository implements AccountsRepository {
   };
 
   final LocalAccountsRequest _request;
+  final bool unifiedGoogle;
+  final bool account1;
+  final bool account3;
+  final String googleVerificationEmail;
+  final _disposableIds = <int>{};
+  bool isDisposableAccount(int id) => account1 && _disposableIds.contains(id);
+  static final _disposable = RegExp(r'^jmc_account_lab_[a-f0-9]{12}$');
+  static bool isDisposableRegistrationEmail(String email) =>
+      email.endsWith('@example.invalid') && _disposableAlias(email) != null;
+
+  bool isAllowedVerificationEmail(String email) =>
+      account1 &&
+      (isDisposableRegistrationEmail(email) ||
+          (account3 &&
+              _googleAvailable &&
+              googleVerificationEmail.isNotEmpty &&
+              email == googleVerificationEmail));
+
+  static String? _disposableAlias(String value) {
+    final username = value.endsWith('@example.invalid')
+        ? value.split('@').first
+        : value;
+    return _disposable.hasMatch(username) &&
+            (value == username || value == '$username@example.invalid')
+        ? username
+        : null;
+  }
+
+  Future<bool> _verifyDisposable(
+    int id,
+    String token, {
+    String? expected,
+  }) async {
+    if (!account1 ||
+        _bootstrap?.features[AccountsFeature.profile] != true ||
+        approvedLocalStudents.containsValue(id) ||
+        const {8985, 8986, 8993, 8995}.contains(id)) {
+      return false;
+    }
+    final JsonResponse response;
+    try {
+      response = await _request(
+        'GET',
+        Uri.https(localCoursesHost, AccountsEndpoints.profile.route),
+        bearer: token,
+      );
+    } on IOException {
+      throw const AccountsFixtureOffline();
+    } on TimeoutException {
+      throw const AccountsFixtureOffline();
+    } on FormatException {
+      throw const AccountsFixtureOffline();
+    }
+    final result = AccountsEndpoints.profile.parseDecoded(
+      status: response.status,
+      payload: response.payload,
+    );
+    if (result is! AccountsSuccess<ProfileResponse>) return false;
+    final profile = result.data.profile;
+    if (profile.id != id ||
+        !isDisposableRegistrationEmail(profile.email) ||
+        (!account3 && profile.email != '${profile.username}@example.invalid') ||
+        (expected != null &&
+            expected.toLowerCase() != profile.username.toLowerCase() &&
+            expected.toLowerCase() != profile.email.toLowerCase()))
+      return false;
+    _disposableIds.add(id);
+    return true;
+  }
+
+  bool get _googleAvailable =>
+      unifiedGoogle && _bootstrap?.supportsGoogleContinuations == true;
+
+  bool isGoogleProfileStudent(int id) =>
+      id == approvedLocalGoogleProfileStudent &&
+      _googleAvailable &&
+      AccountLifecycle.profile.available(_acceptedLifecycle, _bootstrap);
+
+  Future<bool> _canMutateAccount(
+    _Endpoint endpoint,
+    int id,
+    String token,
+  ) async {
+    if (id == approvedLocalGoogleProfileStudent) {
+      return endpoint == AccountsEndpoints.updateProfile &&
+          isGoogleProfileStudent(id);
+    }
+    return (id == approvedLocalAccountMutationStudent &&
+            endpoint != AccountsEndpoints.requestAccountDeletion) ||
+        await _verifyDisposable(id, token);
+  }
+
+  // The server owns student identity. Google never authorizes a pilot role.
+  bool _googleSessionAllowed(
+    _Endpoint endpoint,
+    AccountsRequest request,
+    int id,
+  ) {
+    if (!_googleAvailable ||
+        id <= 0 ||
+        approvedLocalStudents.containsValue(id) ||
+        id == approvedLocalAccountMutationStudent ||
+        id == 8986 ||
+        id == 8993)
+      return false;
+    if (endpoint == AccountsEndpoints.googlePasswordLink) return id == 8995;
+    if (endpoint == AccountsEndpoints.googleRegister ||
+        (request is GoogleContinueRequest && request.afterRegistration)) {
+      return id != 8995;
+    }
+    if (endpoint == AccountsEndpoints.googleExchange ||
+        endpoint == AccountsEndpoints.googleContinue)
+      return true;
+    return endpoint == AccountsEndpoints.refresh &&
+        request is RefreshRequest &&
+        request.expectedUserId == id;
+  }
+
   final void Function(String path, int status)? onStatus;
   final Set<AccountLifecycle> _acceptedLifecycle;
   BootstrapResponse? _bootstrap;
@@ -104,34 +251,58 @@ final class ControlledAccountsRepository implements AccountsRepository {
   }
 
   String? validateIdentifier(String identifier) =>
-      _approvedLogin(identifier) == null
+      _approvedLogin(identifier) == null && !_canTryDisposableLogin(identifier)
       ? 'Enter an approved LocalWP synthetic username or email.'
       : null;
+
+  bool _canTryDisposableLogin(String identifier) =>
+      account1 &&
+      (_disposableAlias(identifier) != null ||
+          (account3 &&
+              !RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(identifier) &&
+              RegExp(r'^[a-zA-Z0-9_.@ -]{1,60}$').hasMatch(identifier)));
 
   static bool _isFixtureAlias(String value, String username) =>
       value == username || value == '$username@example.invalid';
 
   bool _approvedRequest(AccountsRequest request) => switch (request) {
     RegistrationRequest() => _approvedRegistration(request),
-    PasswordRecoveryRequest(:final identifier) => _isFixtureAlias(
-      identifier,
-      _registrationLogin,
+    PasswordRecoveryRequest(:final identifier, :final emailOnly) =>
+      account1
+          ? emailOnly &&
+                RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(identifier)
+          : !emailOnly && _isFixtureAlias(identifier, _registrationLogin),
+    AccountVerificationRequest(:final email) => isAllowedVerificationEmail(
+      email,
     ),
+    AccountDeletionRequest() => account1,
     _ => true,
   };
 
   bool _approvedRegistration(RegistrationRequest request) {
     final options = _registrationOptions;
     if (options == null || !options.nativeRegistration) return false;
+    if (account1) {
+      if (!isDisposableRegistrationEmail(request.email)) return false;
+      if (account3 && options.selectableUsername) {
+        if (request.deriveUsername) return false;
+      } else if (!request.deriveUsername ||
+          request.email != '${request.username}@example.invalid') {
+        return false;
+      }
+    } else if (request.deriveUsername) {
+      return false;
+    }
     final usernames = switch (options.verificationRequired) {
       true => const {_verificationLogin},
       false => const {_registrationLogin},
       null => const {_registrationLogin, _verificationLogin},
     };
-    if (request.firstName != 'Test' ||
-        request.lastName != 'Registration' ||
-        !usernames.contains(request.username) ||
-        request.email != '${request.username}@example.invalid') {
+    if (!account1 &&
+        (request.firstName != 'Test' ||
+            request.lastName != 'Registration' ||
+            !usernames.contains(request.username) ||
+            request.email != '${request.username}@example.invalid')) {
       return false;
     }
     final consent = request.consent;
@@ -150,6 +321,7 @@ final class ControlledAccountsRepository implements AccountsRepository {
   }) async {
     final lifecycle = _lifecycleEndpoints[endpoint];
     if ((!_endpoints.contains(endpoint) &&
+            !(_googleAvailable && _googleEndpoints.contains(endpoint)) &&
             lifecycle?.available(_acceptedLifecycle, _bootstrap) != true) ||
         endpoint.requiresBearer != (accessToken != null) ||
         (accessToken != null && !isAccountsHex64(accessToken)) ||
@@ -159,11 +331,20 @@ final class ControlledAccountsRepository implements AccountsRepository {
     final expectedId = request is LoginRequest
         ? _approvedLogin(request.identifier)
         : null;
-    if (request is LoginRequest && expectedId == null) {
+    final disposableLogin =
+        request is LoginRequest &&
+            expectedId == null &&
+            _canTryDisposableLogin(request.identifier)
+        ? request.identifier
+        : null;
+    if (request is LoginRequest &&
+        expectedId == null &&
+        disposableLogin == null) {
       throw ArgumentError('Only approved synthetic usernames are permitted.');
     }
     if (endpoint == AccountsEndpoints.updateProfile ||
-        endpoint == AccountsEndpoints.changePassword) {
+        endpoint == AccountsEndpoints.changePassword ||
+        endpoint == AccountsEndpoints.requestAccountDeletion) {
       // Verify the bearer owner even when no login occurred in this process.
       final actor = await send(
         AccountsEndpoints.me,
@@ -181,7 +362,11 @@ final class ControlledAccountsRepository implements AccountsRepository {
         );
       }
       if (actor is! AccountsSuccess<CurrentUserResponse> ||
-          actor.data.user.id != approvedLocalAccountMutationStudent ||
+          !await _canMutateAccount(
+            endpoint,
+            actor.data.user.id,
+            accessToken!,
+          ) ||
           lifecycle?.available(_acceptedLifecycle, _bootstrap) != true) {
         return const AccountsApiFailure(
           403,
@@ -197,7 +382,8 @@ final class ControlledAccountsRepository implements AccountsRepository {
       _bootstrap = null;
       _registrationOptions = null;
     }
-    if (endpoint == AccountsEndpoints.registrationOptions) {
+    if (endpoint == AccountsEndpoints.registrationOptions ||
+        endpoint == AccountsEndpoints.account1RegistrationOptions) {
       _registrationOptions = null;
     }
     try {
@@ -208,10 +394,18 @@ final class ControlledAccountsRepository implements AccountsRepository {
         bearer: accessToken,
         onResponse: (status, _) => onStatus?.call(endpoint.route, status),
       );
-      final result = endpoint.parseDecoded(
-        status: response.status,
-        payload: response.payload,
-      );
+      final result = account1 && endpoint == AccountsEndpoints.bootstrap
+          ? AccountsEndpoints.bootstrapForOrigin(
+                  Uri.https(localCoursesHost),
+                ).parseDecoded(
+                  status: response.status,
+                  payload: response.payload,
+                )
+                as AccountsResult<Response>
+          : endpoint.parseDecoded(
+              status: response.status,
+              payload: response.payload,
+            );
       if (result case AccountsSuccess(
         :final data,
       ) when data is BootstrapResponse) {
@@ -222,11 +416,44 @@ final class ControlledAccountsRepository implements AccountsRepository {
       ) when data is RegistrationOptions) {
         _registrationOptions = data;
       }
-      if (result case AccountsSuccess(:final data) when data is SessionPair) {
-        if (!(approvedLocalStudents.containsValue(data.user.id) ||
-                (_allowRegisteredStudent && data.user.id == 8985) ||
-                (_allowVerificationStudent && data.user.id == 8986)) ||
-            (expectedId != null && data.user.id != expectedId)) {
+      if (result case AccountsSuccess(
+        :final data,
+      ) when data is CurrentUserResponse && data.user.id == 8993) {
+        return InvalidAccountsResponse(
+          result.status,
+          result.requestId,
+          InvalidAccountsResponseKind.malformed,
+        );
+      }
+      final pair = switch (result) {
+        AccountsSuccess(data: SessionPair pair) => pair,
+        AccountsSuccess(data: GoogleRegistered(:final session)) => session,
+        _ => null,
+      };
+      if (pair != null) {
+        final id = pair.user.id;
+        final approved = _googleEndpoints.contains(endpoint)
+            ? _googleSessionAllowed(endpoint, request, id)
+            : approvedLocalStudents.containsValue(id) ||
+                  (_allowRegisteredStudent && id == 8985) ||
+                  (_allowVerificationStudent && id == 8986) ||
+                  _googleSessionAllowed(endpoint, request, id);
+        final disposable =
+            !_googleEndpoints.contains(endpoint) &&
+            (disposableLogin != null ||
+                (request is RefreshRequest && !approved)) &&
+            await _verifyDisposable(
+              id,
+              pair.accessToken,
+              expected: disposableLogin,
+            );
+        if ((!approved && !disposable) ||
+            (disposableLogin != null && !disposable) ||
+            pair.accessToken == pair.refreshToken ||
+            (expectedId != null && id != expectedId) ||
+            (request is RefreshRequest &&
+                request.expectedUserId != null &&
+                id != request.expectedUserId)) {
           return InvalidAccountsResponse(
             result.status,
             result.requestId,

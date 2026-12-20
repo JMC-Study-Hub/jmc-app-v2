@@ -84,6 +84,7 @@ class ArticleHeader extends StatelessWidget {
         if (article.tags.isNotEmpty)
           _ArticleTerms(
             title: 'Tags',
+            horizontal: true,
             chips: [
               for (final tag in article.tags)
                 ActionChip(label: Text(tag.name), onPressed: () => onTag(tag)),
@@ -95,10 +96,15 @@ class ArticleHeader extends StatelessWidget {
 }
 
 class _ArticleTerms extends StatelessWidget {
-  const _ArticleTerms({required this.title, required this.chips});
+  const _ArticleTerms({
+    required this.title,
+    required this.chips,
+    this.horizontal = false,
+  });
 
   final String title;
   final List<Widget> chips;
+  final bool horizontal;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -107,7 +113,14 @@ class _ArticleTerms extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(title, style: Theme.of(context).textTheme.labelMedium),
-        Wrap(spacing: 8, children: chips),
+        if (horizontal)
+          SingleChildScrollView(
+            key: const ValueKey('article-tags'),
+            scrollDirection: Axis.horizontal,
+            child: Row(spacing: 8, children: chips),
+          )
+        else
+          Wrap(spacing: 8, children: chips),
       ],
     ),
   );

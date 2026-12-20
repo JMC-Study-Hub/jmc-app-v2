@@ -3,6 +3,7 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../shared/recovery_status.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../catalogue/course.dart';
 import '../catalogue/course_thumbnail.dart';
@@ -96,11 +97,18 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
     final scope = session.accountScope;
     final authorization = session.authorizationContext;
     final changedAccount = scope != _scope;
+    final changedAuthorization = authorization != _authorization;
     final recovered = authorization != null && authorization != _authorization;
     setState(() {
       _scope = scope;
       _authorization = authorization;
-      if (changedAccount) _clear();
+      if (changedAccount) {
+        _clear();
+      } else if (changedAuthorization) {
+        _revision++;
+        _loading = false;
+        _failure = null;
+      }
     });
     if (_showing && scope != null && (changedAccount || recovered)) {
       unawaited(_load(_page));
@@ -120,6 +128,8 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
     final repository = widget.repository;
     final scope = repository.session.accountScope;
     if (!_showing || _loading || scope == null || scope != _scope) return;
+    final session = repository.session;
+    if (!force && session.authorizationContext == null) return;
     if (repository.productionRichReading &&
         !force &&
         page == _page &&
@@ -133,10 +143,11 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
       _failure = null;
     });
     _revalidate?.cancel();
-    final session = widget.repository.session;
-    if (force && session.authorizationSuspended) {
+    if (force &&
+        (session.authorizationSuspended || session.accessTokenExpired)) {
       await session.currentUser();
     }
+    if (!mounted || revision != _revision) return;
     final result = await widget.repository.learning(page: page, force: force);
     if (!mounted ||
         revision != _revision ||
@@ -220,6 +231,8 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
     final session = widget.repository.session;
     final signedIn = _scope != null && session.accountScope == _scope;
     final listing = widget.repository.cachedLearning(_page);
+    final empty =
+        listing?.items.isEmpty == true && listing?.pagination.totalItems == 0;
     if (widget.resumeOnly) {
       if (!signedIn || listing == null) return const SizedBox.shrink();
       final cards = [
@@ -256,29 +269,47 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
               onPressed: widget.onSignIn,
               child: const Text('Sign in'),
             ),
-        ] else if (_loading && listing == null)
+        ] else if (session.accessRecoveryMessage == null &&
+            (_loading || session.coordinating) &&
+            (listing == null || empty))
           const LinearProgressIndicator(semanticsLabel: 'Loading My Learning')
-        else if (listing == null) ...[
+        else if (listing == null || (empty && _failure != null)) ...[
           Semantics(
             liveRegion: true,
-            child: Text(
-              _failure ?? 'Refresh My Learning to check your session.',
+            child: StatusPanel(
+              icon: Icons.info_outline,
+              message:
+                  session.accessRecoveryMessage ??
+                  _failure ??
+                  'Your enrolled courses are not available yet.',
+              action: TextButton(
+                onPressed: session.foregroundChecking ? null : refresh,
+                child: const Text('Retry'),
+              ),
             ),
           ),
-          OutlinedButton(
-            onPressed: refresh,
-            child: const Text('Refresh My Learning'),
-          ),
         ] else ...[
-          if (listing.items.isEmpty)
+          if (empty) ...[
+            Card(
+              margin: EdgeInsets.zero,
+              clipBehavior: Clip.antiAlias,
+              child: StatusPanel(
+                icon: Icons.school_outlined,
+                title: 'Start your learning journey',
+                message:
+                    "You haven't enrolled in any courses yet. Explore our courses and find the right one for you.",
+                action: widget.onBrowseCourses == null
+                    ? null
+                    : FilledButton(
+                        onPressed: widget.onBrowseCourses,
+                        child: const Text('Browse Courses'),
+                      ),
+              ),
+            ),
+          ] else if (listing.items.isEmpty)
             const Text('No courses were returned on this page.'),
           for (final course in listing.items)
             _courseCard(course, actions: widget.courseActions?.call(course)),
-          if (listing.items.isEmpty && widget.onBrowseCourses != null)
-            FilledButton(
-              onPressed: widget.onBrowseCourses,
-              child: const Text('Browse courses'),
-            ),
           if (listing.pagination.totalPages > 1) ...[
             Text(
               'Candidate page ${listing.pagination.page} of ${listing.pagination.totalPages}',

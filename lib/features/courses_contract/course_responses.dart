@@ -2,7 +2,7 @@ import 'protected_rich_reading.dart';
 
 enum PricingType { free, paid }
 
-enum CourseItemType { lesson, quiz }
+enum CourseItemType { lesson, quiz, assignment, meeting, other }
 
 enum PreviewAccessMode { preview }
 
@@ -92,6 +92,9 @@ typedef LocalCurriculumResponse = ({
   CurriculumResponse curriculum,
   List<LocalCurriculumTopic> topics,
   LearningProgress progress,
+  int? nextItemId,
+  Map<int, ({bool attempted, bool passed, bool completed, bool passRequired})>
+  quizProgress,
 });
 
 typedef LocalCourseCompletion = ({

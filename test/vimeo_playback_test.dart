@@ -95,4 +95,38 @@ void main() {
     expect(tracker.position, 50);
     expect(tracker.watchedSeconds, closeTo(1, .001));
   });
+
+  test(
+    'background playback suspension preserves position and resets the progress anchor',
+    () {
+      final tracker = VimeoPlaybackTracker();
+      expect(tracker.accept({'type': 'ready', 'at': 0}), isTrue);
+      expect(tracker.accept({'type': 'playing', 'at': 1}), isTrue);
+      expect(
+        tracker.accept({
+          'type': 'timeupdate',
+          'at': 1001,
+          'seconds': 17.0,
+          'duration': 60.0,
+        }),
+        isTrue,
+      );
+      tracker.suspendPlayback();
+      expect(tracker.ready, isTrue);
+      expect(tracker.position, 17.0);
+      expect(tracker.playbackRequested, isFalse);
+      expect(tracker.buffering, isFalse);
+      expect(tracker.accept({'type': 'playing', 'at': 131001}), isTrue);
+      expect(
+        tracker.accept({
+          'type': 'timeupdate',
+          'at': 131002,
+          'seconds': 17.0,
+          'duration': 60.0,
+        }),
+        isTrue,
+      );
+      expect(tracker.watchedSeconds, 0);
+    },
+  );
 }

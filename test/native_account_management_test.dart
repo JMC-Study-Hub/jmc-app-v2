@@ -54,6 +54,7 @@ class _LocalAccount {
   _LocalAccount({
     this.student = approvedLocalAccountMutationStudent,
     bool accepted = true,
+    bool readOnly = false,
     this.profileEnabled = true,
     this.passwordEnabled = true,
   }) {
@@ -71,7 +72,10 @@ class _LocalAccount {
       accounts: accounts,
       session: session,
       acceptedLifecycle: operations,
-      accountMutationStudent: approvedLocalAccountMutationStudent,
+      accountMutationStudent: readOnly
+          ? null
+          : approvedLocalAccountMutationStudent,
+      readOnlyProfile: readOnly,
       bootstrap: () async =>
           (await accounts.send(
                     AccountsEndpoints.bootstrap,
@@ -84,6 +88,7 @@ class _LocalAccount {
 
   final int student;
   bool profileEnabled;
+  bool rejectProfile = false;
   bool passwordEnabled;
   int? profileId;
   String name = 'Original Student';
@@ -156,7 +161,7 @@ class _LocalAccount {
       return _ok(fixture.revoked);
     }
     if (uri.path == _profile) {
-      if (student != approvedLocalAccountMutationStudent) {
+      if (rejectProfile || student != approvedLocalAccountMutationStudent) {
         return (
           status: 503,
           payload: jsonDecode(fixture.jmcError('DEPENDENCY_UNAVAILABLE')),
@@ -280,6 +285,14 @@ void main() {
       expect(find.widgetWithText(OutlinedButton, 'Sign out'), findsOneWidget);
       await captureRefinement(tester, '07-account-settings');
 
+      final stakeholder = _LocalAccount(readOnly: true);
+      addTearDown(stakeholder.learner.dispose);
+      await stakeholder.login();
+      await show(stakeholder, AccountDestination.profile);
+      expect(find.text('synthetic@example.invalid'), findsOneWidget);
+      expect(find.text('Edit profile'), findsNothing);
+      await captureRefinement(tester, 'stakeholder-profile-fixture');
+
       final restricted = _LocalAccount(student: 8983, accepted: false);
       addTearDown(restricted.learner.dispose);
       await restricted.login();
@@ -324,6 +337,33 @@ void main() {
       expect(find.text(account.name), findsOneWidget);
     },
   );
+
+  testWidgets('failed Profile refresh clears previously verified details', (
+    tester,
+  ) async {
+    final account = _LocalAccount();
+    await _app(tester, account);
+    await _tap(tester, 'Account');
+    await _tap(tester, 'Student Profile');
+    expect(find.text('synthetic@example.invalid'), findsOneWidget);
+    account.rejectProfile = true;
+    await _tap(tester, 'Refresh profile');
+    expect(account.session.presentation.profile, isNull);
+    expect(find.text('synthetic@example.invalid'), findsNothing);
+    expect(find.text('Edit profile'), findsNothing);
+    expect(find.text('Original Student'), findsOneWidget);
+    expect(
+      find.textContaining('profile service is currently unavailable'),
+      findsOneWidget,
+    );
+    account.rejectProfile = false;
+    await _tap(tester, 'Refresh profile');
+    expect(find.text('synthetic@example.invalid'), findsOneWidget);
+    account.profileEnabled = false;
+    await _tap(tester, 'Refresh profile');
+    expect(account.session.presentation.profile, isNull);
+    expect(find.text('synthetic@example.invalid'), findsNothing);
+  });
 
   testWidgets('Refresh profile rechecks a previously disabled capability', (
     tester,
@@ -420,6 +460,18 @@ void main() {
       await _tap(tester, 'Account');
       await _tap(tester, 'Account Settings');
       await _tap(tester, 'Change password');
+      await tester.tap(find.byTooltip('Show current password'));
+      await tester.pump();
+      expect(
+        tester.widget<TextField>(_field('Current password')).obscureText,
+        isFalse,
+      );
+      expect(
+        tester.widget<TextField>(_field('New password')).obscureText,
+        isTrue,
+      );
+      await tester.tap(find.byTooltip('Hide current password'));
+      await tester.pump();
       await tester.enterText(
         _field('Current password'),
         fixture.fixturePassword,

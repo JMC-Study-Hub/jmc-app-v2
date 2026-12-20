@@ -7,6 +7,7 @@ abstract final class JmcColors {
   static const yellow = Color(0xFFF2D94E);
   static const paleLemon = Color(0xFFFFFDEB);
   static const white = Color(0xFFFFFFFF);
+  static const charcoal = Color(0xFF292720);
   static const background = Color(0xFFF7F9FB);
   static const muted = Color(0xFF526579);
   static const divider = Color(0xFFE1E7ED);

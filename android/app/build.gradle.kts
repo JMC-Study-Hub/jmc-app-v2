@@ -19,6 +19,8 @@ val dartDefines = providers.gradleProperty("dart-defines").orNull.orEmpty().spli
     .mapNotNull { runCatching { String(Base64.getDecoder().decode(it), Charsets.UTF_8) }.getOrNull() }
 val richPilotInstall = authenticatedTarget && "JMC_AUTH_PILOT_INSTALL=true" in dartDefines
 val standaloneVideo = authenticatedTarget && "JMC_AUTH_STANDALONE_VIDEO=true" in dartDefines
+val unsignedStakeholder = authenticatedTarget &&
+    providers.gradleProperty("jmcUnsignedStakeholder").orNull == "true"
 
 val signingNames = listOf(
     "JMC_DEMO_KEYSTORE", "JMC_DEMO_STORE_PASSWORD", "JMC_DEMO_KEY_ALIAS", "JMC_DEMO_KEY_PASSWORD"
@@ -68,7 +70,10 @@ if (authenticatedTarget) {
             ) {
                 throw GradleException("The User Mode Preview release requires an explicitly authorized HTTPS API base.")
             }
-            if (!authenticatedSigningReady) {
+            if (unsignedStakeholder && !designatedPreview) {
+                throw GradleException("Unsigned stakeholder packaging requires designated preview.")
+            }
+            if (!unsignedStakeholder && !authenticatedSigningReady) {
                 throw GradleException("The User Mode Preview release requires the JMC_DEMO signing configuration.")
             }
         }
@@ -104,13 +109,17 @@ android {
         // is added automatically by Flutter. (https://developer.android.com/studio/build/configure-apk-splits#configure-APK-versions)
         // You can force using the value of versionCode by specifying the `-P force-version-code-ignoring-abi=true`
         // flag during build.
-        versionCode = flutter.versionCode
-        versionName = flutter.versionName
+        versionCode = if (unsignedStakeholder)
+            providers.gradleProperty("flutter.versionCode").get().toInt()
+        else flutter.versionCode
+        versionName = if (unsignedStakeholder)
+            providers.gradleProperty("flutter.versionName").get()
+        else flutter.versionName
     }
 
     if (previewSigningTarget) {
         signingConfigs.create("remoteDemo") {
-            if (remoteDemoTarget || authenticatedSigningReady) {
+            if (!unsignedStakeholder && (remoteDemoTarget || authenticatedSigningReady)) {
                 storeFile = file(demoSigningValue("JMC_DEMO_KEYSTORE"))
                 storePassword = demoSigningValue("JMC_DEMO_STORE_PASSWORD")
                 keyAlias = demoSigningValue("JMC_DEMO_KEY_ALIAS")
@@ -126,7 +135,8 @@ android {
         }
         release {
             manifestPlaceholders["jmcStandaloneVideo"] = standaloneVideo.toString()
-            signingConfig = signingConfigs.getByName(if (previewSigningTarget) "remoteDemo" else "debug")
+            signingConfig = if (unsignedStakeholder) null else
+                signingConfigs.getByName(if (previewSigningTarget) "remoteDemo" else "debug")
         }
     }
 }
@@ -135,6 +145,12 @@ kotlin {
     compilerOptions {
         jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17
     }
+}
+
+dependencies {
+    implementation("androidx.credentials:credentials:1.6.0")
+    implementation("androidx.credentials:credentials-play-services-auth:1.6.0")
+    implementation("com.google.android.libraries.identity.googleid:googleid:1.2.0")
 }
 
 flutter {

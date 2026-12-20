@@ -726,17 +726,17 @@ Iterable<Widget> _consentWidgets(
   bool showDetails = false,
 }) sync* {
   for (final field in fields) {
-    final details = showDetails
-        ? plainFixtureText(field.html, localReading: true)
-        : null;
+    final details = showDetails ? richContentPlainText(field.html) : null;
+    final title = field.title.trim().isEmpty ? details ?? '' : field.title;
     if (field.textOnly) {
-      yield Text(field.title);
-      if (details != null && details != field.title) yield Text(details);
+      yield Text(title);
+      if (details != null && details.isNotEmpty && details != title)
+        yield Text(details);
     } else {
       yield CheckboxListTile(
         value: choices[field.name] ?? false,
-        title: Text(field.title),
-        subtitle: details != null && details != field.title
+        title: Text(title),
+        subtitle: details != null && details.isNotEmpty && details != title
             ? Text(field.required ? 'Required\n$details' : details)
             : field.required
             ? const Text('Required')

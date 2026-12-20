@@ -1,6 +1,7 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import '../../shared/jmc_theme.dart';
 
 import 'course.dart';
 import 'guest_thumbnail_cache.dart';
@@ -30,6 +31,7 @@ class CourseThumbnail extends StatelessWidget {
     required Course? course,
     required this.placeholder,
     this.fit = BoxFit.contain,
+    this.aspectRatio,
   }) : _course = course,
        _id = null,
        _url = null;
@@ -40,6 +42,7 @@ class CourseThumbnail extends StatelessWidget {
     required String? thumbnailUrl,
     required this.placeholder,
     this.fit = BoxFit.contain,
+    this.aspectRatio,
   }) : _course = null,
        _id = courseId,
        _url = thumbnailUrl;
@@ -48,6 +51,7 @@ class CourseThumbnail extends StatelessWidget {
   final int? _id;
   final String? _url;
   final Widget placeholder;
+  final double? aspectRatio;
   final BoxFit fit;
 
   @override
@@ -64,7 +68,9 @@ class CourseThumbnail extends StatelessWidget {
     final bundle = DefaultAssetBundle.of(context);
     final cache = CourseThumbnailScope.of(context);
     return FutureBuilder<AssetManifest>(
-      future: _thumbnailManifests[bundle] ??= AssetManifest.loadFromAssetBundle(bundle),
+      future: _thumbnailManifests[bundle] ??= AssetManifest.loadFromAssetBundle(
+        bundle,
+      ),
       builder: (context, snapshot) {
         final remote = cache == null
             ? placeholder
@@ -73,6 +79,7 @@ class CourseThumbnail extends StatelessWidget {
                 url: url,
                 placeholder: placeholder,
                 fit: fit,
+                aspectRatio: aspectRatio,
               );
         if (snapshot.data?.getAssetVariants(asset) == null) {
           return snapshot.connectionState == ConnectionState.done
@@ -84,6 +91,7 @@ class CourseThumbnail extends StatelessWidget {
           bundle: bundle,
           fit: fit,
           excludeFromSemantics: true,
+          frameBuilder: (_, child, _, _) => _thumbnailFrame(child, aspectRatio),
           errorBuilder: (_, _, _) => remote,
         );
       },
@@ -97,11 +105,13 @@ class _PublicThumbnail extends StatefulWidget {
     required this.url,
     required this.placeholder,
     required this.fit,
+    required this.aspectRatio,
   });
 
   final GuestThumbnailCache cache;
   final Uri url;
   final Widget placeholder;
+  final double? aspectRatio;
   final BoxFit fit;
 
   @override
@@ -130,6 +140,8 @@ class _PublicThumbnailState extends State<_PublicThumbnail> {
           cacheWidth: 640,
           fit: widget.fit,
           excludeFromSemantics: true,
+          frameBuilder: (_, child, _, _) =>
+              _thumbnailFrame(child, widget.aspectRatio),
           errorBuilder: (_, _, _) => widget.placeholder,
         );
       }
@@ -138,12 +150,16 @@ class _PublicThumbnailState extends State<_PublicThumbnail> {
   );
 }
 
+Widget _thumbnailFrame(Widget child, double? ratio) =>
+    ratio == null ? child : AspectRatio(aspectRatio: ratio, child: child);
+
 class CourseFeaturedImage extends StatelessWidget {
   const CourseFeaturedImage({
     super.key,
     required this.course,
     this.fit = BoxFit.contain,
     this.rounded = true,
+    this.compactFallback = false,
   }) : courseId = null,
        thumbnailUrl = null;
 
@@ -153,6 +169,7 @@ class CourseFeaturedImage extends StatelessWidget {
     required this.thumbnailUrl,
     this.fit = BoxFit.contain,
     this.rounded = true,
+    this.compactFallback = false,
   }) : course = null;
 
   final Course? course;
@@ -160,34 +177,43 @@ class CourseFeaturedImage extends StatelessWidget {
   final String? thumbnailUrl;
   final BoxFit fit;
   final bool rounded;
+  final bool compactFallback;
 
   @override
   Widget build(BuildContext context) {
-    const placeholder = Center(
-      child: Icon(
-        Icons.image_not_supported_outlined,
-        semanticLabel: 'Course image placeholder',
-      ),
-    );
-    final image = AspectRatio(
-      aspectRatio: 16 / 9,
+    const placeholder = SizedBox(
+      height: 64,
       child: ColoredBox(
-        color: Theme.of(context).colorScheme.surfaceContainerLow,
-        child: switch (courseId) {
-          final id? => CourseThumbnail.fromListing(
-            courseId: id,
-            thumbnailUrl: thumbnailUrl,
-            fit: fit,
-            placeholder: placeholder,
-          ),
-          null => CourseThumbnail(
-            course: course,
-            fit: fit,
-            placeholder: placeholder,
-          ),
-        },
+        color: JmcColors.paleLemon,
+        child: Center(
+          child: Icon(Icons.school_outlined, color: JmcColors.navy),
+        ),
       ),
     );
+    final content = ColoredBox(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: switch (courseId) {
+        final id? => CourseThumbnail.fromListing(
+          courseId: id,
+          thumbnailUrl: thumbnailUrl,
+          fit: fit,
+          placeholder: placeholder,
+          aspectRatio: compactFallback ? null : 16 / 9,
+        ),
+        null => CourseThumbnail(
+          course: course,
+          fit: fit,
+          placeholder: placeholder,
+          aspectRatio: compactFallback ? null : 16 / 9,
+        ),
+      },
+    );
+    final image = compactFallback
+        ? ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 240),
+            child: content,
+          )
+        : content;
     return rounded
         ? ClipRRect(borderRadius: BorderRadius.circular(14), child: image)
         : image;

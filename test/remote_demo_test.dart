@@ -7,8 +7,12 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_endpoints.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_requests.dart';
+import 'package:jmc_app_v2/features/accounts_contract/accounts_responses.dart';
 import 'package:jmc_app_v2/features/accounts_repository/accounts_repository.dart';
+import 'package:jmc_app_v2/features/accounts_session/connected_learner.dart';
 import 'package:jmc_app_v2/features/catalogue/cached_catalogue_repository.dart';
+import 'package:jmc_app_v2/features/catalogue/connected_course_access.dart';
+import 'package:jmc_app_v2/features/catalogue/course_thumbnail.dart';
 import 'package:jmc_app_v2/features/courses_access/free_enrollment_preparation.dart';
 import 'package:jmc_app_v2/features/courses_contract/course_fixture_adapter.dart';
 import 'package:jmc_app_v2/features/courses_contract/course_responses.dart';
@@ -47,27 +51,28 @@ Map<String, Object?> _bootstrap({bool email = true}) => {
   'registration_url': 'https://review.example.com/register',
 };
 
-JsonResponse _learning({int page = 1, String? title}) => _success({
-  'items': [
-    if (title != null)
-      {
-        'id': 26539,
-        'title': title,
-        'slug': 'course-fixture',
-        'thumbnail_url': null,
-        'categories': <Object?>[],
-        'tags': <Object?>[],
-        'pricing': null,
+JsonResponse _learning({int page = 1, String? title, bool zero = false}) =>
+    _success({
+      'items': [
+        if (title != null)
+          {
+            'id': 26539,
+            'title': title,
+            'slug': 'course-fixture',
+            'thumbnail_url': null,
+            'categories': <Object?>[],
+            'tags': <Object?>[],
+            'pricing': null,
+          },
+      ],
+      'pagination': {
+        'page': page,
+        'per_page': 20,
+        'total_items': zero ? 0 : 21,
+        'total_pages': zero ? 0 : 2,
+        'counts_are_candidates': true,
       },
-  ],
-  'pagination': {
-    'page': page,
-    'per_page': 20,
-    'total_items': 21,
-    'total_pages': 2,
-    'counts_are_candidates': true,
-  },
-});
+    });
 
 RemoteDemoBackend _demo(JsonRequest request) => RemoteDemoBackend(
   suppliedBase: _fixtureBase,
@@ -76,6 +81,262 @@ RemoteDemoBackend _demo(JsonRequest request) => RemoteDemoBackend(
 );
 
 void main() {
+  test(
+    'production Accounts admits students and uses gated POST contracts',
+    () async {
+      const base = 'https://jmcstudyhub.com/wp-json/jmc-mobile/v1';
+      final token = fixture.session()['access_token']! as String;
+      var enabled = false;
+      final backend = RemoteDemoBackend(
+        suppliedBase: base,
+        approvedBase: base,
+        designatedPreview: true,
+        productionAccounts: true,
+        request: (method, uri, {body, bearer, onResponse}) async {
+          if (uri.path == _bootstrapPath) {
+            final data = _bootstrap();
+            return _success({
+              ...data,
+              'registration_url':
+                  'https://jmcstudyhub.com/student-registration-page/',
+              'features': {
+                ...data['features']! as Map<String, Object?>,
+                'profile': enabled,
+                'password_recovery': enabled,
+              },
+            });
+          }
+          if (uri.path == AccountsEndpoints.loginOptions.route) {
+            return _success({'fields': [], 'consent_version': 'current'});
+          }
+          expect(method, 'POST');
+          switch (uri.path) {
+            case _loginPath:
+              expect(body?['identifier'], 'student@example.test');
+              return _session(id: 8984);
+            case '/wp-json/jmc-mobile/v1/account/profile/update':
+              expect(bearer, token);
+              expect(body, {'display_name': 'Fixture learner'});
+              return _success(fixture.profile);
+            case '/wp-json/jmc-mobile/v1/auth/password/forgot':
+              expect(bearer, isNull);
+              expect(body, {'email': 'student@example.test'});
+              return _success({'status': 'accepted'});
+            default:
+              fail('Unexpected Accounts route: ${uri.path}');
+          }
+        },
+      );
+      addTearDown(backend.session.dispose);
+      addTearDown(backend.dispose);
+      final update = ProfileUpdateRequest(displayName: 'Fixture learner');
+      await backend.check();
+      await expectLater(
+        backend.send(
+          AccountsEndpoints.updateProfile,
+          update,
+          accessToken: token,
+        ),
+        throwsA(isA<AccountsFixtureOffline>()),
+      );
+      enabled = true;
+      await backend.check();
+      await backend.send(
+        AccountsEndpoints.loginOptions,
+        const NoAccountsBody(),
+      );
+      expect(
+        await backend.send(
+          AccountsEndpoints.login,
+          LoginRequest(identifier: 'student@example.test', password: 'fixture'),
+        ),
+        isA<AccountsSuccess<SessionPair>>(),
+      );
+      expect(
+        await backend.send(
+          AccountsEndpoints.updateProfile,
+          update,
+          accessToken: token,
+        ),
+        isA<AccountsSuccess<ProfileResponse>>(),
+      );
+      expect(
+        await backend.send(
+          AccountsEndpoints.passwordForgot,
+          PasswordRecoveryRequest(
+            identifier: 'student@example.test',
+            emailOnly: true,
+          ),
+        ),
+        isA<AccountsSuccess<RecoveryResponse>>(),
+      );
+    },
+  );
+
+  test(
+    'stakeholder login validates the cached server consent schema',
+    () async {
+      const base = 'https://jmcstudyhub.com/wp-json/jmc-mobile/v1';
+      const legacy = {
+        'name': 'terms_conditions',
+        'title': 'Terms and conditions',
+        'required': true,
+        'text_only': false,
+        'html': '<a href="https://jmcstudyhub.com/terms-of-service/">Terms</a>',
+        'version': 'legacy',
+      };
+      final modern = {...legacy, 'name': 'agreement', 'version': '2'};
+      final optional = {...modern, 'name': 'optional', 'required': false};
+      final notice = {...modern, 'name': 'notice', 'text_only': true};
+      for (final (fields, accepted) in [
+        (<Map<String, Object>>[], <String, bool>{}),
+        ([legacy], {'terms_conditions': true}),
+        ([modern, optional, notice], {'agreement': true, 'optional': false}),
+        ([modern, modern], <String, bool>{}),
+        (
+          [
+            {...modern, 'required': 'true'},
+          ],
+          <String, bool>{},
+        ),
+      ]) {
+        var posts = 0;
+        final backend = RemoteDemoBackend(
+          suppliedBase: base,
+          approvedBase: base,
+          designatedPreview: true,
+          request: (method, uri, {body, bearer, onResponse}) async {
+            if (uri.path == _bootstrapPath) {
+              return _success({..._bootstrap(), 'registration_url': null});
+            }
+            if (uri.path == AccountsEndpoints.loginOptions.route) {
+              return _success({'fields': fields, 'consent_version': 'current'});
+            }
+            expect(uri.path, _loginPath);
+            expect(body?['consents'], fields.isEmpty ? null : accepted);
+            posts++;
+            return _session(id: 8993);
+          },
+        );
+        addTearDown(backend.session.dispose);
+        await backend.check();
+        await backend.send(
+          AccountsEndpoints.loginOptions,
+          const NoAccountsBody(),
+        );
+        Future<AccountsResult<SessionPair>> login([
+          ConsentSubmission? consent,
+        ]) => backend.send(
+          AccountsEndpoints.login,
+          LoginRequest(
+            identifier: 'jmc_pilot_01',
+            password: 'fixture',
+            consent: consent,
+          ),
+        );
+        if (fields.isNotEmpty && accepted.isEmpty) {
+          await expectLater(login(), throwsA(isA<AccountsFixtureOffline>()));
+          expect(posts, 0);
+          continue;
+        }
+        if (fields.isEmpty) {
+          expect(await login(), isA<AccountsSuccess<SessionPair>>());
+        } else {
+          final result =
+              await backend.send(
+                    AccountsEndpoints.loginOptions,
+                    const NoAccountsBody(),
+                  )
+                  as AccountsSuccess<LoginOptions>;
+          await expectLater(login(), throwsA(isA<AccountsFixtureOffline>()));
+          await expectLater(
+            login(
+              ConsentSubmission(
+                options: (fields: result.data.fields, consentVersion: 'stale'),
+                choices: accepted,
+              ),
+            ),
+            throwsA(isA<AccountsFixtureOffline>()),
+          );
+          expect(
+            await login(
+              ConsentSubmission(options: result.data, choices: accepted),
+            ),
+            isA<AccountsSuccess<SessionPair>>(),
+          );
+        }
+        expect(posts, 1);
+      }
+    },
+  );
+
+  test(
+    'stakeholder profile allows only advertised authenticated reads',
+    () async {
+      const base = 'https://jmcstudyhub.com/wp-json/jmc-mobile/v1';
+      const profilePath = '/wp-json/jmc-mobile/v1/account/profile';
+      final token = fixture.session()['access_token']! as String;
+      for (final (optedIn, advertised) in [
+        (false, true),
+        (true, false),
+        (true, true),
+      ]) {
+        var profileReads = 0;
+        final backend = RemoteDemoBackend(
+          suppliedBase: base,
+          approvedBase: base,
+          designatedPreview: true,
+          enableStakeholderProfileRead: optedIn,
+          request: (method, uri, {body, bearer, onResponse}) async {
+            if (uri.path == _bootstrapPath) {
+              final bootstrap = _bootstrap();
+              return _success({
+                ...bootstrap,
+                'features': {
+                  ...bootstrap['features']! as Map<String, Object?>,
+                  'profile': advertised,
+                },
+                'registration_url': 'https://jmcstudyhub.com/register',
+              });
+            }
+            expect(
+              (method, uri.path, body, bearer),
+              ('GET', profilePath, null, token),
+            );
+            profileReads++;
+            return _success(fixture.profile);
+          },
+        );
+        addTearDown(backend.session.dispose);
+        await backend.check();
+        await expectLater(
+          backend.send(AccountsEndpoints.profile, const NoAccountsBody()),
+          throwsA(isA<AccountsFixtureOffline>()),
+        );
+        await expectLater(
+          backend.send(
+            AccountsEndpoints.updateProfile,
+            ProfileUpdateRequest(displayName: 'Fixture learner'),
+            accessToken: token,
+          ),
+          throwsA(isA<AccountsFixtureOffline>()),
+        );
+        final read = backend.send(
+          AccountsEndpoints.profile,
+          const NoAccountsBody(),
+          accessToken: token,
+        );
+        if (optedIn && advertised) {
+          expect(await read, isA<AccountsSuccess<ProfileResponse>>());
+          expect(profileReads, 1);
+        } else {
+          await expectLater(read, throwsA(isA<AccountsFixtureOffline>()));
+          expect(profileReads, 0);
+        }
+      }
+    },
+  );
+
   test(
     'remote destination is exact, HTTPS and separately authorized',
     () async {
@@ -137,6 +398,20 @@ void main() {
       expect(demo.status, RemoteDemoStatus.ready);
       await expectLater(
         demo.send(AccountsEndpoints.googleChallenge, const NoAccountsBody()),
+        throwsA(isA<AccountsFixtureOffline>()),
+      );
+      await expectLater(
+        demo.send(
+          AccountsEndpoints.googleSignedChallenge,
+          const NoAccountsBody(),
+        ),
+        throwsA(isA<AccountsFixtureOffline>()),
+      );
+      await expectLater(
+        demo.send(
+          AccountsEndpoints.googleExchange,
+          GoogleExchangeRequest(fixture.fixtureGoogleProof),
+        ),
         throwsA(isA<AccountsFixtureOffline>()),
       );
       expect(calls, 2);
@@ -225,9 +500,13 @@ void main() {
   });
 
   testWidgets('guest demo shows archived course details', (tester) async {
-    await tester.pumpWidget(
-      JmcApp.guestDemo(repository: CachedCatalogueRepository.bundled()),
+    final catalogue = CachedCatalogueRepository(
+      readCache: () async => null,
+      readBundledSnapshot: () async => File(
+        'assets/catalogue/jmc_catalogue_snapshot.json',
+      ).readAsStringSync(),
     );
+    await tester.pumpWidget(JmcApp.guestDemo(repository: catalogue));
     await tester.pumpAndSettle();
     await tester.tap(find.widgetWithText(NavigationDestination, 'Courses'));
     await tester.pumpAndSettle();
@@ -236,7 +515,15 @@ void main() {
     await tester.tap(find.text(title));
     await tester.pumpAndSettle();
     expect(find.text(title), findsOneWidget);
-    expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
+    final featuredImage = find.byType(CourseFeaturedImage);
+    expect(featuredImage, findsOneWidget);
+    expect(
+      find.descendant(
+        of: featuredImage,
+        matching: find.byIcon(Icons.school_outlined),
+      ),
+      findsOneWidget,
+    );
     await tester.scrollUntilVisible(find.text('Categories'), 220);
     await tester.pumpAndSettle();
     expect(find.text('Exam Preparation'), findsOneWidget);
@@ -306,6 +593,60 @@ void main() {
       expect(find.text('Reference notes'), findsOneWidget);
       expect(find.text('Requirements'), findsNothing);
       expect(find.textContaining('private'), findsNothing);
+    },
+  );
+
+  testWidgets(
+    'authenticated My Learning shows the browse action after verified zero enrolments',
+    (tester) async {
+      final pending = Completer<JsonResponse>();
+      final demo = _demo((method, uri, {body, bearer, onResponse}) async {
+        return switch (uri.path) {
+          _bootstrapPath => _success(_bootstrap()),
+          _loginPath => _session(),
+          _learningPath => await pending.future,
+          _ => throw StateError('Unexpected route'),
+        };
+      });
+      final learner = ConnectedLearner(
+        accounts: demo,
+        session: demo.session,
+        courses: demo.courses,
+        bootstrap: () async => demo.verifiedBootstrap,
+        openPreviewTerms: () async => true,
+      );
+      addTearDown(learner.dispose);
+      await demo.check();
+      await demo.session.login(_login);
+      var browsed = false;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: AuthenticatedMyLearning(
+              repository: demo.courses!,
+              active: true,
+              onBrowseCourses: () => browsed = true,
+            ),
+          ),
+        ),
+      );
+      expect(find.text('Start your learning journey'), findsNothing);
+      expect(find.bySemanticsLabel('Loading My Learning'), findsOneWidget);
+      pending.complete(_learning(zero: true));
+      await tester.pumpAndSettle();
+      expect(find.text('Start your learning journey'), findsOneWidget);
+      await tester.tap(find.text('Browse Courses'));
+      expect(browsed, isTrue);
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(body: ConnectedCourseAccess(
+          learner: learner,
+          course: FixtureCourseRepository.snapshot.courses.first,
+        )),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.textContaining('Enrollment is managed'), findsOneWidget);
+      expect(find.textContaining('You’re enrolled'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 

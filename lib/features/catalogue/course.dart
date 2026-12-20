@@ -25,12 +25,38 @@ num? _number(Object? value) {
 class CourseTerm {
   CourseTerm.fromJson(Map<String, Object?> json)
     : id = _required<int>(json['term_id'], 'term_id'),
-      name = _decodeLabel(_required<String>(json['name'], 'name')),
+      name = _decodeLabel(_required<String>(json['name'], 'name')).trim(),
       slug = _required<String>(json['slug'], 'slug');
 
   final int id;
   final String name;
   final String slug;
+}
+
+typedef CourseTaxonomyFilter = ({int id, String name, bool isTag});
+
+// Qualify only colliding labels. Selection always uses the native ID.
+List<CourseTaxonomyFilter> taxonomyChoices(
+  Iterable<CourseTerm> terms, {
+  required bool isTag,
+}) {
+  final byId = <int, CourseTerm>{};
+  final counts = <String, int>{};
+  for (final term in terms) {
+    if (byId.containsKey(term.id)) continue;
+    byId[term.id] = term;
+    counts.update(term.name.toLowerCase(), (n) => n + 1, ifAbsent: () => 1);
+  }
+  return [
+    for (final term in byId.values)
+      (
+        id: term.id,
+        name: counts[term.name.toLowerCase()]! > 1
+            ? '${term.name} (#${term.id})'
+            : term.name,
+        isTag: isTag,
+      ),
+  ];
 }
 
 class Course {
@@ -75,11 +101,15 @@ class Course {
 
   static List<CourseTerm> _terms(Object? value, String field) {
     if (value == null || value == false) return const [];
+    final seen = <int>{};
     return List.unmodifiable(
-      _required<List<Object?>>(value, field).map(
-        (term) =>
-            CourseTerm.fromJson(_required<Map<String, Object?>>(term, field)),
-      ),
+      _required<List<Object?>>(value, field)
+          .map(
+            (term) => CourseTerm.fromJson(
+              _required<Map<String, Object?>>(term, field),
+            ),
+          )
+          .where((term) => term.name.isNotEmpty && seen.add(term.id)),
     );
   }
 
@@ -163,10 +193,12 @@ class CourseCatalogue {
 
   bool get isPartial => totalPages > 1 || totalCourses > courses.length;
 
-  List<String> get categoryNames => {
-    for (final course in courses)
-      for (final term in course.categories) term.name,
-  }.toList()..sort();
+  List<CourseTaxonomyFilter> get categoryFilters => taxonomyChoices(
+    courses.expand((course) => course.categories),
+    isTag: false,
+  )..sort((a, b) => a.name.compareTo(b.name));
+
+  List<String> get categoryNames => categoryFilters.map((c) => c.name).toList();
 
   static int _count(Map<String, Object?> data, String field) {
     final count = _required<int>(data[field], 'data.$field');
@@ -180,6 +212,7 @@ List<Course> filterCourses(
   Iterable<Course> courses, {
   required String query,
   String? category,
+  CourseTaxonomyFilter? taxonomy,
 }) {
   final search = query.trim().toLowerCase();
   return courses.where((course) {
@@ -190,7 +223,11 @@ List<Course> filterCourses(
         ) ||
         course.tags.any((term) => term.name.toLowerCase().contains(search));
     return matchesSearch &&
-        (category == null ||
-            course.categories.any((term) => term.name == category));
+        (taxonomy != null
+            ? (taxonomy.isTag ? course.tags : course.categories).any(
+                (term) => term.id == taxonomy.id,
+              )
+            : category == null ||
+                  course.categories.any((term) => term.name == category));
   }).toList();
 }

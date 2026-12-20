@@ -3,6 +3,8 @@ import 'dart:async';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
+import '../../shared/recovery_status.dart';
+
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_session/fixture_session_controller.dart';
 import '../../shared/pilot_diagnostics.dart';
@@ -10,9 +12,15 @@ import '../courses_access/fixture_course_access_controller.dart';
 import '../courses_access/local_learning_controller.dart';
 import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_responses.dart';
+import '../courses_contract/quiz_overview.dart';
 import '../courses_contract/video_grant.dart';
 import '../courses_repository/fixture_courses_repository.dart';
+import '../courses_repository/local_quiz_repository.dart';
 import '../courses_repository/protected_learning_repository.dart';
+import '../quiz/local_quiz_overview.dart';
+import '../quiz/quiz_draft.dart';
+import '../courses_contract/academic_write_authorization.dart';
+import '../courses_repository/local_learning_repository.dart';
 import 'guarded_fixture_lesson.dart';
 import 'curriculum_lesson_card.dart';
 import 'reading_lesson_preview.dart';
@@ -114,6 +122,8 @@ class _CurriculumLayout extends StatelessWidget {
     this.local = false,
     this.localCurriculum,
     this.showNativeProgress = true,
+    this.showContinue = true,
+    this.quizEntry,
     this.resume,
     this.courseCompleted = false,
     this.courseCompletionAction,
@@ -121,6 +131,8 @@ class _CurriculumLayout extends StatelessWidget {
   });
 
   final String courseTitle;
+  final bool showContinue;
+  final Widget? quizEntry;
   final CurriculumResponse? data;
   final String? message;
   final bool sessionBound;
@@ -189,7 +201,9 @@ class _CurriculumLayout extends StatelessWidget {
                 onPressed: openProgress,
                 child: const Text('Learning progress'),
               ),
-            if (local)
+            if (local &&
+                showContinue &&
+                !(localCurriculum?.progress.percent == 100 && resume == null))
               FilledButton(
                 onPressed: resume,
                 child: const Text('Continue Learning'),
@@ -219,30 +233,50 @@ class _CurriculumLayout extends StatelessWidget {
                 onPressed: courseCompletionAction,
                 child: const Text('Complete Course'),
               ),
+            if (quizEntry case final entry?) entry,
             if (localCurriculum case final native?) ...[
-              for (final topic in native.topics) ...[
-                Padding(
-                  padding: const EdgeInsets.only(top: 12, bottom: 8),
-                  child: Text(
-                    topic.title,
-                    style: Theme.of(context).textTheme.titleMedium,
+              for (final topic in native.topics)
+                ExpansionTile(
+                  key: PageStorageKey((native.curriculum.courseId, topic.id)),
+                  title: Semantics(
+                    header: true,
+                    child: Text(
+                      topic.title,
+                      style: Theme.of(context).textTheme.titleMedium,
+                    ),
                   ),
+                  subtitle: Text(
+                    '${topic.items.length} ${topic.items.length == 1 ? 'activity' : 'activities'}',
+                  ),
+                  leading: const Icon(Icons.folder_open_outlined),
+                  initiallyExpanded: true,
+                  tilePadding: EdgeInsets.zero,
+                  expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    for (final item in topic.items)
+                      if (item.type == CourseItemType.lesson)
+                        CurriculumLessonCard(
+                          lesson: item,
+                          number: ++lessonNumber,
+                          locked:
+                              isLocked?.call(item) ??
+                              item.reason == 'CONTENT_LOCKED',
+                          available: lessonAvailable?.call(item) ?? false,
+                          media: lessonMedia?.call(item),
+                          onTap: lessonAction?.call(item),
+                        )
+                      else
+                        _CurriculumRow(
+                          item: item,
+                          local: true,
+                          locked:
+                              (isLocked?.call(item) ?? false) ||
+                              !item.accessible,
+                          quizProgress: native.quizProgress[item.id],
+                          onTap: lessonAction?.call(item),
+                        ),
+                  ],
                 ),
-                for (final item in topic.items)
-                  if (item.type == CourseItemType.lesson)
-                    CurriculumLessonCard(
-                      lesson: item,
-                      number: ++lessonNumber,
-                      locked:
-                          isLocked?.call(item) ??
-                          item.reason == 'CONTENT_LOCKED',
-                      available: lessonAvailable?.call(item) ?? false,
-                      media: lessonMedia?.call(item),
-                      onTap: lessonAction?.call(item),
-                    )
-                  else
-                    _CurriculumRow(item: item, local: true),
-              ],
             ] else if (curriculum != null) ...[
               Text('Sample progress ${curriculum.progressPercent}%'),
               if (sessionBound && curriculum.progressPercent == 100)
@@ -263,6 +297,212 @@ class _CurriculumLayout extends StatelessWidget {
       ),
     );
   }
+}
+
+class LocalQuizLearningCard extends StatefulWidget {
+  const LocalQuizLearningCard({super.key, required this.repository});
+  final LocalQuizRepository repository;
+
+  @override
+  State<LocalQuizLearningCard> createState() => _LocalQuizLearningCardState();
+}
+
+class _LocalQuizLearningCardState extends State<LocalQuizLearningCard> {
+  late var _course = widget.repository.enrolledCourseTitle();
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<String?>(
+    future: _course,
+    builder: (context, snapshot) {
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const LinearProgressIndicator(
+          semanticsLabel: 'Loading enrolled course',
+        );
+      }
+      final title = snapshot.data;
+      if (title == null) {
+        return OutlinedButton(
+          onPressed: () =>
+              setState(() => _course = widget.repository.enrolledCourseTitle()),
+          child: const Text('Retry My Learning'),
+        );
+      }
+      return Card(
+        child: ListTile(
+          title: Text(title),
+          subtitle: const Text('View Quiz Curriculum'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () {
+            if (!widget.repository.isApprovedStudent ||
+                widget.repository.session.authorizationContext == null)
+              return;
+            Navigator.of(context).push<void>(
+              MaterialPageRoute(
+                builder: (_) => LocalQuizCurriculumPage(
+                  repository: widget.repository,
+                  courseTitle: title,
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    },
+  );
+}
+
+class LocalQuizCurriculumPage extends StatelessWidget {
+  const LocalQuizCurriculumPage({
+    super.key,
+    required this.repository,
+    this.courseTitle = 'Course curriculum',
+  });
+  final LocalQuizRepository repository;
+  final String courseTitle;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: repository.session,
+    builder: (context, _) {
+      final authorization = repository.session.authorizationContext;
+      if (authorization == null || !repository.isApprovedStudent) {
+        return const _CurriculumLayout(
+          courseTitle: 'Course curriculum',
+          data: null,
+          sessionBound: true,
+          message: 'Quiz curriculum access is unavailable.',
+        );
+      }
+      return _QuizCurriculum(
+        key: ValueKey(authorization),
+        repository: repository,
+        courseTitle: courseTitle,
+      );
+    },
+  );
+}
+
+class _QuizCurriculum extends StatefulWidget {
+  const _QuizCurriculum({
+    super.key,
+    required this.repository,
+    required this.courseTitle,
+  });
+  final LocalQuizRepository repository;
+  final String courseTitle;
+
+  @override
+  State<_QuizCurriculum> createState() => _QuizCurriculumState();
+}
+
+class _QuizCurriculumState extends State<_QuizCurriculum> {
+  late var _request = _load();
+  bool _opening = false;
+
+  bool _mayOpen(CurriculumItem item) =>
+      item.type == CourseItemType.quiz &&
+      item.id == localQuizId &&
+      item.topicId == localQuizTopicId &&
+      item.accessible &&
+      (!widget.repository.fullCurriculum || item.mobileAvailable) &&
+      item.reason != 'CONTENT_LOCKED';
+
+  Future<({LocalCurriculumResponse? curriculum, QuizOverview? quiz})>
+  _load() async {
+    final repository = widget.repository;
+    final scope = repository.session.accountScope;
+    final result = await repository.curriculum();
+    final curriculum = result is AccountsSuccess<LocalCurriculumResponse>
+        ? result.data
+        : null;
+    // A successful projection controls both membership and ordering. Never
+    // insert a separately discovered quiz ahead of its native topics.
+    if (curriculum != null || result?.status != 404) {
+      return (curriculum: curriculum, quiz: null);
+    }
+    // This quiz-only course is outside the reading curriculum allowlist.
+    // Discovery verifies the enrolled actor, exact quiz and course relationship.
+    final quiz = await repository.overview();
+    return (
+      curriculum: curriculum,
+      quiz:
+          scope == repository.session.accountScope &&
+              quiz is AccountsSuccess<QuizOverview>
+          ? quiz.data
+          : null,
+    );
+  }
+
+  void _refresh() => setState(() => _request = _load());
+
+  Future<void> _open() async {
+    if (_opening || widget.repository.session.authorizationContext == null)
+      return;
+    setState(() => _opening = true);
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (context) => Scaffold(
+          appBar: AppBar(title: const Text('Quiz overview')),
+          body: SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [LocalQuizOverview(repository: widget.repository)],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (mounted) {
+      _opening = false;
+      _refresh();
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      FutureBuilder<
+        ({LocalCurriculumResponse? curriculum, QuizOverview? quiz})
+      >(
+        future: _request,
+        builder: (context, snapshot) {
+          final loading = snapshot.connectionState != ConnectionState.done;
+          final value = loading ? null : snapshot.data;
+          final curriculum = value?.curriculum;
+          final quiz = value?.quiz;
+          final nextQuiz =
+              curriculum?.curriculum.items.any(
+                (item) => item.id == curriculum.nextItemId && _mayOpen(item),
+              ) ??
+              false;
+          return _CurriculumLayout(
+            courseTitle: widget.courseTitle,
+            data: null,
+            local: true,
+            sessionBound: true,
+            localCurriculum: curriculum,
+            loading: loading,
+            showContinue: nextQuiz,
+            resume: !_opening && nextQuiz ? _open : null,
+            retry: !loading && curriculum == null && quiz == null
+                ? _refresh
+                : null,
+            message: !loading && curriculum == null && quiz == null
+                ? 'Quiz curriculum is unavailable.'
+                : null,
+            quizEntry: quiz == null
+                ? null
+                : Card(
+                    child: ListTile(
+                      title: Text(quiz.title),
+                      subtitle: const Text('Quiz'),
+                      trailing: const Icon(Icons.chevron_right),
+                      onTap: _opening ? null : _open,
+                    ),
+                  ),
+            lessonAction: (item) => !_opening && _mayOpen(item) ? _open : null,
+          );
+        },
+      );
 }
 
 class _SessionCurriculum extends StatefulWidget {
@@ -758,6 +998,7 @@ class _CurriculumRow extends StatelessWidget {
     this.onTap,
     this.local = false,
     this.locked = false,
+    this.quizProgress,
   });
 
   final CurriculumItem item;
@@ -765,15 +1006,69 @@ class _CurriculumRow extends StatelessWidget {
   final VoidCallback? onTap;
   final bool local;
   final bool locked;
+  final ({bool attempted, bool passed, bool completed, bool passRequired})?
+  quizProgress;
 
   @override
   Widget build(BuildContext context) {
+    if (local) {
+      final kind = switch (item.type) {
+        CourseItemType.lesson => 'Lesson',
+        CourseItemType.quiz => 'Quiz',
+        CourseItemType.assignment => 'Assignment',
+        CourseItemType.meeting => 'Meeting',
+        CourseItemType.other => 'Course activity',
+      };
+      final status = locked || !item.accessible
+          ? 'Locked'
+          : quizProgress?.passed == true
+          ? 'Passed'
+          : item.completed == true
+          ? 'Completed'
+          : quizProgress?.attempted == true
+          ? 'Attempted'
+          : onTap != null
+          ? 'Available'
+          : 'View on the website';
+      final icon = locked || !item.accessible
+          ? Icons.lock_outline
+          : quizProgress?.passed == true || item.completed == true
+          ? Icons.check_circle_outline
+          : switch (item.type) {
+              CourseItemType.quiz => Icons.quiz_outlined,
+              CourseItemType.assignment => Icons.assignment_outlined,
+              CourseItemType.meeting => Icons.event_outlined,
+              _ => Icons.description_outlined,
+            };
+      return Card(
+        margin: const EdgeInsets.symmetric(vertical: 6),
+        child: ListTile(
+          leading: Icon(icon),
+          title: Text(item.title),
+          subtitle: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('$kind · $status'),
+              if (item.unlockMessage case final reason? when locked)
+                Text(reason),
+            ],
+          ),
+          onTap: locked || !item.accessible ? null : onTap,
+          trailing: !locked && item.accessible && onTap != null
+              ? const Icon(Icons.chevron_right)
+              : null,
+        ),
+      );
+    }
     final tile = ListTile(
       contentPadding: local
           ? const EdgeInsets.symmetric(horizontal: 16, vertical: 6)
           : EdgeInsets.zero,
       title: Text(item.title),
-      onTap: locked ? null : onTap,
+      leading: local && item.type == CourseItemType.quiz
+          ? const Icon(Icons.quiz_outlined)
+          : null,
+      onTap: locked || !item.accessible ? null : onTap,
       trailing: locked
           ? const Icon(Icons.lock_outline)
           : local && onTap != null
@@ -782,7 +1077,13 @@ class _CurriculumRow extends StatelessWidget {
       subtitle: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(item.type == CourseItemType.lesson ? 'Lesson' : 'Quiz'),
+          Text(switch (item.type) {
+            CourseItemType.lesson => 'Lesson',
+            CourseItemType.quiz => 'Quiz',
+            CourseItemType.assignment => 'Assignment',
+            CourseItemType.meeting => 'Meeting',
+            CourseItemType.other => 'Course activity',
+          }),
           if (showTopic) Text('Topic ${item.topicId}'),
           Text(
             local
@@ -795,15 +1096,25 @@ class _CurriculumRow extends StatelessWidget {
                       ? 'Sample access: accessible'
                       : 'Sample access: restricted'),
           ),
-          if (!locked)
+          if (!locked &&
+              !(local && item.type == CourseItemType.quiz && onTap != null))
             Text(
               item.mobileAvailable ? 'Mobile available' : 'Mobile unavailable',
             ),
-          Text(switch (item.completed) {
-            true => 'Completed',
-            false => 'Incomplete',
-            null => 'Completion unavailable',
-          }),
+          if (quizProgress case final progress?)
+            Text(
+              progress.passed
+                  ? 'Passed'
+                  : progress.attempted
+                  ? 'Attempted'
+                  : 'No attempts yet',
+            )
+          else
+            Text(switch (item.completed) {
+              true => 'Completed',
+              false => 'Incomplete',
+              null => 'Completion unavailable',
+            }),
           if (item.unlockMessage case final message? when locked)
             Text(message)
           else if (item.reason case final reason? when !locked)

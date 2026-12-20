@@ -95,7 +95,7 @@ class Article {
       summary: excerpt is Map && excerpt['protected'] == false
           ? richContentPlainText(_rendered(excerpt))
           : '',
-      categories: List<int>.unmodifiable(terms.cast<int>()),
+      categories: List<int>.unmodifiable(terms.cast<int>().toSet()),
       mediaId: media is int && media > 0 ? media : null,
       link: safeRichContentLink(row['link']),
       markup: detail && content is Map && content['protected'] == false

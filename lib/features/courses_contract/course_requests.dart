@@ -84,14 +84,21 @@ final class CoursesRequest<T> {
 }
 
 abstract final class CoursesRequests {
-  static CoursesRequest<QuizOverview> quizOverview(int courseId, int quizId) =>
-      CoursesRequest._(
-        CoursesOperation.quizOverview,
-        '/quizzes/$quizId',
-        (adapter) => adapter.quizOverview(courseId: courseId, quizId: quizId),
-        courseId: courseId,
-        lessonId: quizId,
-      );
+  static CoursesRequest<QuizOverview> quizOverview(
+    int courseId,
+    int quizId, {
+    bool academic = false,
+  }) => CoursesRequest._(
+    CoursesOperation.quizOverview,
+    '/quizzes/$quizId',
+    (adapter) => adapter.quizOverview(
+      courseId: courseId,
+      quizId: quizId,
+      academic: academic,
+    ),
+    courseId: courseId,
+    lessonId: quizId,
+  );
 
   static String videoGrantPath(int id) => '/lessons/$id/video/grant';
 
@@ -124,11 +131,12 @@ abstract final class CoursesRequests {
   );
 
   static CoursesRequest<LocalCurriculumResponse> localCurriculum(
-    int courseId,
-  ) => CoursesRequest._(
+    int courseId, {
+    bool full = false,
+  }) => CoursesRequest._(
     CoursesOperation.curriculum,
-    '/courses/$courseId/curriculum',
-    (adapter) => adapter.localCurriculum(courseId: courseId),
+    '/courses/$courseId/curriculum${full ? '/full' : ''}',
+    (adapter) => adapter.localCurriculum(courseId: courseId, full: full),
     courseId: courseId,
   );
 

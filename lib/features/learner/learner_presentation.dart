@@ -95,6 +95,7 @@ class AccountContent extends StatelessWidget {
     this.connected = false,
     this.onSwitchAccount,
     this.identityVerified = true,
+    this.accessRecoveryMessage,
   });
 
   final LearnerPresentation presentation;
@@ -111,6 +112,7 @@ class AccountContent extends StatelessWidget {
   final bool connected;
   final VoidCallback? onSwitchAccount;
   final bool identityVerified;
+  final String? accessRecoveryMessage;
 
   @override
   Widget build(BuildContext context) => Column(
@@ -120,7 +122,9 @@ class AccountContent extends StatelessWidget {
           case final message?)
         Semantics(liveRegion: true, child: Text(message)),
       if (connected && fixtureSession?.status == FixtureSessionStatus.expired)
-        const Text('Your session needs to be refreshed.'),
+        const Text('Your session expired. Sign in again to continue.'),
+      if (connected && fixtureSession?.status == FixtureSessionStatus.revoked)
+        const Text('Your session was revoked. Sign in again to continue.'),
       if (connected &&
           fixtureSession?.status ==
               FixtureSessionStatus.reauthenticationRequired)
@@ -161,7 +165,8 @@ class AccountContent extends StatelessWidget {
           connected
               ? (!identityVerified &&
                         fixtureSession?.status != FixtureSessionStatus.expired
-                    ? 'Your account needs to be verified.'
+                    ? accessRecoveryMessage ??
+                          'Your account needs to be verified.'
                     : fixtureSession?.status == FixtureSessionStatus.expired
                     ? 'Session expired'
                     : identity.displayName)

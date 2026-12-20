@@ -26,6 +26,56 @@ typedef BootstrapResponse = ({
   String? recoveryUrl,
 });
 
+extension GoogleCapabilities on BootstrapResponse {
+  bool get supportsProductionGoogle =>
+      supportsGoogleContinuations &&
+      additionalFeatures['google_keys_ready'] == true;
+
+  bool get supportsGoogleContinuations =>
+      features[AccountsFeature.googleSignIn] == true &&
+      additionalFeatures['google_continuations'] == true;
+}
+
+enum GoogleOperation { register, link, login }
+
+/// Never use a record here. Its generated toString would expose the credential.
+final class GoogleContinuation {
+  const GoogleContinuation({
+    required this.operation,
+    required this.token,
+    required this.expiresIn,
+    required this.options,
+    this.verificationRequired,
+    this.firstName = '',
+    this.lastName = '',
+  });
+  final GoogleOperation operation;
+  final String token;
+  final int expiresIn;
+  final LoginOptions options;
+  final bool? verificationRequired;
+  final String firstName;
+  final String lastName;
+}
+
+sealed class GoogleRegistrationResult {
+  const GoogleRegistrationResult();
+}
+
+final class GoogleRegistered extends GoogleRegistrationResult {
+  const GoogleRegistered(this.session);
+  final SessionPair session;
+}
+
+final class GoogleVerificationPending extends GoogleRegistrationResult {
+  const GoogleVerificationPending();
+}
+
+final class GoogleLoginPending extends GoogleRegistrationResult {
+  const GoogleLoginPending(this.continuation);
+  final GoogleContinuation continuation;
+}
+
 typedef ConsentField = ({
   String name,
   String title,
@@ -36,12 +86,17 @@ typedef ConsentField = ({
 });
 
 typedef LoginOptions = ({List<ConsentField> fields, String consentVersion});
+typedef GoogleRegistrationOptions = ({
+  LoginOptions consent,
+  bool verificationRequired,
+});
 typedef RegistrationOptions = ({
   List<ConsentField> fields,
   String consentVersion,
   bool nativeRegistration,
   String? registrationUrl,
   bool? verificationRequired,
+  bool selectableUsername,
 });
 
 final class AccountIdentity {
@@ -75,11 +130,16 @@ final class SessionPair {
 
 enum RegistrationStatus { verificationRequired, created }
 
+enum VerificationDelivery { sent, resendRequired, notRequired }
+
 enum RecoveryStatus { accepted }
 
 enum PasswordStatus { passwordChanged }
 
-typedef RegistrationResponse = ({RegistrationStatus status});
+typedef RegistrationResponse = ({
+  RegistrationStatus status,
+  VerificationDelivery? verificationDelivery,
+});
 typedef RecoveryResponse = ({RecoveryStatus status});
 typedef LogoutResponse = ({bool revoked});
 typedef GoogleLinkResponse = ({bool linked});

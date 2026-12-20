@@ -3,9 +3,12 @@ import 'dart:io';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:jmc_app_v2/app_config.dart';
+import 'package:jmc_app_v2/features/catalogue/catalogue_page.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/features/student_resources/article_repository.dart';
-import 'package:jmc_app_v2/main.dart';
+import 'package:jmc_app_v2/navigation_shell.dart';
+import 'fixtures/ui_refinement_capture.dart';
 
 void main() {
   testWidgets(
@@ -13,6 +16,7 @@ void main() {
     (tester) async {
       await tester.binding.setSurfaceSize(const Size(800, 1000));
       addTearDown(() => tester.binding.setSurfaceSize(null));
+      final theme = await refinementTheme(tester);
       final requests = <Uri>[];
       var offline = false;
       final repository = ArticleRepository(
@@ -43,8 +47,12 @@ void main() {
             'id': id,
             'title': {'rendered': 'Public report $id'},
             'excerpt': {'rendered': 'Article summary', 'protected': false},
-            'categories': [25],
-            'tags': [4],
+            'categories': [25, 25],
+            'tags': [
+              4,
+              if (route == '1')
+                for (var id = 41; id < 47; id++) id,
+            ],
             'date': '2024-04-24T00:22:08',
             'author': 10,
             '_embedded': {
@@ -60,6 +68,12 @@ void main() {
                 'wp:term': [
                   [
                     {'id': 4, 'name': 'क़िताब समीक्षा', 'taxonomy': 'post_tag'},
+                    for (var id = 41; id < 47; id++)
+                      {
+                        'id': id,
+                        'name': 'Documentary and media practice $id',
+                        'taxonomy': 'post_tag',
+                      },
                   ],
                 ],
               },
@@ -92,9 +106,23 @@ void main() {
         },
       );
       await tester.pumpWidget(
-        JmcApp.guestDemo(
-          repository: const FixtureCourseRepository(),
-          articles: repository,
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: theme,
+          builder: (_, child) => refinementCapture(child!),
+          home: NavigationShell(
+            guestDemo: true,
+            savedCatalogue: const FixtureCourseRepository(),
+            articles: repository,
+            buildCatalogue: (key, _, _, onTaxonomy) => CataloguePage(
+              key: key,
+              onTaxonomy: onTaxonomy,
+              repository: const FixtureCourseRepository(),
+              source: CatalogueSource.cached,
+              guestDemo: true,
+              showAppBar: false,
+            ),
+          ),
         ),
       );
       await tester.pumpAndSettle();
@@ -128,6 +156,26 @@ void main() {
       expect(find.text('Reading paragraph 0.'), findsOneWidget);
       expect(find.text('Public byline'), findsOneWidget);
       expect(find.textContaining('Apr 24'), findsOneWidget);
+      final tags = find.byKey(const ValueKey('article-tags'));
+      final tagScroller = find.descendant(
+        of: tags,
+        matching: find.byType(Scrollable),
+      );
+      final position = tester.state<ScrollableState>(tagScroller).position;
+      expect(position.maxScrollExtent, greaterThan(0));
+      expect(
+        tester.getTopLeft(find.text('क़िताब समीक्षा')).dy,
+        closeTo(
+          tester.getTopLeft(find.text('Documentary and media practice 41')).dy,
+          2,
+        ),
+      );
+      await captureRefinement(tester, 'stakeholder-blog-tags-fixture');
+      await tester.drag(tags, const Offset(-240, 0));
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(0));
+      position.jumpTo(0);
+      await tester.pumpAndSettle();
       await _tap(tester, find.widgetWithText(ActionChip, 'Media studies'));
       expect(
         tester
@@ -145,7 +193,11 @@ void main() {
       await tester.pumpAndSettle();
       final bodyScroll = find.descendant(
         of: find.byType(SelectionArea),
-        matching: find.byType(Scrollable),
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is Scrollable &&
+              widget.axisDirection == AxisDirection.down,
+        ),
       );
       await tester.drag(bodyScroll, const Offset(0, -650));
       await tester.pumpAndSettle();

@@ -1,6 +1,7 @@
 package com.jmcstudyhub.jmc_app_v2
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
@@ -34,18 +35,29 @@ internal object SecureSessionStore {
             messenger.makeBackgroundTaskQueue()
         ).setMethodCallHandler { call, result ->
             try {
-                val slot = slot(
+                val quiz = call.method.startsWith("quiz")
+                val slot = if (quiz) quizSlot(
+                    context,
+                    call.argument<Int>("student"),
+                    call.argument<Int>("quiz"),
+                    call.argument<Boolean>("readinessFixture") == true
+                ) else if (call.method.startsWith("mtp")) mtpSlot(
+                    context,
+                    call.argument<Int>("student"),
+                    call.argument<Int>("test"),
+                    call.argument<Boolean>("readinessFixture") == true
+                ) else slot(
                     context,
                     call.argument<String>("environment"),
                     call.argument<String>("origin")
                 )
                 when (call.method) {
-                    "read" -> result.success(read(slot))
-                    "write" -> {
+                    "read", "quizRead", "mtpRead" -> result.success(read(slot))
+                    "write", "quizWrite", "mtpWrite" -> {
                         write(slot, requireNotNull(call.argument<String>("payload")))
                         result.success(null)
                     }
-                    "remove" -> {
+                    "remove", "quizRemove", "mtpRemove" -> {
                         remove(slot)
                         result.success(null)
                     }
@@ -57,7 +69,26 @@ internal object SecureSessionStore {
         }
     }
 
-    private data class Slot(val alias: String, val file: AtomicFile)
+    private data class Slot(val alias: String, val file: AtomicFile, val maxBytes: Int = maxPayloadBytes)
+
+    private fun mtpSlot(context: Context, student: Int?, test: Int?, readinessFixture: Boolean): Slot {
+        require(context.packageName.endsWith(".local") &&
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+            (student == 8990 || student == 8991) && (test == 3 || test == 4))
+        val suffix = if (readinessFixture) ".readiness-fixture" else ""
+        val alias = "jmc.mtp.v1.controlledLocal.jmc-dev.local.$student.$test$suffix"
+        return Slot(alias, AtomicFile(File(context.noBackupFilesDir, alias)), 131072)
+    }
+
+    private fun quizSlot(context: Context, student: Int?, quiz: Int?, readinessFixture: Boolean): Slot {
+        require(context.packageName.endsWith(".local") &&
+            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+            ((student == 8988 && quiz == 26553) ||
+                (student == 8997 && quiz != null && quiz > 0 && !readinessFixture)))
+        val suffix = if (readinessFixture) ".readiness-fixture" else ""
+        val alias = "jmc.quiz.v1.controlledLocal.jmc-dev.local.$student.$quiz$suffix"
+        return Slot(alias, AtomicFile(File(context.noBackupFilesDir, alias)), 16384)
+    }
 
     private fun slot(context: Context, environment: String?, origin: String?): Slot {
         val endpoint = URI(requireNotNull(origin))
@@ -108,7 +139,7 @@ internal object SecureSessionStore {
             slot.file.openRead().use { input ->
                 val size = input.channel.size()
                 if (size !in (ivBytes + tagBytes + 1).toLong()..
-                    (ivBytes + tagBytes + maxPayloadBytes).toLong()
+                    (ivBytes + tagBytes + slot.maxBytes).toLong()
                 ) throw IOException("Invalid secure session size.")
                 ByteArray(size.toInt()).also {
                     java.io.DataInputStream(input).readFully(it)
@@ -134,7 +165,7 @@ internal object SecureSessionStore {
     private fun write(slot: Slot, payload: String) {
         val plaintext = payload.toByteArray(Charsets.UTF_8)
         val encrypted = try {
-            require(plaintext.size in 1..maxPayloadBytes)
+            require(plaintext.size in 1..slot.maxBytes)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, existingKey(slot) ?: generateKey(slot))
             cipher.updateAAD(slot.alias.toByteArray(Charsets.UTF_8))

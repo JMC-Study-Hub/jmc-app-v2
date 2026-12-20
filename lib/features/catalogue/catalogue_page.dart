@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:convert';
+
 // Keep the SDK's Material library while it remains available in this toolchain.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
@@ -8,7 +11,7 @@ import '../../app_config.dart';
 import '../accounts_session/connected_learner.dart';
 import '../auth/auth_presentation.dart';
 import '../courses_repository/fixture_courses_repository.dart';
-import '../courses_contract/course_responses.dart';
+import '../courses_contract/course_responses.dart' hide CourseTerm;
 import 'course.dart';
 import 'connected_course_access.dart';
 import 'connected_guest_catalogue_repository.dart';
@@ -22,6 +25,13 @@ import 'dynamic_catalogue_repository.dart';
 import 'dynamic_catalogue_status.dart';
 import 'public_course_details_repository.dart';
 import 'repository.dart';
+import 'local_public_catalogue_page.dart';
+import 'local_course_client.dart' show LocalCourseGet;
+import 'cached_catalogue_repository.dart';
+import '../../shared/debug_local_https_transport.dart' show localCoursesHost;
+import '../courses_contract/course_fixture_adapter.dart';
+
+part 'live_course_catalogue.dart';
 
 const savedCatalogueUnavailableMessage =
     'The saved JMC Study Hub catalogue is unavailable.';
@@ -42,6 +52,7 @@ class CataloguePage extends StatefulWidget {
     this.publicDetails,
     this.learner,
     this.showAppBar = true,
+    this.onTaxonomy,
   });
 
   final CourseRepository repository;
@@ -57,6 +68,7 @@ class CataloguePage extends StatefulWidget {
   final PublicCourseDetailsRepository? publicDetails;
   final ConnectedLearner? learner;
   final bool showAppBar;
+  final ValueChanged<CourseTaxonomyFilter>? onTaxonomy;
 
   @override
   CataloguePageState createState() => CataloguePageState();
@@ -116,9 +128,10 @@ class CataloguePage extends StatefulWidget {
         // The authenticated listing can still supply the course card.
       }
     }
+    final enrollmentPage = learner?.courses?.retainedEnrollmentPage(entry.id);
     if (!context.mounted ||
         authorization != session!.authorizationContext ||
-        learner?.courses?.hasRetainedEnrollment(entry.id) != true)
+        enrollmentPage == null)
       return;
     await _openDetails(
       context,
@@ -139,17 +152,24 @@ class CataloguePage extends StatefulWidget {
           }),
       localLearningEntry: localLearningEntry,
       enrolledAuthorization: authorization,
+      enrollmentPage: enrollmentPage,
     );
   }
 
-  Future<void> openDetails(BuildContext context, Course course) =>
-      _openDetails(context, course);
+  Future<void> openDetails(
+    BuildContext context,
+    Course course, {
+    ValueChanged<CourseTaxonomyFilter>? applyTaxonomy,
+  }) => _openDetails(context, course, applyTaxonomy: applyTaxonomy);
 
   Future<void> _openDetails(
     BuildContext context,
     Course course, {
     bool localLearningEntry = false,
+    bool savedOnly = false,
     ({int scope, int revision})? enrolledAuthorization,
+    int? enrollmentPage,
+    ValueChanged<CourseTaxonomyFilter>? applyTaxonomy,
   }) {
     final fixtureMode = source == CatalogueSource.fixture;
     final fixture = _contractFor(course);
@@ -174,21 +194,35 @@ class CataloguePage extends StatefulWidget {
             paid: paid,
           )
         : null;
-    final public = localLearningEntry ? null : publicDetails?.open(course);
+    final loadDetails = !localLearningEntry && !savedOnly;
+    final public = loadDetails ? publicDetails?.open(course) : null;
     final details =
-        (localLearningEntry
-              ? null
-              : public?.native ?? nativeDetails?.fetch(course.id))
+        (loadDetails ? public?.native ?? nativeDetails?.fetch(course.id) : null)
           ?..ignore();
     final description = public?.description?..ignore();
-    Widget page() => CourseDetailsPage(
+    final applyTaxonomyFilter = !savedOnly
+        ? localLearningEntry
+              ? applyTaxonomy
+              : onTaxonomy ?? applyTaxonomy
+        : null;
+    Widget page(BuildContext pageContext) => CourseDetailsPage(
       course: course,
+      onTaxonomy: applyTaxonomyFilter == null
+          ? null
+          : (filter) {
+              Navigator.of(pageContext).pop();
+              applyTaxonomyFilter(filter);
+            },
       showPublicThumbnail: !localLearningEntry,
       guestDemo: guestDemo,
       nativeMetadata: details,
       wordpressDescription: description,
       contract: presentation,
-      fixtureAccess: learner == null
+      fixtureAccess: savedOnly
+          ? const Text(
+              'Saved course information. Check My Learning for access.',
+            )
+          : learner == null
           ? fixtureAccess
           : ConnectedCourseAccess(
               learner: learner!,
@@ -206,23 +240,59 @@ class CataloguePage extends StatefulWidget {
           : null,
     );
     final session = learner?.session;
+    final courses = learner?.courses;
+    var checkedRevision = enrolledAuthorization?.revision;
+    Future<void>? recheck;
     return Navigator.of(context).push<void>(
       MaterialPageRoute<void>(
-        builder: (_) => enrolledAuthorization == null || session == null
-            ? page()
+        builder: (pageContext) =>
+            enrolledAuthorization == null || session == null || courses == null
+            ? page(pageContext)
             : ListenableBuilder(
-                listenable: Listenable.merge([session, learner?.courses]),
-                builder: (context, _) =>
-                    session.authorizationContext == enrolledAuthorization &&
-                        learner?.courses?.hasRetainedEnrollment(course.id) ==
-                            true
-                    ? page()
-                    : Scaffold(
-                        appBar: AppBar(title: const Text('Course details')),
-                        body: const Center(
-                          child: Text('Reopen this course from My Learning.'),
+                listenable: Listenable.merge([session, courses]),
+                builder: (context, _) {
+                  final authorization = session.authorizationContext;
+                  if (authorization?.scope == enrolledAuthorization.scope &&
+                      (courses.productionRichReading ||
+                          authorization == enrolledAuthorization)) {
+                    if (courses.hasRetainedEnrollment(course.id)) {
+                      return page(pageContext);
+                    }
+                    if (enrollmentPage != null &&
+                        authorization!.revision != checkedRevision) {
+                      checkedRevision = authorization.revision;
+                      recheck = Future<void>.microtask(() async {
+                        if (pageContext.mounted &&
+                            session.authorizationContext == authorization) {
+                          await courses.learning(
+                            page: enrollmentPage,
+                            force: false,
+                          );
+                        }
+                      });
+                    }
+                  }
+                  return Scaffold(
+                    appBar: AppBar(title: const Text('Course details')),
+                    body: FutureBuilder<void>(
+                      future: recheck,
+                      builder: (context, snapshot) => Center(
+                        child: StatusPanel(
+                          icon: Icons.school_outlined,
+                          message:
+                              session.accountScope !=
+                                  enrolledAuthorization.scope
+                              ? 'Reopen this course from My Learning.'
+                              : session.accessRecoveryMessage ??
+                                    (snapshot.connectionState ==
+                                            ConnectionState.waiting
+                                        ? 'Checking course access…'
+                                        : 'Course access could not be verified. Check My Learning.'),
                         ),
                       ),
+                    ),
+                  );
+                },
               ),
       ),
     );
@@ -234,7 +304,16 @@ class CataloguePageState extends State<CataloguePage> {
   final _search = TextEditingController();
   final _searchFocus = FocusNode();
   final _resultsScroll = ScrollController();
-  String? _category;
+  CourseTaxonomyFilter? _taxonomy;
+  late final _LiveCourses _live = _LiveCourses(
+    widget.learner!.localServerCatalogue!,
+  );
+  bool get _usesLive => widget.learner?.localServerCatalogue != null;
+  late final _savedFallback =
+      (widget.repository is CachedCatalogueRepository
+              ? widget.repository
+              : CachedCatalogueRepository.bundled())
+          .fetch();
   bool get _controlled => widget.source == CatalogueSource.controlledLive;
   bool get _cached => widget.source == CatalogueSource.cached;
   ConnectedGuestCatalogueRepository? get _connected =>
@@ -245,7 +324,9 @@ class CataloguePageState extends State<CataloguePage> {
   @override
   void initState() {
     super.initState();
-    if (_connected case final connected?) {
+    if (_usesLive) {
+      _live.reload();
+    } else if (_connected case final connected?) {
       connected.start().ignore();
     } else if (_cached || widget.source == CatalogueSource.fixture) {
       _catalogue = Future<CourseCatalogue>.sync(widget.repository.fetch)
@@ -255,6 +336,7 @@ class CataloguePageState extends State<CataloguePage> {
 
   @override
   void dispose() {
+    if (_usesLive) _live.dispose();
     _search.dispose();
     _searchFocus.dispose();
     _resultsScroll.dispose();
@@ -266,11 +348,15 @@ class CataloguePageState extends State<CataloguePage> {
     _searchFocus.requestFocus();
   }
 
-  void showCategory(String category) {
+  void showTaxonomy(CourseTaxonomyFilter filter) {
+    _searchFocus.unfocus();
     if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
+    if (_usesLive) {
+      focusSearch();
+      return;
+    }
     setState(() {
-      _search.clear();
-      _category = category;
+      _taxonomy = filter;
     });
   }
 
@@ -297,6 +383,17 @@ class CataloguePageState extends State<CataloguePage> {
     final appBar = widget.showAppBar
         ? AppBar(title: const Text('Course catalogue'))
         : null;
+    if (_usesLive) {
+      return Scaffold(
+        appBar: appBar,
+        body: SafeArea(
+          child: ListenableBuilder(
+            listenable: _live,
+            builder: (_, _) => this._liveResults(),
+          ),
+        ),
+      );
+    }
     if (widget.source == CatalogueSource.controlledDynamic) {
       final repository = widget.repository as DynamicCatalogueRepository;
       return Scaffold(
@@ -430,12 +527,12 @@ class CataloguePageState extends State<CataloguePage> {
     Widget? header,
   }) {
     final courses = catalogue.courses;
-    final categories = catalogue.categoryNames;
-    final category = categories.contains(_category) ? _category : null;
+    final categories = catalogue.categoryFilters;
+    final taxonomy = _taxonomy;
     final matches = filterCourses(
       courses,
       query: _search.text,
-      category: category,
+      taxonomy: taxonomy,
     );
     return LayoutBuilder(
       builder: (context, constraints) {
@@ -459,7 +556,7 @@ class CataloguePageState extends State<CataloguePage> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   ?header,
-                  _filters(categories, category),
+                  _filters(categories, taxonomy),
                   const SizedBox(height: 8),
                 ],
               );
@@ -471,7 +568,7 @@ class CataloguePageState extends State<CataloguePage> {
                       retryLabel: 'Clear filters',
                       onRetry: () => setState(() {
                         _search.clear();
-                        _category = null;
+                        _taxonomy = null;
                       }),
                     )
                   : StatusPanel(
@@ -506,19 +603,48 @@ class CataloguePageState extends State<CataloguePage> {
     );
   }
 
-  Widget _courseCard(BuildContext context, Course course) =>
-      CourseDiscoveryTile(
-        key: ValueKey(course.id),
-        course: course,
-        vertical: true,
-        showWebsiteInformation: widget.showDiscoveryNotice(course),
-        onTap: () {
-          _searchFocus.unfocus();
-          widget.openDetails(context, course);
-        },
-      );
+  Widget _courseCard(
+    BuildContext context,
+    Course course, {
+    bool fromLocal = false,
+    bool savedFallback = false,
+  }) => CourseDiscoveryTile(
+    key: ValueKey(course.id),
+    course: course,
+    vertical: true,
+    onTaxonomy: savedFallback
+        ? null
+        : fromLocal
+        ? _selectLiveTaxonomy
+        : showTaxonomy,
+    showWebsiteInformation: widget.showDiscoveryNotice(course),
+    onTap: () {
+      _searchFocus.unfocus();
+      if (fromLocal) {
+        widget._openDetails(
+          context,
+          course,
+          localLearningEntry: true,
+          applyTaxonomy: _selectLiveTaxonomy,
+        );
+      } else if (savedFallback) {
+        widget._openDetails(context, course, savedOnly: true);
+      } else {
+        widget.openDetails(context, course, applyTaxonomy: showTaxonomy);
+      }
+    },
+  );
 
-  Widget _filters(List<String> categories, String? category) {
+  void _selectLiveTaxonomy(CourseTaxonomyFilter filter) {
+    _searchFocus.unfocus();
+    if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
+    _live.select(filter, _search.text);
+  }
+
+  Widget _filters(
+    List<CourseTaxonomyFilter> categories,
+    CourseTaxonomyFilter? filter,
+  ) {
     return Column(
       children: [
         TextFormField(
@@ -534,6 +660,11 @@ class CataloguePageState extends State<CataloguePage> {
           ),
           onChanged: (_) => setState(() {}),
         ),
+        if (filter != null)
+          InputChip(
+            label: Text('${filter.isTag ? 'Tag' : 'Category'}: ${filter.name}'),
+            onDeleted: _clearTaxonomy,
+          ),
         if (categories.isNotEmpty)
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
@@ -542,17 +673,17 @@ class CataloguePageState extends State<CataloguePage> {
               children: [
                 ChoiceChip(
                   label: const Text('All categories'),
-                  selected: category == null,
-                  onSelected: (_) => setState(() => _category = null),
+                  selected: filter == null,
+                  onSelected: (_) => _clearTaxonomy(),
                 ),
-                for (final name in categories)
+                for (final term in categories)
                   Padding(
                     padding: const EdgeInsets.only(left: 8),
                     child: ChoiceChip(
-                      label: Text(name),
-                      selected: category == name,
+                      label: Text(term.name),
+                      selected: filter?.id == term.id && filter?.isTag == false,
                       onSelected: (selected) =>
-                          setState(() => _category = selected ? name : null),
+                          selected ? showTaxonomy(term) : _clearTaxonomy(),
                     ),
                   ),
               ],
@@ -561,6 +692,10 @@ class CataloguePageState extends State<CataloguePage> {
       ],
     );
   }
+
+  void _clearTaxonomy() => setState(() {
+    _taxonomy = null;
+  });
 
   Widget _scrollable(List<Widget> children) => RefreshIndicator(
     onRefresh: _refresh,

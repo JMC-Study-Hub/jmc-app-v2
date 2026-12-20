@@ -13,6 +13,8 @@ import 'package:jmc_app_v2/features/accounts_repository/accounts_repository.dart
 import 'package:jmc_app_v2/features/accounts_session/android_secure_session_storage.dart';
 import 'package:jmc_app_v2/features/accounts_session/connected_learner.dart';
 import 'package:jmc_app_v2/features/accounts_session/fixture_session_controller.dart';
+import 'package:jmc_app_v2/features/auth/connected_login.dart';
+import 'package:jmc_app_v2/features/auth/google_authentication.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
 
@@ -412,6 +414,97 @@ void main() {
   );
 
   test(
+    'production foreground retains valid credentials and coordinates required expiry recovery',
+    () async {
+      final harness = _Harness();
+      final session = FixtureSessionController(
+        repository: harness.accounts,
+        clock: () => harness.now,
+        persistence: (storage: harness.storage, origin: _local),
+        coordinateProductionSession: true,
+      );
+      final learner = ConnectedLearner(
+        accounts: harness.accounts,
+        session: session,
+        productionAccounts: true,
+        clock: () => harness.now,
+        bootstrap: () async => throw StateError('No routine bootstrap request'),
+      );
+      addTearDown(learner.dispose);
+      await harness.login(session);
+      final initial = session.authorizationContext;
+      for (final seconds in [1, 3, 130]) {
+        harness.now = harness.now.add(Duration(seconds: seconds));
+        await learner.revalidateOnResume();
+        expect(session.authorizationContext, initial);
+      }
+      expect(harness.accounts.calls, [AccountsEndpoints.login.route]);
+
+      harness.now = fixture.fixtureClock.add(const Duration(seconds: 901));
+      final refreshStarted = Completer<void>();
+      final pending = Completer<_Reply>();
+      final fresh = fixture.session(rotated: true);
+      harness.accounts.respond = (route, bearer, _) async {
+        if (route == AccountsEndpoints.refresh.route) {
+          refreshStarted.complete();
+          return pending.future;
+        }
+        expect(route, AccountsEndpoints.me.route);
+        expect(bearer, fresh['access_token']);
+        return _success(fixture.currentUser);
+      };
+      final resumed = learner.revalidateOnResume();
+      await refreshStarted.future;
+      expect(session.authorizationContext, isNull);
+      final duplicate = learner.revalidateOnResume();
+      final read = session.readWithSession<bool>((token) async {
+        expect(token, fresh['access_token']);
+        return const AccountsSuccess(200, 'fixture', true);
+      });
+      pending.complete(_success(fresh));
+      await Future.wait([resumed, duplicate]);
+      expect(await read, isA<AccountsSuccess<bool>>());
+      expect(session.authorizationContext?.scope, initial?.scope);
+      expect(
+        harness.accounts.calls.where(
+          (call) => call == AccountsEndpoints.refresh.route,
+        ),
+        hasLength(1),
+      );
+      expect(
+        harness.accounts.calls.where(
+          (call) => call == AccountsEndpoints.me.route,
+        ),
+        hasLength(1),
+      );
+      expect(
+        harness.storage.slots[_local]?.session.accessToken,
+        fresh['access_token'],
+      );
+      expect(
+        harness.storage.slots[_local]?.session.sessionExpiresAt,
+        _pair.sessionExpiresAt,
+      );
+
+      // A definitive server response, rather than a lifecycle transition,
+      // invalidates the currently established credentials.
+      harness.accounts.respond = (_, _, _) async =>
+          _failure(AccountsErrorCode.sessionRevoked);
+      await session.currentUser();
+      expect(session.authorizationContext, isNull);
+      expect(session.presentation.status, FixtureSessionStatus.revoked);
+      await learner.revalidateOnResume();
+      expect(harness.storage.slots, isEmpty);
+      expect(
+        harness.accounts.calls.where(
+          (call) => call == AccountsEndpoints.refresh.route,
+        ),
+        hasLength(1),
+      );
+    },
+  );
+
+  test(
     'failed local cleanup leaves no in-memory authentication and is recoverable',
     () async {
       final harness = _Harness();
@@ -475,6 +568,191 @@ void main() {
     },
   );
 
+  test(
+    'production Login retries an unavailable startup bootstrap and reuses readiness after logout',
+    () async {
+      final harness = _Harness();
+      final session = FixtureSessionController(
+        repository: harness.accounts,
+        clock: () => harness.now,
+      );
+      var checks = 0;
+      final verified =
+          (AccountsEndpoints.bootstrap.parse(
+                    status: 200,
+                    json: fixture.success(fixture.bootstrap),
+                  )
+                  as AccountsSuccess<BootstrapResponse>)
+              .data;
+      final learner = ConnectedLearner(
+        accounts: harness.accounts,
+        session: session,
+        productionAccounts: true,
+        clock: () => harness.now,
+        bootstrap: () async => ++checks == 1 ? null : verified,
+      );
+      addTearDown(learner.dispose);
+      expect(await learner.bootstrapForLogin(), verified);
+      await harness.login(session);
+      await session.signOut();
+      expect(await learner.bootstrapForLogin(), verified);
+      expect(checks, 2);
+    },
+  );
+
+  testWidgets(
+    'production Login keeps fields visible and gates submit during restore',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(430, 900));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final harness = _Harness();
+      await harness.save();
+      final session = FixtureSessionController(
+        repository: harness.accounts,
+        clock: () => harness.now,
+        persistence: (storage: harness.storage, origin: _local),
+        coordinateProductionSession: true,
+      );
+      final readiness = Completer<BootstrapResponse?>();
+      final learner = ConnectedLearner(
+        accounts: harness.accounts,
+        session: session,
+        productionAccounts: true,
+        bootstrap: () => readiness.future,
+        googleAuthentication: (
+          provider: AndroidGoogleAccountProvider(serverClientId: 'fixture'),
+          challenge: () async => throw StateError('Google must remain blocked'),
+          exchange: (_) async => GoogleAuthStopped.unavailable,
+        ),
+      );
+      final restore = learner.restoreSession();
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (context) => Scaffold(
+              body: TextButton(
+                onPressed: () => openConnectedLogin(context, learner),
+                child: const Text('Open Login'),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('Open Login'));
+      await tester.pumpAndSettle();
+      final fields = find.byType(TextField);
+      expect(fields, findsNWidgets(2));
+      expect(find.text('Welcome Back!'), findsOneWidget);
+      final google = find.byKey(const ValueKey('google-sign-in'));
+      expect(
+        tester.getTopLeft(google).dy,
+        greaterThan(tester.getBottomLeft(fields.last).dy),
+      );
+      expect(tester.widget<TextButton>(google).onPressed, isNull);
+      expect(find.text('Restoring your session…'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(find.widgetWithText(FilledButton, 'Sign in'))
+            .onPressed,
+        isNull,
+      );
+      readiness.complete(
+        (AccountsEndpoints.bootstrap.parse(
+                  status: 200,
+                  json: fixture.success(fixture.bootstrap),
+                )
+                as AccountsSuccess<BootstrapResponse>)
+            .data,
+      );
+      await tester.pumpAndSettle();
+      await restore;
+      expect(find.text('Open Login'), findsOneWidget);
+      expect(session.authorizationContext, isNotNull);
+      expect(
+        harness.accounts.calls,
+        isNot(contains(AccountsEndpoints.login.route)),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      learner.dispose();
+    },
+  );
+
+  testWidgets('production Login accepts typing while capability checks run', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(430, 900));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final harness = _Harness();
+    final session = FixtureSessionController(
+      repository: harness.accounts,
+      clock: () => harness.now,
+    );
+    final pending = Completer<BootstrapResponse?>();
+    final verified =
+        (AccountsEndpoints.bootstrap.parse(
+                  status: 200,
+                  json: fixture.success(fixture.bootstrap),
+                )
+                as AccountsSuccess<BootstrapResponse>)
+            .data;
+    var bootstrapChecks = 0;
+    var optionsChecks = 0;
+    harness.accounts.respond = (route, _, _) async {
+      expect(route, AccountsEndpoints.loginOptions.route);
+      return ++optionsChecks == 1
+          ? (status: 503, json: '{}')
+          : _success(fixture.loginOptions);
+    };
+    final learner = ConnectedLearner(
+      accounts: harness.accounts,
+      session: session,
+      productionAccounts: true,
+      bootstrap: () async => switch (++bootstrapChecks) {
+        1 => pending.future,
+        2 => null,
+        _ => verified,
+      },
+    );
+    addTearDown(learner.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(
+              onPressed: () => openConnectedLogin(context, learner),
+              child: const Text('Open Login'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('Open Login'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final fields = find.byType(TextField);
+    final signIn = find.widgetWithText(FilledButton, 'Sign in');
+    await tester.enterText(fields.first, fixture.fixtureIdentifier);
+    expect(find.text('Checking sign-in requirements...'), findsOneWidget);
+    expect(tester.widget<FilledButton>(signIn).onPressed, isNull);
+    expect(optionsChecks, 0);
+    pending.complete(null);
+    await tester.pumpAndSettle();
+    final checkAgain = find.text('Check again');
+    await tester.ensureVisible(checkAgain);
+    await tester.tap(checkAgain);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(signIn).onPressed, isNull);
+    expect(
+      tester.widget<TextField>(fields.first).controller!.text,
+      fixture.fixtureIdentifier,
+    );
+    await tester.tap(find.text('Retry sign-in options'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(signIn).onPressed, isNotNull);
+    expect(bootstrapChecks, 3);
+    expect(optionsChecks, 2);
+  });
+
   testWidgets('Android channel scopes credentials by environment and origin', (
     tester,
   ) async {
@@ -497,6 +775,8 @@ void main() {
               'expiresIn',
               'absoluteExpiry',
               'accessExpiry',
+              if ((jsonDecode(payload) as Map)['refreshPending'] == true)
+                'refreshPending',
             ]),
           );
           slots[slot] = payload;
@@ -521,6 +801,28 @@ void main() {
     expect(saved?.session.user.id, _pair.user.id);
     expect(saved?.session.accessToken, _pair.accessToken);
     expect(saved?.session.user.displayName, isEmpty);
+    await local.writeRefreshPending(_local, saved!);
+    expect((await local.readRefreshState(_local)).refreshPending, isTrue);
+    final accounts = _Accounts();
+    final restarted = FixtureSessionController(
+      repository: accounts,
+      clock: () => _pair.sessionExpiresAt.subtract(const Duration(seconds: 1)),
+      persistence: (storage: local, origin: _local),
+      coordinateProductionSession: true,
+    );
+    addTearDown(restarted.dispose);
+    await local.writeRefreshPending(_local, (
+      session: saved.session,
+      accessExpiresAt: _pair.sessionExpiresAt.subtract(
+        const Duration(minutes: 1),
+      ),
+    ));
+    await restarted.restore(authorize: _authorized);
+    expect(restarted.restorationPending, isTrue);
+    expect(restarted.authorizationContext, isNull);
+    expect(accounts.calls, isEmpty);
+    await local.write(_local, _pair, _pair.sessionExpiresAt);
+    expect((await local.readRefreshState(_local)).refreshPending, isFalse);
     await local.remove(_local);
     expect(await local.read(_local), isNull);
   });

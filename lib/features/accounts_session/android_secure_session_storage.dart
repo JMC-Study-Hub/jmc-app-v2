@@ -8,7 +8,7 @@ import 'secure_session_storage.dart';
 
 enum SecureSessionEnvironment { controlledLocal, remoteAuthenticated }
 
-final class AndroidSecureSessionStorage implements SecureSessionStorage {
+final class AndroidSecureSessionStorage implements RefreshAwareSessionStorage {
   const AndroidSecureSessionStorage(this.environment);
 
   final SecureSessionEnvironment environment;
@@ -27,12 +27,18 @@ final class AndroidSecureSessionStorage implements SecureSessionStorage {
   }
 
   @override
-  Future<StoredSession?> read(Uri apiOrigin) async {
+  Future<StoredSession?> read(Uri apiOrigin) async =>
+      (await readRefreshState(apiOrigin)).stored;
+
+  @override
+  Future<({StoredSession? stored, bool refreshPending})> readRefreshState(
+    Uri apiOrigin,
+  ) async {
     final payload = await _channel.invokeMethod<String>(
       'read',
       _scope(apiOrigin),
     );
-    if (payload == null) return null;
+    if (payload == null) return (stored: null, refreshPending: false);
     final decoded = jsonDecode(payload);
     if (decoded
         case {
@@ -53,20 +59,23 @@ final class AndroidSecureSessionStorage implements SecureSessionStorage {
             accessExpiry <= absoluteExpiry &&
             absoluteExpiry <= 8640000000000000) {
       return (
-        session: SessionPair(
-          accessToken: access,
-          refreshToken: refresh,
-          tokenType: SessionTokenType.bearer,
-          expiresIn: expiresIn,
-          sessionExpiresAt: DateTime.fromMillisecondsSinceEpoch(
-            absoluteExpiry,
+        refreshPending: decoded['refreshPending'] == true,
+        stored: (
+          session: SessionPair(
+            accessToken: access,
+            refreshToken: refresh,
+            tokenType: SessionTokenType.bearer,
+            expiresIn: expiresIn,
+            sessionExpiresAt: DateTime.fromMillisecondsSinceEpoch(
+              absoluteExpiry,
+              isUtc: true,
+            ),
+            user: AccountIdentity(id: id, displayName: ''),
+          ),
+          accessExpiresAt: DateTime.fromMillisecondsSinceEpoch(
+            accessExpiry,
             isUtc: true,
           ),
-          user: AccountIdentity(id: id, displayName: ''),
-        ),
-        accessExpiresAt: DateTime.fromMillisecondsSinceEpoch(
-          accessExpiry,
-          isUtc: true,
         ),
       );
     }
@@ -78,10 +87,26 @@ final class AndroidSecureSessionStorage implements SecureSessionStorage {
     Uri apiOrigin,
     SessionPair session,
     DateTime accessExpiresAt,
-  ) => _channel.invokeMethod<void>('write', {
+  ) => _write(apiOrigin, session, accessExpiresAt);
+
+  @override
+  Future<void> writeRefreshPending(Uri origin, StoredSession stored) => _write(
+    origin,
+    stored.session,
+    stored.accessExpiresAt,
+    refreshPending: true,
+  );
+
+  Future<void> _write(
+    Uri apiOrigin,
+    SessionPair session,
+    DateTime accessExpiresAt, {
+    bool refreshPending = false,
+  }) => _channel.invokeMethod<void>('write', {
     ..._scope(apiOrigin),
     'payload': jsonEncode({
       'version': 1,
+      if (refreshPending) 'refreshPending': true,
       'id': session.user.id,
       'access': session.accessToken,
       'refresh': session.refreshToken,

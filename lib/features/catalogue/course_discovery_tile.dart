@@ -12,12 +12,14 @@ class CourseDiscoveryTile extends StatelessWidget {
     required this.onTap,
     required this.showWebsiteInformation,
     this.vertical = false,
+    this.onTaxonomy,
   });
 
   final Course course;
   final VoidCallback onTap;
   final bool showWebsiteInformation;
   final bool vertical;
+  final ValueChanged<CourseTaxonomyFilter>? onTaxonomy;
 
   @override
   Widget build(BuildContext context) {
@@ -44,9 +46,26 @@ class CourseDiscoveryTile extends StatelessWidget {
                     Text(course.title, style: theme.textTheme.titleMedium),
                     if (course.categories.isNotEmpty) ...[
                       const SizedBox(height: 6),
-                      Text(
-                        course.categories.map((term) => term.name).join(' · '),
-                      ),
+                      if (onTaxonomy case final apply?)
+                        Wrap(
+                          spacing: 6,
+                          children: [
+                            for (final term in taxonomyChoices(
+                              course.categories,
+                              isTag: false,
+                            ))
+                              ActionChip(
+                                label: Text(term.name),
+                                onPressed: () => apply(term),
+                              ),
+                          ],
+                        )
+                      else
+                        Text(
+                          course.categories
+                              .map((term) => term.name)
+                              .join(' · '),
+                        ),
                     ],
                     if (course.rating case final rating?)
                       Text(courseRatingLabel(rating)),

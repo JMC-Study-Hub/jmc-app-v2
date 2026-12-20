@@ -3,6 +3,75 @@ import 'package:flutter/material.dart';
 
 const jmcLogoAsset = 'assets/brand/jmc-logo-on-navy.png';
 
+/// The official artwork on light surfaces, with only the wordmark recolored.
+class JmcLightLogo extends StatelessWidget {
+  const JmcLightLogo({super.key, required this.height});
+
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    const artwork = Image(
+      image: AssetImage(jmcLogoAsset),
+      fit: BoxFit.fill,
+      excludeFromSemantics: true,
+    );
+    return Semantics(
+      image: true,
+      label: 'JMC Study Hub',
+      child: SizedBox(
+        width: height * 483 / 262,
+        height: height,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            ClipPath(clipper: const _JmcLogoClip(blocks: true), child: artwork),
+            ClipPath(
+              clipper: const _JmcLogoClip(blocks: false),
+              child: const ColorFiltered(
+                colorFilter: ColorFilter.mode(Colors.black, BlendMode.srcIn),
+                child: artwork,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _JmcLogoClip extends CustomClipper<Path> {
+  const _JmcLogoClip({required this.blocks});
+  final bool blocks;
+
+  @override
+  Path getClip(Size size) {
+    // Coordinate boundaries of the three blocks in the 483 × 262 source.
+    final shape = Path()
+      ..addRect(
+        Rect.fromLTWH(0, 0, size.width * 115 / 483, size.height * 113 / 262),
+      )
+      ..addRect(
+        Rect.fromLTWH(
+          0,
+          size.height * 113 / 262,
+          size.width * 234 / 483,
+          size.height * 122 / 262,
+        ),
+      );
+    return blocks
+        ? shape
+        : Path.combine(
+            PathOperation.difference,
+            Path()..addRect(Offset.zero & size),
+            shape,
+          );
+  }
+
+  @override
+  bool shouldReclip(_JmcLogoClip oldClipper) => blocks != oldClipper.blocks;
+}
+
 class JmcTabHeader extends StatelessWidget implements PreferredSizeWidget {
   const JmcTabHeader({super.key, required this.destination, this.actions});
 

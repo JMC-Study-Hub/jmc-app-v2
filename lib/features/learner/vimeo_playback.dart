@@ -53,6 +53,14 @@ final class VimeoPlaybackTracker {
   double _lastEvent = -1;
   ({double time, double position})? _anchor;
 
+  void suspendPlayback() {
+    playbackRequested = false;
+    buffering = false;
+    _playing = false;
+    _seeking = false;
+    _anchor = null;
+  }
+
   bool accept(Object? event) {
     if (event is! Map || failed) return false;
     final type = event['type'];

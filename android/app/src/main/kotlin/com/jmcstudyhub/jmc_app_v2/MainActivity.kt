@@ -14,12 +14,19 @@ import java.io.File
 import java.net.URI
 
 class MainActivity : FlutterActivity() {
+    private var googleCredentials: GoogleCredentialBridge? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             // Flutter paints the complete brand on its own initialization screen.
             splashScreen.setOnExitAnimationListener { it.remove() }
         }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        googleCredentials?.onWindowFocusChanged(hasFocus)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -33,6 +40,12 @@ class MainActivity : FlutterActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        if (packageName == "com.jmcstudyhub.jmc_app_v2.local" ||
+            packageName == "com.jmcstudyhub.jmc_app_v2.authenticated" ||
+            packageName == richPilotPackage
+        ) {
+            googleCredentials = GoogleCredentialBridge(this, flutterEngine.dartExecutor.binaryMessenger)
+        }
         if (packageName == richPilotPackage) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/video_pilot")
@@ -55,6 +68,21 @@ class MainActivity : FlutterActivity() {
                     result.success(openPublicLink(call.arguments as? String))
                 }
             }
+        // Keep public links restricted. Local consent can open only the
+        // approved LocalWP origin in an external browser, with no headers.
+        if (packageName == "com.jmcstudyhub.jmc_app_v2.local") {
+            MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/local_legal")
+                .setMethodCallHandler { call, result ->
+                    if (call.method != "openLegal") {
+                        result.notImplemented()
+                    } else {
+                        val uri = (call.arguments as? String)?.let { runCatching { URI(it) }.getOrNull() }
+                        result.success(uri != null && uri.scheme == "https" &&
+                            uri.host == "jmc-dev.local" && uri.port in listOf(-1, 443) &&
+                            uri.rawUserInfo == null && uri.rawPath.length > 1 && openInBrowser(uri))
+                    }
+                }
+        }
         if (packageName.endsWith(".authenticated") || packageName == richPilotPackage) {
             MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "jmc/preview_legal")
                 .setMethodCallHandler { call, result ->
@@ -98,6 +126,12 @@ class MainActivity : FlutterActivity() {
             }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        googleCredentials?.close()
+        googleCredentials = null
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     private fun openPublicLink(value: String?): Boolean {
         val uri = value?.let { runCatching { URI(it) }.getOrNull() } ?: return false
         val host = uri.host ?: return false
@@ -106,6 +140,10 @@ class MainActivity : FlutterActivity() {
             uri.port !in listOf(-1, 443) || !host.matches(domain) ||
             listOf(".local", ".localhost", ".internal", ".test").any { host.endsWith(it) }
         ) return false
+        return openInBrowser(uri)
+    }
+
+    private fun openInBrowser(uri: URI): Boolean {
         return try {
             startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(uri.toASCIIString()))
                 .addCategory(Intent.CATEGORY_BROWSABLE))

@@ -122,6 +122,7 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
     listenable: _controller,
     builder: (context, _) {
       final next = _controller.nextLessonId;
+      final review = next == null && _controller.progress?.percent == 100;
       final ready =
           !_navigating && !_controller.busy && _controller.sameAccount;
       final curriculumButton = OutlinedButton(
@@ -137,8 +138,16 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
           widget.enrolledCard ? 'View Curriculum' : 'Open curriculum',
         ),
       );
-      final continueButton = FilledButton(
-        onPressed: ready && next != null
+      final continueButton = FilledButton.icon(
+        icon: Icon(review ? Icons.menu_book_outlined : Icons.play_arrow),
+        onPressed: ready && review
+            ? () => _open(
+                (controller) => _LocalCurriculum(
+                  courseTitle: widget.courseTitle,
+                  controller: controller,
+                ),
+              )
+            : ready && next != null
             ? () => _open(
                 (controller) => _LocalReading(
                   controller: controller,
@@ -148,18 +157,24 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
                 opensLesson: true,
               )
             : null,
-        child: const Text('Continue Learning'),
+        label: Text(review ? 'Review curriculum' : 'Continue Learning'),
       );
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            if (_controller.progress case final progress?)
-              if (widget.enrolledCard)
-                _EnrolledCourseProgress(progress: progress)
-              else
-                Text(_progressLabel(progress)),
+            if (_controller.progress case final progress?) ...[
+              _EnrolledCourseProgress(progress: progress),
+              if (_controller.completion?.completed == true)
+                const Text(
+                  'Course complete. Your completion has been recorded.',
+                )
+              else if (review)
+                const Text(
+                  'Learning items completed. Course completion is recorded separately.',
+                ),
+            ],
             if (_controller.busy && _controller.curriculum == null)
               const LinearProgressIndicator(
                 semanticsLabel: 'Checking learning progress',
@@ -178,7 +193,7 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
                 children: [
                   const SizedBox(height: 12),
                   continueButton,
-                  if (!widget.resumeOnly) ...[
+                  if (!widget.resumeOnly && !review) ...[
                     const SizedBox(height: 8),
                     curriculumButton,
                   ],
@@ -188,7 +203,7 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
               Wrap(
                 spacing: 8,
                 children: [
-                  if (!widget.resumeOnly) curriculumButton,
+                  if (!widget.resumeOnly && !review) curriculumButton,
                   continueButton,
                 ],
               ),
@@ -352,12 +367,60 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
     _open(_LocalReading(controller: controller, lessonId: id, resume: resume)),
   );
 
+  LocalQuizRepository Function(int)? get _academicQuiz =>
+      switch (controller.repository) {
+        LocalLearningRepository(:final academicQuizFor) => academicQuizFor,
+        _ => null,
+      };
+
+  Future<void> _openAcademicQuiz(int id) async {
+    final quiz = _academicQuiz?.call(id);
+    if (quiz == null) return;
+    try {
+      await _open(
+        Scaffold(
+          appBar: AppBar(title: const Text('Quiz overview')),
+          body: SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.all(16),
+              children: [
+                LocalQuizOverview(
+                  repository: quiz,
+                  drafts: AndroidQuizDraftStore(
+                    student: academicPhysicalActorId,
+                    quiz: id,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    } finally {
+      quiz.dispose();
+    }
+    if (mounted) await _refresh();
+  }
+
+  bool _canOpenAcademicQuiz(CurriculumItem item) =>
+      _academicQuiz != null &&
+      item.type == CourseItemType.quiz &&
+      item.accessible &&
+      item.mobileAvailable;
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
     builder: (context, _) {
       final ready = !_navigating && !controller.busy && controller.sameAccount;
       final next = controller.nextLessonId;
+      final curriculum = controller.curriculum;
+      final nextQuiz = curriculum?.curriculum.items
+          .where(
+            (item) =>
+                item.id == curriculum.nextItemId && _canOpenAcademicQuiz(item),
+          )
+          .firstOrNull;
       return _CurriculumLayout(
         courseTitle: widget.courseTitle,
         data: null,
@@ -365,9 +428,12 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         sessionBound: true,
         localCurriculum: controller.curriculum,
         showNativeProgress: controller.repository.canReadProgress,
-        loading: controller.busy && controller.curriculum == null,
+        loading:
+            controller.busy &&
+            controller.curriculum == null &&
+            controller.session.accessRecoveryMessage == null,
         message: controller.sameAccount
-            ? controller.notice
+            ? controller.session.accessRecoveryMessage ?? controller.notice
             : 'Sign in again and reopen the curriculum.',
         courseCompleted: controller.completion?.completed == true,
         courseCompletionIssue: controller.completionIssue,
@@ -402,10 +468,21 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
             (false, false) => null,
           };
         },
-        lessonAction: (item) => ready && controller.canOpenLesson(item.id)
-            ? () => _read(item.id)
+        lessonAction: (item) {
+          if (!ready) return null;
+          if (_canOpenAcademicQuiz(item))
+            return () => _openAcademicQuiz(item.id);
+          return controller.canOpenLesson(item.id)
+              ? () => _read(item.id)
+              : null;
+        },
+        resume: !ready
+            ? null
+            : nextQuiz != null
+            ? () => _openAcademicQuiz(nextQuiz.id)
+            : next != null
+            ? () => _read(next, resume: true)
             : null,
-        resume: ready && next != null ? () => _read(next, resume: true) : null,
         openProgress: ready
             ? () => _open(
                 _LocalProgress(
@@ -513,7 +590,13 @@ class _LessonPageState extends State<_LessonPage> {
                 if (controller.sameAccount)
                   IconButton(
                     tooltip: 'Refresh lesson access',
-                    onPressed: controller.busy ? null : _refreshAccess,
+                    onPressed:
+                        controller.busy ||
+                            controller.session.foregroundChecking ||
+                            controller.session.coordinating ||
+                            controller.session.refreshUncertain
+                        ? null
+                        : _refreshAccess,
                     icon: const Icon(Icons.refresh),
                   ),
               ],
@@ -524,21 +607,32 @@ class _LessonPageState extends State<_LessonPage> {
                   ? const LinearProgressIndicator(
                       semanticsLabel: 'Loading reading lesson',
                     )
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          controller.notice ??
-                              (controller.sameAccount
-                                  ? 'Lesson access could not be verified.'
-                                  : 'Sign in again and reopen the lesson.'),
-                        ),
-                        if (controller.sameAccount)
-                          OutlinedButton(
-                            onPressed: _refreshAccess,
-                            child: const Text('Retry lesson'),
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 460),
+                        child: SingleChildScrollView(
+                          child: StatusPanel(
+                            icon: Icons.menu_book_outlined,
+                            title: 'Lesson access',
+                            message:
+                                controller.session.accessRecoveryMessage ??
+                                controller.notice ??
+                                (controller.sameAccount
+                                    ? 'Lesson access could not be verified. Try again.'
+                                    : 'Sign in again and reopen the lesson.'),
+                            action:
+                                controller.sameAccount &&
+                                    !controller.session.coordinating &&
+                                    !controller.session.foregroundChecking &&
+                                    !controller.session.refreshUncertain
+                                ? FilledButton(
+                                    onPressed: _refreshAccess,
+                                    child: const Text('Retry lesson'),
+                                  )
+                                : null,
                           ),
-                      ],
+                        ),
+                      ),
                     ),
             ),
           ),
@@ -579,6 +673,12 @@ class _LessonPageState extends State<_LessonPage> {
       );
     }
     if (rich != null) {
+      if (_readingScroll case final detached?
+          when !detached.hasClients &&
+              detached.initialScrollOffset != controller.readingOffset) {
+        detached.dispose();
+        _readingScroll = null;
+      }
       _readingScroll ??=
           ScrollController(initialScrollOffset: controller.readingOffset)
             ..addListener(
@@ -670,7 +770,7 @@ class _LessonPageState extends State<_LessonPage> {
               : 'video.grant_unavailable',
           status: response?.status,
         );
-        return response is AccountsSuccess<VideoGrant> ? response.data : null;
+        return response;
       },
       authorized: authorized,
       changes: controller,
@@ -731,7 +831,8 @@ class _LocalProgressState extends State<_LocalProgress> {
               controller.repository.controlledLocal ||
               controller.repository.canSubmitCourse,
           fixtureMessage: controller.sameAccount
-              ? controller.completionIssue
+              ? controller.session.accessRecoveryMessage ??
+                    controller.completionIssue
               : 'Sign in again and reopen learning progress.',
           completionAction: controller.canCompleteCourse
               ? controller.completeCourse

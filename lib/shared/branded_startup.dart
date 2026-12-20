@@ -6,12 +6,7 @@ import 'jmc_logo.dart';
 import 'jmc_theme.dart';
 
 class BrandedStartup extends StatelessWidget {
-  const BrandedStartup({super.key, required this.onLogoPainted});
-
-  final VoidCallback onLogoPainted;
-
-  void _completeFrame() =>
-      WidgetsBinding.instance.addPostFrameCallback((_) => onLogoPainted());
+  const BrandedStartup({super.key});
 
   @override
   Widget build(BuildContext context) => AnnotatedRegion<SystemUiOverlayStyle>(
@@ -37,14 +32,7 @@ class BrandedStartup extends StatelessWidget {
                         jmcLogoAsset,
                         width: constraints.maxWidth.clamp(0, 280).toDouble(),
                         semanticLabel: 'JMC Study Hub',
-                        frameBuilder: (_, child, frame, _) {
-                          if (frame != null) _completeFrame();
-                          return child;
-                        },
-                        errorBuilder: (_, _, _) {
-                          _completeFrame();
-                          return const SizedBox.shrink();
-                        },
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
                       ),
                       const SizedBox(height: 24),
                       Text(

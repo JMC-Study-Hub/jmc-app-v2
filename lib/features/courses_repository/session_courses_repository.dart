@@ -12,6 +12,7 @@ import '../courses_contract/course_fixture_adapter.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_contract/video_grant.dart';
+import 'academic_write_gate.dart';
 
 /// Sends typed requests through the caller's scoped transport and session.
 final class SessionCoursesRepository extends ChangeNotifier {
@@ -47,6 +48,9 @@ final class SessionCoursesRepository extends ChangeNotifier {
   static const _retention = Duration(minutes: 2);
   ({int scope, int revision})? _authorization;
   final _pages =
+      <int, ({AccountsSuccess<LearningResponse> result, DateTime at})>{};
+  ({int scope, int revision})? _foregroundContext;
+  final _foregroundPages =
       <int, ({AccountsSuccess<LearningResponse> result, DateTime at})>{};
   final _learningFlights =
       <
@@ -107,10 +111,15 @@ final class SessionCoursesRepository extends ChangeNotifier {
     notifyListeners();
   }
 
-  bool hasRetainedEnrollment(int id) => _pages.keys.any(
-    (page) =>
-        cachedLearning(page)?.items.any((course) => course.id == id) == true,
-  );
+  bool hasRetainedEnrollment(int id) => retainedEnrollmentPage(id) != null;
+
+  int? retainedEnrollmentPage(int id) => _pages.keys
+      .where(
+        (page) =>
+            cachedLearning(page)?.items.any((course) => course.id == id) ==
+            true,
+      )
+      .firstOrNull;
 
   AccountsSuccess<LearningResponse>? _cached(int page, Duration? limit) {
     if (!_learningAllowed ||
@@ -280,18 +289,74 @@ final class SessionCoursesRepository extends ChangeNotifier {
     return flight;
   }
 
+  String? _recoveryMessage;
+
   void _sessionChanged() {
     final authorization = session.authorizationContext;
-    if (_authorization == authorization) return;
+    final prior = _authorization;
+    final recoveryMessage = session.accessRecoveryMessage;
+    final recoveryChanged = _recoveryMessage != recoveryMessage;
+    _recoveryMessage = recoveryMessage;
+    if (prior == authorization) {
+      if (_foregroundContext case final pending?
+          when session.accountScope != pending.scope ||
+              session.authorizationRevision != pending.revision) {
+        _foregroundContext = null;
+        _foregroundPages.clear();
+      }
+      if (recoveryChanged && !_disposed) notifyListeners();
+      return;
+    }
     _authorization = authorization;
     _nativeCurricula.clear();
-    invalidateLearning();
+    final held = Map.of(_foregroundPages);
+    final resume = _foregroundContext;
+    final suspend =
+        productionRichReading &&
+        session.coordinateProductionSession &&
+        authorization == null &&
+        prior != null &&
+        session.foregroundChecking &&
+        !session.accessTokenExpired &&
+        session.accountScope == prior.scope;
+    // Keep only the listing for possible reuse. Access and curriculum are
+    // invalidated immediately and every protected read still rechecks access.
+    final toHold = suspend ? Map.of(_pages) : null;
+    invalidateLearning(notify: false);
+    if (suspend) {
+      _foregroundContext = (
+        scope: prior.scope,
+        revision: session.authorizationRevision,
+      );
+      _foregroundPages.addAll(toHold!);
+    } else if (authorization != null &&
+        authorization == resume &&
+        _learningAllowed) {
+      final now = _clock();
+      for (final entry in held.entries) {
+        final age = now.difference(entry.value.at);
+        if (age.isNegative || age >= learningFreshness) continue;
+        _pages[entry.key] = entry.value;
+        onLearningPage?.call(
+          authorization.scope,
+          entry.key,
+          entry.value.result.data,
+        );
+      }
+      if (_pages.isNotEmpty)
+        debugPrint(
+          'JMC_SESSION foreground enrolment_cache=reused revision=${authorization.revision}',
+        );
+    }
+    if (!_disposed) notifyListeners();
   }
 
-  void invalidateLearning() {
+  void invalidateLearning({bool notify = true}) {
+    _foregroundContext = null;
+    _foregroundPages.clear();
     _pages.clear();
     onLearningInvalidated?.call();
-    if (!_disposed) notifyListeners();
+    if (notify && !_disposed) notifyListeners();
   }
 
   @override
@@ -305,7 +370,10 @@ final class SessionCoursesRepository extends ChangeNotifier {
     super.dispose();
   }
 
-  Future<AccountsResult<T>?> submitCompletion<T>(CoursesRequest<T> request) {
+  Future<AccountsResult<T>?> submitCompletion<T>(
+    CoursesRequest<T> request, {
+    bool Function()? academicEligible,
+  }) {
     if (request.operation != CoursesOperation.completeLesson &&
         request.operation != CoursesOperation.completeCourse) {
       throw ArgumentError('Expected a completion operation.');
@@ -315,7 +383,18 @@ final class SessionCoursesRepository extends ChangeNotifier {
         session.authorizationContext == null)
       return Future.value(null);
     return session.writeWithSession(
-      (token) => _read(request, token),
+      (token) => academicEligible == null
+          ? _read(request, token)
+          : withAcademicWriteAuthorization(
+              session: session,
+              request: _request,
+              bearer: token,
+              resourceId: request.lessonId!,
+              lesson: true,
+              nativeEligible: academicEligible,
+              stillCurrent: () => !_disposed,
+              dispatch: () => _read(request, token),
+            ),
       reportDependencyFailure:
           request.operation != CoursesOperation.completeLesson,
     );
@@ -324,21 +403,35 @@ final class SessionCoursesRepository extends ChangeNotifier {
   Uri videoPlayerPage(int lessonId) =>
       CoursesRequests.videoPlayerPage(Uri.parse(origin.origin), lessonId);
 
-  Future<AccountsResult<VideoGrant>?> issueVideoGrant(int lessonId) {
+  Future<AccountsResult<VideoGrant>?> issueVideoGrant(int lessonId) async {
     if (_disposed ||
         accountOutsideLearningScope ||
         session.authorizationContext == null) {
-      return Future.value(null);
+      return null;
     }
-    final request = CoursesRequests.issueVideoGrant(
-      Uri.parse(origin.origin),
-      lessonId,
-      _clock(),
-    );
-    return session.writeWithSession(
-      (token) => _read(request, token),
+    final authorization = session.authorizationContext;
+    final result = await session.writeWithSession(
+      (token) => authorization == session.authorizationContext
+          ? _read(
+              CoursesRequests.issueVideoGrant(
+                Uri.parse(origin.origin),
+                lessonId,
+                _clock(),
+              ),
+              token,
+            )
+          : Future.value(null),
       reportDependencyFailure: false,
+      evaluateAuthenticationFailure: !productionRichReading,
     );
+    if (productionRichReading &&
+        result?.status == 401 &&
+        authorization == session.authorizationContext) {
+      // Verify identity separately. A grant POST is never replayed.
+      session.suspendAuthorization();
+      await session.currentUser();
+    }
+    return result;
   }
 
   Future<AccountsResult<T>> _read<T>(
@@ -369,6 +462,26 @@ final class SessionCoursesRepository extends ChangeNotifier {
               onResponse: onResponse,
             ));
       status = response.status;
+      if (productionRichReading &&
+          imageKey == null &&
+          (request.operation == CoursesOperation.protectedLesson ||
+              request.operation == CoursesOperation.videoGrant)) {
+        final envelope = AccountsEndpoints.me.parseDecoded(
+          status: status,
+          payload: response.payload,
+        );
+        String? code;
+        if (envelope is AccountsApiFailure<CurrentUserResponse>) {
+          code = envelope.wireCode == 'CONTENT_LOCKED'
+              ? 'CONTENT_LOCKED'
+              : envelope.code?.wireName;
+        }
+        debugPrint(
+          'JMC_SESSION ${request.operation.name} generation=${session.sessionGeneration} '
+          'revision=${session.authorizationRevision} '
+          'status=$status code=$code request_id=${safeSessionRequestId(envelope.requestId)}',
+        );
+      }
       if (status == HttpStatus.ok) {
         return courseSessionResult(
           request.parseDecoded(status, response.payload),
@@ -423,7 +536,7 @@ AccountsApiFailure<T> _failure<T>(
   code: switch ((status, wireCode)) {
     (401, 'TOKEN_EXPIRED') => AccountsErrorCode.tokenExpired,
     (401, 'SESSION_REVOKED') => AccountsErrorCode.sessionRevoked,
-    (401, _) => AccountsErrorCode.authRequired,
+    (401, 'AUTH_REQUIRED') => AccountsErrorCode.authRequired,
     (503, _) => AccountsErrorCode.dependencyUnavailable,
     _ => null,
   },

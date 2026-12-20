@@ -55,14 +55,18 @@ final class _RepositoryProbe implements AccountsRepository {
 }
 
 final class _Harness {
-  _Harness({bool nativeRegistration = false}) {
+  _Harness({bool nativeRegistration = false, bool production = false}) {
     probe = _RepositoryProbe(
       FixtureAccountsRepository(
         clock: () => now,
         nativeRegistration: nativeRegistration,
       ),
     );
-    controller = FixtureSessionController(repository: probe, clock: () => now);
+    controller = FixtureSessionController(
+      repository: probe,
+      clock: () => now,
+      coordinateProductionSession: production,
+    );
   }
 
   DateTime now = fixture.fixtureClock;
@@ -99,6 +103,80 @@ void main() {
     probe = harness.probe;
   });
   tearDown(() => controller.dispose());
+
+  test(
+    'production waits for rotation and retries a stale revoked GET once',
+    () async {
+      final h = _Harness(production: true);
+      addTearDown(h.controller.dispose);
+      await h.login();
+      final oldRead = _Gate();
+      final rotation = _Gate();
+      final tokens = <String>[];
+      Future<AccountsResult<bool>> read(String token) async {
+        tokens.add(token);
+        if (tokens.length == 1) {
+          await oldRead.pause();
+          final error =
+              AccountsEndpoints.logout.parse(
+                    status: 401,
+                    json: fixture.jmcError('SESSION_REVOKED'),
+                  )
+                  as AccountsApiFailure<LogoutResponse>;
+          return AccountsApiFailure(
+            error.status,
+            error.requestId,
+            envelope: error.envelope,
+            code: error.code,
+            wireCode: error.wireCode,
+            message: error.message,
+          );
+        }
+        return AccountsSuccess(200, 'fixture', true);
+      }
+
+      final stale = h.controller.readWithSession(read);
+      await oldRead.arrived.future;
+      h.advance(901);
+      h.probe.holdReply[AccountsEndpoints.refresh] = rotation;
+      final dependent = h.controller.readWithSession(read);
+      await rotation.arrived.future;
+      final waiting = h.controller.readWithSession(read);
+      oldRead.release.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(tokens, hasLength(1));
+      rotation.release.complete();
+      expect(
+        await Future.wait([stale, dependent, waiting]),
+        everyElement(isA<AccountsSuccess<bool>>()),
+      );
+      expect(tokens.skip(1).toSet(), hasLength(1));
+      expect(tokens.last, isNot(tokens.first));
+      expect(h.probe.count(AccountsEndpoints.refresh), 1);
+    },
+  );
+
+  test(
+    'production uncertain refresh blocks dependent reads and is not replayed',
+    () async {
+      final h = _Harness(production: true);
+      addTearDown(h.controller.dispose);
+      await h.login();
+      h.advance(901);
+      h.probe.offline.add(AccountsEndpoints.refresh);
+      for (var i = 0; i < 2; i++) {
+        expect(
+          await h.controller.readWithSession<bool>(
+            (_) async => fail('An expired token must not be sent'),
+          ),
+          isNull,
+        );
+      }
+      expect(h.controller.refreshUncertain, isTrue);
+      expect(h.controller.authorizationContext, isNull);
+      expect(h.probe.count(AccountsEndpoints.refresh), 1);
+    },
+  );
 
   test(
     'Starts guest and establishes only minimal identity after login',

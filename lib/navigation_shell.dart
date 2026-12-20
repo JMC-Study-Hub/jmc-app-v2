@@ -32,6 +32,7 @@ import 'features/learner/learner_presentation.dart';
 import 'features/learner/order_history_page.dart';
 import 'features/notifications/notification_page.dart';
 import 'features/quiz/local_quiz_overview.dart';
+import 'features/mock_tests/mock_test_pages.dart';
 import 'features/student_resources/articles_page.dart';
 import 'features/student_resources/article_repository.dart';
 import 'features/student_resources/certificates_page.dart';
@@ -76,6 +77,7 @@ class NavigationShell extends StatefulWidget {
     Key key,
     FixtureAuthFlow? authFixture,
     CoursesRepository? accessRepository,
+    ValueChanged<CourseTaxonomyFilter> onTaxonomy,
   )
   buildCatalogue;
   final bool fixtureMode;
@@ -112,7 +114,7 @@ class _NavigationShellState extends State<NavigationShell>
   CoursesRepository? _accessRepository;
   int _signOutAttempt = 0;
   bool _loginOpen = false;
-  bool _needsForegroundVerification = false;
+  DateTime? _backgroundedAt;
   String? _signOutNotice;
 
   @override
@@ -121,7 +123,9 @@ class _NavigationShellState extends State<NavigationShell>
     if (widget.connectedLearner != null ||
         widget.savedCatalogue is ConnectedGuestCatalogueRepository)
       WidgetsBinding.instance.addObserver(this);
-    widget.connectedLearner?.restoreSession().ignore();
+    final learner = widget.connectedLearner;
+    if (learner?.productionAccounts == true) learner!.bootstrap().ignore();
+    learner?.restoreSession().ignore();
     widget.dynamicCatalogue?.restore();
     final savedCatalogue = widget.savedCatalogue;
     if (savedCatalogue is ConnectedGuestCatalogueRepository) {
@@ -152,12 +156,24 @@ class _NavigationShellState extends State<NavigationShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
-      _needsForegroundVerification = true;
+      _backgroundedAt ??= DateTime.now();
     }
     if (state == AppLifecycleState.resumed) {
-      if (_needsForegroundVerification) {
-        _needsForegroundVerification = false;
-        widget.connectedLearner?.revalidateOnResume().ignore();
+      if (_backgroundedAt != null) {
+        final learner = widget.connectedLearner;
+        final started = _backgroundedAt;
+        _backgroundedAt = null;
+        if (learner?.productionAccounts == true && started != null) {
+          final now = DateTime.now();
+          final session = learner!.session;
+          debugPrint(
+            'JMC_SESSION resume time=${now.toUtc().toIso8601String()} '
+            'background_ms=${now.difference(started).inMilliseconds} '
+            'generation=${session.sessionGeneration} '
+            'revision=${session.authorizationRevision} expired=${session.accessTokenExpired}',
+          );
+        }
+        learner?.revalidateOnResume().ignore();
       }
       if (widget.savedCatalogue
           case final ConnectedGuestCatalogueRepository catalogue) {
@@ -239,12 +255,18 @@ class _NavigationShellState extends State<NavigationShell>
     if (learner == null) {
       _openRegistration();
     } else {
-      _openPage(
-        ConnectedLifecyclePage(
-          learner: learner,
-          operation: AccountLifecycle.registration,
-        ),
-      );
+      Navigator.of(context)
+          .push<bool>(
+            MaterialPageRoute<bool>(
+              builder: (_) => ConnectedLifecyclePage(
+                learner: learner,
+                operation: AccountLifecycle.registration,
+              ),
+            ),
+          )
+          .then((signIn) {
+            if (mounted && signIn == true) _openGuestSignIn();
+          });
     }
   }
 
@@ -392,6 +414,7 @@ class _NavigationShellState extends State<NavigationShell>
       _catalogueKey,
       _authFixture,
       widget.courseAccessScenario == null ? null : _accessRepository,
+      (filter) => _openCourses((page) => page.showTaxonomy(filter)),
     );
     final dynamicCatalogue = widget.dynamicCatalogue;
     final access = widget.courseAccessScenario == null
@@ -470,6 +493,7 @@ class _NavigationShellState extends State<NavigationShell>
 
     Widget home(CourseCatalogue? snapshot, {Widget? status}) => HomePage(
       presentation: learningPresentation,
+      restoringSession: connected?.session.restoring == true,
       onSignIn: connected != null && connected.session.accountScope == null
           ? _openLogin
           : null,
@@ -506,7 +530,7 @@ class _NavigationShellState extends State<NavigationShell>
       onBrowse: () => _select(_Destination.courses),
       onSearch: () => _openCourses((page) => page.focusSearch()),
       onCategory: (category) =>
-          _openCourses((page) => page.showCategory(category)),
+          _openCourses((page) => page.showTaxonomy(category)),
       onLearning: () => _select(_Destination.myLearning),
       onTests: () => _select(_Destination.tests),
       onCourse: (course) => catalogue.openDetails(context, course),
@@ -648,7 +672,13 @@ class _NavigationShellState extends State<NavigationShell>
                           _selected == _Destination.tests
                               ? LocalQuizOverview(repository: quiz)
                               : const SizedBox.shrink(),
-                        _ => const _TestsComingSoon(),
+                        _ => switch (connected?.mockTests) {
+                          final repository? when repository.available =>
+                            _selected == _Destination.tests
+                                ? MockTestCatalogue(repository: repository)
+                                : const SizedBox.shrink(),
+                          _ => const _TestsComingSoon(),
+                        },
                       },
                     ),
                     _Destination.myLearning => _LandingPage(
@@ -682,7 +712,17 @@ class _NavigationShellState extends State<NavigationShell>
                                 trailing: const Icon(Icons.chevron_right),
                                 onTap: () => _openCertificates(fixtureSession),
                               ),
-                            if (connectedCourses?.accountOutsideLearningScope ==
+                            if (connected?.localQuiz case final quiz?
+                                when (quiz.attemptRoutesEnabled ||
+                                        quiz.fullCurriculum) &&
+                                    quiz.isApprovedStudent &&
+                                    authorization != null)
+                              LocalQuizLearningCard(
+                                key: ValueKey(authorization),
+                                repository: quiz,
+                              )
+                            else if (connectedCourses
+                                    ?.accountOutsideLearningScope ==
                                 true)
                               const Text(
                                 'My Learning is unavailable for this LocalWP account.',
@@ -779,6 +819,8 @@ class _NavigationShellState extends State<NavigationShell>
                           AccountContent(
                             presentation: accountPresentation,
                             fixtureSession: session,
+                            accessRecoveryMessage:
+                                connected?.session.accessRecoveryMessage,
                             identityVerified:
                                 connected == null ||
                                 connected.session.authorizationContext != null,

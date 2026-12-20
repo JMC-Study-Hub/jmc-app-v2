@@ -26,6 +26,7 @@ final class DebugLocalHttpsTransport {
     Set<String> authorizedPaths = const {},
     Set<DebugLocalRoute> authorizedRoutes = const {},
     bool richReadingEnabled = false,
+    bool Function(DebugLocalRoute)? dynamicRoute,
   }) {
     if (!kDebugMode) {
       throw UnsupportedError('Controlled local HTTPS requires a debug build.');
@@ -38,6 +39,7 @@ final class DebugLocalHttpsTransport {
           (path: path, method: 'GET', query: null, bearer: false, body: false),
       }),
       richReadingEnabled,
+      dynamicRoute,
     );
   }
 
@@ -45,11 +47,13 @@ final class DebugLocalHttpsTransport {
     this._certificate,
     this._paths,
     this._richReadingEnabled,
+    this._dynamicRoute,
   );
 
   final Uint8List _certificate;
   final Set<DebugLocalRoute> _paths;
   final bool _richReadingEnabled;
+  final bool Function(DebugLocalRoute)? _dynamicRoute;
   static const _timeout = Duration(seconds: 8);
   late final _context = _isolatedTrust();
   late final _json = JsonClient(connectionFactory: _connectHttp);
@@ -93,14 +97,35 @@ final class DebugLocalHttpsTransport {
     String? bearer,
     void Function(int status, Duration elapsed)? onResponse,
   }) {
-    _checkRequest(method, uri, body: body, bearer: bearer);
+    _checkRequest(method, uri, hasBody: body != null, bearer: bearer);
     return _json.requestResponse(
       method,
       uri,
+      successStatus:
+          method == 'POST' &&
+              const {
+                '/wp-json/jmc-mobile/v1/auth/register',
+                '/wp-json/jmc-mobile/v1/auth/google/register',
+              }.contains(uri.path)
+          ? HttpStatus.created
+          : HttpStatus.ok,
       body: body,
       bearer: bearer,
       onResponse: onResponse,
     );
+  }
+
+  Future<JsonResponse> postExactJsonResponse(
+    Uri uri, {
+    required String exactBody,
+    required String bearer,
+  }) {
+    _checkRequest('POST', uri, hasBody: true, bearer: bearer);
+    final bytes = utf8.encode(exactBody);
+    if (bytes.isEmpty || bytes.length > 65536) {
+      throw ArgumentError('Invalid controlled JSON body length.');
+    }
+    return _json.postExactJsonResponse(uri, bytes: bytes, bearer: bearer);
   }
 
   Future<JsonResponse> getProtectedReading(
@@ -130,7 +155,7 @@ final class DebugLocalHttpsTransport {
   void _checkRequest(
     String method,
     Uri uri, {
-    Map<String, Object?>? body,
+    bool hasBody = false,
     String? bearer,
   }) {
     if (uri.scheme != 'https' ||
@@ -139,13 +164,21 @@ final class DebugLocalHttpsTransport {
         uri.authority.contains('@') ||
         uri.hasFragment ||
         (bearer != null && !RegExp(r'^[a-f0-9]{64}$').hasMatch(bearer)) ||
-        !_paths.any(
-          (route) =>
-              _matchesUri(route, uri) &&
-              route.method == method &&
-              route.bearer == (bearer != null) &&
-              route.body == (body != null),
-        )) {
+        !(_paths.any(
+              (route) =>
+                  _matchesUri(route, uri) &&
+                  route.method == method &&
+                  route.bearer == (bearer != null) &&
+                  route.body == hasBody,
+            ) ||
+            _dynamicRoute?.call((
+                  path: uri.path,
+                  method: method,
+                  query: uri.hasQuery ? uri.query : null,
+                  bearer: bearer != null,
+                  body: hasBody,
+                )) ==
+                true)) {
       throw ArgumentError(
         'URL is outside the controlled local HTTPS allowlist.',
       );
@@ -157,7 +190,36 @@ final class DebugLocalHttpsTransport {
     String? proxyHost,
     int? proxyPort,
   ) {
-    if (!_paths.any((route) => _matchesUri(route, uri))) {
+    if (!_paths.any((route) => _matchesUri(route, uri)) &&
+        !['GET', 'POST'].any(
+          (method) =>
+              _dynamicRoute?.call((
+                    path: uri.path,
+                    method: method,
+                    query: uri.hasQuery ? uri.query : null,
+                    bearer: true,
+                    body: method == 'POST',
+                  )) ==
+                  true ||
+              (method == 'POST' &&
+                  _dynamicRoute?.call((
+                        path: uri.path,
+                        method: 'POST',
+                        query: uri.hasQuery ? uri.query : null,
+                        bearer: true,
+                        body: false,
+                      )) ==
+                      true) ||
+              (method == 'GET' &&
+                  _dynamicRoute?.call((
+                        path: uri.path,
+                        method: 'GET',
+                        query: uri.hasQuery ? uri.query : null,
+                        bearer: false,
+                        body: false,
+                      )) ==
+                      true),
+        )) {
       throw ArgumentError(
         'URL is outside the controlled local HTTPS allowlist.',
       );

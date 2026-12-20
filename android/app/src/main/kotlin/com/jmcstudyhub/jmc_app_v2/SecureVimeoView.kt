@@ -86,6 +86,8 @@ private class SecureVimeoView(
     private var closed = false
     @Volatile private var redemptionStarted = false
     private var pollingStarted = false
+    private var pollInFlight = false
+    private var playbackPaused = false
     private val allowedPost = AtomicBoolean()
     private val sawCaptionRequest = AtomicBoolean()
     private val sawMediaRequest = AtomicBoolean()
@@ -117,6 +119,9 @@ private class SecureVimeoView(
                     }
                 }
                 "exitFullscreen" -> hideFullscreen()
+                "pausePlayback" -> pausePlayback()
+                "resumePlayback" -> resumePlayback()
+                "seekPlayback" -> seekPlayback(call.arguments as? Double)
                 "playbackStalled" -> {
                     trace("playback_progress_timeout")
                     dispose()
@@ -347,9 +352,13 @@ private class SecureVimeoView(
     private fun pollSdk() {
         val player = webView ?: return
         val config = policy ?: return
-        if (closed || player.url != config.page) return fail("unexpected_poll_page")
+        if (closed || playbackPaused || pollInFlight) return
+        if (player.url != config.page) return fail("unexpected_poll_page")
+        pollInFlight = true
         player.evaluateJavascript(config.sdkPoll) { raw ->
+            pollInFlight = false
             if (closed || webView !== player) return@evaluateJavascript
+            if (playbackPaused) return@evaluateJavascript
             if (player.url != config.page || raw == null || raw.length > 8192) {
                 fail("invalid_sdk_result")
                 return@evaluateJavascript
@@ -428,14 +437,50 @@ private class SecureVimeoView(
         }
     }
 
-    private fun hideFullscreen() {
+    private fun pausePlayback() {
+        if (closed || playbackPaused) return
+        val player = webView ?: return
+        val config = policy ?: return
+        if (!ready || player.url != config.page) return fail("pause_unavailable")
+        playbackPaused = true
+        handler.removeCallbacks(poll)
+        // WebView.onPause alone does not guarantee pausing embedded media.
+        player.evaluateJavascript(
+            "window.__jmcVimeoSdkEvents?.pause?.() === true"
+        ) { result ->
+            if (!closed && webView === player && result != "true") fail("pause_unavailable")
+        }
+        player.onPause()
+        trace("playback_paused")
+    }
+
+    private fun resumePlayback() {
+        if (closed || !playbackPaused) return
+        val player = webView ?: return
+        playbackPaused = false
+        player.onResume()
+        // Keep the existing Vimeo instance and position. Playback can resume
+        // through the original controls without another grant or autoplay.
+        if (!pollInFlight) handler.post(poll)
+        trace("playback_resumed")
+    }
+
+    private fun seekPlayback(seconds: Double?) {
+        val player = webView ?: return
+        val config = policy ?: return
+        if (closed || playbackPaused || !ready || player.url != config.page ||
+            seconds == null || !seconds.isFinite() || seconds <= 0.0) return
+        player.evaluateJavascript("window.__jmcVimeoSdkEvents?.seek?.($seconds)", null)
+    }
+
+    private fun hideFullscreen(notifyPlayer: Boolean = true) {
         val frame = fullscreen ?: return
         val callback = fullscreenCallback
         fullscreen = null
         fullscreenCallback = null
         (frame.parent as? ViewGroup)?.removeView(frame)
         frame.removeAllViews()
-        callback?.onCustomViewHidden()
+        if (notifyPlayer) callback?.onCustomViewHidden()
         previousOrientation?.let { activity.requestedOrientation = it }
         previousOrientation = null
         trace("fullscreen_exit")
@@ -482,7 +527,7 @@ private class SecureVimeoView(
     private fun fail(stage: String, code: Int? = null, rendererGone: Boolean = false) {
         if (closed) return
         trace(stage, code)
-        channel.invokeMethod("error", null)
+        channel.invokeMethod(if (rendererGone) "rendererExited" else "error", null)
         release(rendererGone)
     }
 
@@ -494,7 +539,7 @@ private class SecureVimeoView(
         allowedPost.set(false)
         channel.setMethodCallHandler(null)
         handler.removeCallbacksAndMessages(null)
-        hideFullscreen()
+        hideFullscreen(notifyPlayer = !rendererGone)
         val player = webView ?: return
         webView = null
         container.removeView(player)
@@ -619,6 +664,16 @@ private class PlayerPolicy(
               };
               state.ping = () => send({method: 'ping'});
               state.setFullscreen = value => send({method: 'fullscreenchange', value});
+              state.pause = () => {
+                if (!state.ready || !frame.isConnected || frame.src !== state.src) return false;
+                send({method: 'pause'});
+                return true;
+              };
+              state.seek = seconds => {
+                if (state.ready && Number.isFinite(seconds) && seconds > 0) {
+                  send({method: 'setCurrentTime', value: seconds});
+                }
+              };
               const diagnose = ${pilotLessonId != null};
               const note = (type, count) => {
                 if (diagnose && events.length < 48) events.push({type, count});
@@ -644,7 +699,7 @@ private class PlayerPolicy(
                   if (method === 'getTextTracks' || method === 'enableTextTrack' ||
                       method === 'disableTextTrack') {
                     note('caption_query_error');
-                  } else if (!method || method === 'ready' || method === 'play') {
+                  } else if (!method || method === 'ready' || method === 'play' || method === 'pause') {
                     note(method === 'ready' ? 'sdk_ready_error' : 'sdk_playback_error');
                     emit('error');
                   } else {
@@ -689,6 +744,11 @@ private class PlayerPolicy(
               }
               try {
                 const player = new Vimeo.Player(frame);
+                state.pause = () => {
+                  if (!state.ready || !frame.isConnected || frame.src !== state.src) return false;
+                  player.pause().catch(() => emit('error'));
+                  return true;
+                };
                 for (const type of types) player.on(type, data => emit(type, data));
                 player.ready().then(() => {
                   state.ready = true;

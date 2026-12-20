@@ -41,10 +41,20 @@ The binaries are preserved under local `build/releases/` and backed up separatel
 
 1. Confirm the repo, branch, intended task and current handoff. Keep production configuration and physical acceptance separate from fixture development.
 2. Reuse the accepted auth, learning, Rich Reader and Vimeo components. Extend verified contracts with focused fixture tests for changed behavior, failure and authorization boundaries.
-3. Record acceptance as local fixture, LocalWP physical or controlled production evidence. Preserve existing learner records and signed APKs. Obtain explicit approval for production pilot windows, mutation fixtures and signing milestones.
+3. Record acceptance as local fixture, LocalWP physical or controlled production evidence. Preserve existing learner records and signed APKs. Obtain explicit approval for production pilot windows and mutation fixtures. The project owner grants standing authorization to sign JMC App V2 APKs using the approved signing configuration. Keyholders enter credentials in the private signing console. Public distribution requires separate authorization.
 4. Keep build output, signing material, database dumps, diagnostic logs and sensitive screenshots in owner-controlled storage. Review individual staging paths and verify the remote branch before pushing.
 
+## Production stakeholder acceptance, 19 December 2026
+
+The cumulative 0.1.2 (3) build was signed and installed over the earlier stakeholder release on the designated POCO. Both approved pilots passed fresh conventional sign-in without a consent prompt, enrolled course access, protected lesson reading and Vimeo playback. The guest course-details rerun reached the details page and failed on an outdated image-placeholder assertion. All six archived APKs matched their hashes. [Acceptance evidence and signed artifact](../../build/stakeholder-auth-compat/ACCEPTANCE.md)
+
+Guest Course Details is closed. The archived-course test now verifies the compact school-icon fallback inside `CourseFeaturedImage`. The category and tag assertions passed, targeted analysis reported no issues, and all seven signed APK hashes matched.
+
+The 0.1.3 (4) cold-start investigation traced the stalled Android splash to Flutter’s first-frame deferral and the logo callback. The cumulative correction passed five force-stop launches, offline startup and recovery, and startup after reboot on the designated POCO. [Flutter cold-start defect record](FLUTTER_COLD_START_P0_2026-12-19.md)
+
 ## Immediate next work
+
+Use [Flutter production stabilization, 20 December 2026](FLUTTER_PRODUCTION_STABILIZATION_2026-12-20.md) for the current Build 12 baseline, release verification and Academic handoff.
 
 - Coordinate the next read-only quiz acceptance with Backend Engineering. Document contracts for attempt creation, server timing, autosave or answer submission, results and retry rules before adding native writes.
 - Schedule a controlled standalone video contract check when production pilot approval is available. Verify server eligibility and grant denial for unapproved sessions during that window.

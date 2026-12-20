@@ -8,6 +8,9 @@ import '../accounts_contract/accounts_responses.dart';
 import '../accounts_repository/accounts_repository.dart';
 import 'secure_session_storage.dart';
 
+String? safeSessionRequestId(String? id) =>
+    id != null && RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(id) ? id : null;
+
 enum FixtureSessionStatus {
   guest,
   authenticating,
@@ -34,12 +37,21 @@ final class FixtureSessionController extends ChangeNotifier {
     required AccountsRepository repository,
     required DateTime Function() clock,
     this.persistence,
+    this.coordinateProductionSession = false,
   }) : _repository = repository,
        _clock = clock;
 
   final AccountsRepository _repository;
   final DateTime Function() _clock;
   final SessionPersistence? persistence;
+  final bool coordinateProductionSession;
+  bool _refreshUncertain = false;
+  bool get canResumeSession =>
+      _session != null || (_restoreCandidate != null && !_refreshUncertain);
+  bool get coordinating => _refreshFlight != null || _restoreFlight != null;
+  int get sessionGeneration => _generation;
+  int get authorizationRevision => _authorizationRevision;
+  bool get refreshUncertain => _refreshUncertain;
   FixtureSessionStatus _status = FixtureSessionStatus.guest;
   AccountIdentity? _identity;
   AccountProfile? _profile;
@@ -56,7 +68,7 @@ final class FixtureSessionController extends ChangeNotifier {
   int? _passwordChangeGeneration;
   bool _disposed = false;
 
-  bool get restoring => _restoring;
+  bool get restoring => _restoring || _restoreFlight != null;
   bool get restorationPending => _restorationPending;
   bool get persistenceUnavailable => _persistenceUnavailable;
 
@@ -99,9 +111,16 @@ final class FixtureSessionController extends ChangeNotifier {
   ) async {
     var saved = _restoreCandidate;
     if (saved == null) {
-      final stored = await _storage(
-        (target) => target.storage.read(target.origin),
-      );
+      final stored = await _storage((target) async {
+        final storage = target.storage;
+        if (coordinateProductionSession &&
+            storage is RefreshAwareSessionStorage) {
+          final state = await storage.readRefreshState(target.origin);
+          if (_isCurrent(generation)) _refreshUncertain = state.refreshPending;
+          return state.stored;
+        }
+        return storage.read(target.origin);
+      });
       if (!_isCurrent(generation) || stored == null) {
         if (_isCurrent(generation) && _persistenceUnavailable) {
           _restorationPending = true;
@@ -126,21 +145,39 @@ final class FixtureSessionController extends ChangeNotifier {
     if (!_isCurrent(generation) || _restorationExpired(saved)) return;
 
     if (expired || _errorCode(verification) == AccountsErrorCode.tokenExpired) {
+      if (_refreshUncertain) {
+        _deferRestoration(saved);
+        return;
+      }
       final startedAt = _clock();
-      final rotation = await _requestRotation(saved);
+      final rotation = await _requestRotation(saved, generation);
       if (!_isCurrent(generation) || _restorationExpired(saved)) return;
       if (rotation is! AccountsSuccess<SessionPair>) {
-        await _applyRestorationFailure(rotation, saved);
+        if (coordinateProductionSession &&
+            !_definitiveRefreshRejection(rotation)) {
+          _deferRestoration(saved, error: _errorCode(rotation));
+        } else {
+          await _applyRestorationFailure(rotation, saved);
+        }
         return;
       }
       final rotated = _rotatedSession(saved, rotation.data, startedAt);
       if (rotated == null) {
-        await _end(FixtureSessionStatus.reauthenticationRequired);
+        if (coordinateProductionSession) {
+          _deferRestoration(saved);
+        } else {
+          await _end(FixtureSessionStatus.reauthenticationRequired);
+        }
+        return;
+      }
+      await _persist(rotated);
+      if (_isCurrent(generation)) _refreshUncertain = _persistenceUnavailable;
+      if (!_isCurrent(generation) || _restorationExpired(saved)) return;
+      if (coordinateProductionSession && _persistenceUnavailable) {
+        _deferRestoration(saved);
         return;
       }
       saved = rotated;
-      await _persist(saved);
-      if (!_isCurrent(generation) || _restorationExpired(saved)) return;
       verification = await _verifyRestored(saved);
       if (!_isCurrent(generation) || _restorationExpired(saved)) return;
     }
@@ -204,6 +241,24 @@ final class FixtureSessionController extends ChangeNotifier {
   bool _authorizationSuspended = false;
 
   bool get authorizationSuspended => _authorizationSuspended;
+  bool _foregroundChecking = false;
+  bool get foregroundChecking => _foregroundChecking;
+
+  void finishForegroundVerification() {
+    if (!_foregroundChecking) return;
+    _foregroundChecking = false;
+    if (!_disposed) notifyListeners();
+  }
+
+  String? get accessRecoveryMessage {
+    if (accountScope == null || authorizationContext != null) return null;
+    if (_status == FixtureSessionStatus.refreshing)
+      return 'Refreshing your sign-in…';
+    if (_foregroundChecking || coordinating) return 'Verifying your session…';
+    if (_refreshUncertain)
+      return 'Session refresh could not be confirmed. Check Account for recovery options.';
+    return 'Your session could not be verified. Check your connection and try again.';
+  }
 
   ({int scope, int revision})? get authorizationContext {
     final scope = accountScope;
@@ -218,11 +273,20 @@ final class FixtureSessionController extends ChangeNotifier {
   }
 
   /// Hide previously authorized content while foreground identity checks run.
-  void suspendAuthorization() {
-    if (accountScope == null || _authorizationSuspended) return;
+  void suspendAuthorization({String reason = 'verification'}) {
+    if (accountScope == null) return;
+    if (_authorizationSuspended) {
+      if (reason == 'foreground' && !_foregroundChecking) {
+        _foregroundChecking = true;
+        notifyListeners();
+      }
+      return;
+    }
+    _foregroundChecking = reason == 'foreground';
     _authorizationSuspended = true;
     _profile = null;
     _authorizationRevision++;
+    _trace('suspended_$reason');
     notifyListeners();
   }
 
@@ -259,7 +323,10 @@ final class FixtureSessionController extends ChangeNotifier {
     final accessExpired =
         session != null && !now.isBefore(session.accessExpiresAt);
     return (
-      status: accessExpired && _status == FixtureSessionStatus.authenticated
+      status:
+          !coordinateProductionSession &&
+              accessExpired &&
+              _status == FixtureSessionStatus.authenticated
           ? FixtureSessionStatus.expired
           : _status,
       identity: _identity,
@@ -274,11 +341,73 @@ final class FixtureSessionController extends ChangeNotifier {
   Future<void> googleLogin(GoogleLoginRequest request) =>
       _authenticate(AccountsEndpoints.googleLogin, request);
 
+  /// Identity-provider UI may finish after sign-out or a separate login.
+  int? get externalSignInRevision =>
+      !_disposed &&
+          _session == null &&
+          !restoring &&
+          !_restorationPending &&
+          _status != FixtureSessionStatus.authenticating &&
+          _status != FixtureSessionStatus.signingOut
+      ? _generation
+      : null;
+
+  /// Accepts only a JMC bearer session already verified by the Accounts adapter.
+  Future<int?> completeVerifiedSignIn(
+    SessionPair pair, {
+    required int revision,
+  }) async {
+    if (externalSignInRevision != revision || _persistenceUnavailable)
+      return null;
+    final startedAt = _clock();
+    final generation = _clear();
+    final removal = _forgetSaved();
+    _publish(FixtureSessionStatus.authenticating);
+    // Keep the pair unpublished until secure storage confirms the write.
+    // A timeout invalidates this generation and queues cleanup behind any
+    // outstanding write, preserving the ordering of subsequent sign-ins.
+    const limit = Duration(seconds: 15);
+    try {
+      if (removal != null) await removal.timeout(limit);
+      if (!_isCurrent(generation)) return null;
+      if (_persistenceUnavailable) {
+        _publish(FixtureSessionStatus.dependencyUnavailable);
+        return null;
+      }
+      final expiry = _accessExpiry(pair, startedAt);
+      if (_clock().isBefore(expiry) && persistence != null) {
+        await _persist(_HeldSession(pair, expiry)).timeout(limit);
+      }
+      if (!_isCurrent(generation)) return null;
+      if (_persistenceUnavailable || !_clock().isBefore(expiry)) {
+        unawaited(
+          _end(
+            _persistenceUnavailable
+                ? FixtureSessionStatus.dependencyUnavailable
+                : FixtureSessionStatus.expired,
+          ),
+        );
+        return null;
+      }
+      _establish(pair, startedAt);
+      _publish(FixtureSessionStatus.authenticated);
+      return _isCurrent(generation) ? accountScope : null;
+    } on TimeoutException {
+      if (_isCurrent(generation)) {
+        unawaited(_end(FixtureSessionStatus.dependencyUnavailable));
+      }
+      return null;
+    }
+  }
+
   Future<void> _authenticate<Request extends AccountsRequest>(
     AccountsEndpoint<Request, SessionPair> endpoint,
     Request request,
   ) async {
-    if (_disposed) return;
+    if (_disposed ||
+        (coordinateProductionSession &&
+            (_restoreFlight != null || restorationPending)))
+      return;
     final generation = _clear();
     final removal = _forgetSaved();
     _publish(FixtureSessionStatus.authenticating);
@@ -293,14 +422,7 @@ final class FixtureSessionController extends ChangeNotifier {
     if (!_isCurrent(generation)) return;
 
     if (result case AccountsSuccess<SessionPair>(:final data)) {
-      if (!_clock().isBefore(_accessExpiry(data, startedAt))) {
-        await _end(FixtureSessionStatus.expired);
-        return;
-      }
-      _establish(data, startedAt);
-      if (persistence != null) await _persist(_session!);
-      if (!_hasSession(generation)) return;
-      _publish(FixtureSessionStatus.authenticated);
+      await _acceptSignedIn(data, startedAt, generation);
       return;
     }
     final code = _errorCode(result);
@@ -310,6 +432,21 @@ final class FixtureSessionController extends ChangeNotifier {
           : FixtureSessionStatus.authenticationFailure,
       error: code,
     );
+  }
+
+  Future<void> _acceptSignedIn(
+    SessionPair pair,
+    DateTime startedAt,
+    int generation,
+  ) async {
+    if (!_clock().isBefore(_accessExpiry(pair, startedAt))) {
+      await _end(FixtureSessionStatus.expired);
+      return;
+    }
+    _establish(pair, startedAt);
+    if (persistence != null) await _persist(_session!);
+    if (!_hasSession(generation)) return;
+    _publish(FixtureSessionStatus.authenticated);
   }
 
   /// Registration returns verification status without changing session identity.
@@ -337,12 +474,19 @@ final class FixtureSessionController extends ChangeNotifier {
     onFailure: suspendAuthorization,
   );
 
+  void clearProfile() {
+    if (_disposed || _profile == null) return;
+    _profile = null;
+    notifyListeners();
+  }
+
   Future<AccountsResult<ProfileResponse>?> loadProfile() => _protected(
     AccountsEndpoints.profile,
     const NoAccountsBody(),
     replayRead: true,
     validate: (data, user) => data.profile.id == user.id,
     onSuccess: _applyProfile,
+    onFailure: clearProfile,
     requireCurrentToken: true,
   );
 
@@ -366,7 +510,11 @@ final class FixtureSessionController extends ChangeNotifier {
 
   Future<AccountsResult<GoogleLinkResponse>?> linkGoogle(
     GoogleLinkRequest request,
-  ) => _protected(AccountsEndpoints.googleLink, request);
+  ) => _protected(
+    AccountsEndpoints.googleLink,
+    request,
+    requireCurrentToken: true,
+  );
 
   Future<AccountsResult<PasswordChangeResponse>?> changePassword(
     PasswordChangeRequest request,
@@ -390,6 +538,14 @@ final class FixtureSessionController extends ChangeNotifier {
         _passwordChangeGeneration = null;
     }
   }
+
+  Future<AccountsResult<bool>?> requestAccountDeletion(
+    AccountDeletionRequest request,
+  ) => _protected(
+    AccountsEndpoints.requestAccountDeletion,
+    request,
+    requireCurrentToken: true,
+  );
 
   /// Clears local state before attempting optional fixture-side revocation.
   /// A null result means there is no confirmed response for this operation.
@@ -485,10 +641,12 @@ final class FixtureSessionController extends ChangeNotifier {
   /// May rotate an expired session after rejection. The caller must never
   /// replay the submitted mutation automatically.
   Future<AccountsResult<Response>?> writeWithSession<Response>(
-    Future<AccountsResult<Response>> Function(String token) write, {
+    Future<AccountsResult<Response>?> Function(String token) write, {
     bool reportDependencyFailure = true,
+    bool evaluateAuthenticationFailure = true,
   }) => _readSession(
     write,
+    evaluateAuthenticationFailure: evaluateAuthenticationFailure,
     replayRead: false,
     allowRefresh: true,
     requireCurrentToken: true,
@@ -501,23 +659,45 @@ final class FixtureSessionController extends ChangeNotifier {
     required bool allowRefresh,
     bool requireCurrentToken = false,
     bool reportDependencyFailure = true,
+    bool evaluateAuthenticationFailure = true,
     bool Function(Response, AccountIdentity)? validate,
     void Function(Response)? onSuccess,
     VoidCallback? onFailure,
     VoidCallback? onVerified,
   }) async {
     if (_disposed || _expireAbsoluteSession()) return null;
+    final generation = _generation;
+    if (coordinateProductionSession) {
+      await _restoreFlight;
+      if (await _refreshFlight == false) return null;
+      if (!_hasSession(generation)) return null;
+      if (accessTokenExpired &&
+          allowRefresh &&
+          !await _refresh(generation, _session!))
+        return null;
+      if (!_hasSession(generation)) return null;
+    }
     final previous = _session;
     if (previous == null) return null;
-
-    final generation = _generation;
     var authorization = _authorizationRevision;
     var used = previous;
     var result = await send(used.pair.accessToken);
     if (!_hasSession(generation)) return null;
 
-    if (allowRefresh && _errorCode(result) == AccountsErrorCode.tokenExpired) {
-      if (!await _refresh(generation, previous) || !_hasSession(generation)) {
+    if (coordinateProductionSession && _refreshFlight != null) {
+      if (await _refreshFlight == false || !_hasSession(generation))
+        return null;
+    }
+    final stale = !identical(used, _session);
+    final expired = _errorCode(result) == AccountsErrorCode.tokenExpired;
+    if (allowRefresh &&
+        ((evaluateAuthenticationFailure && expired) ||
+            (coordinateProductionSession &&
+                replayRead &&
+                stale &&
+                result?.status == 401))) {
+      if ((!stale && !await _refresh(generation, previous)) ||
+          !_hasSession(generation)) {
         return null;
       }
       if (!replayRead) return result;
@@ -530,6 +710,7 @@ final class FixtureSessionController extends ChangeNotifier {
     if (requireCurrentToken &&
         (!identical(used, _session) ||
             authorization != _authorizationRevision)) {
+      _trace('discarded_stale_protected_response');
       return null;
     }
     if (identical(used, _session)) {
@@ -549,10 +730,13 @@ final class FixtureSessionController extends ChangeNotifier {
         final failure =
             _errorCode(result) ??
             (persistence != null && result?.status == 401
-                ? AccountsErrorCode.authRequired
+                ? (coordinateProductionSession
+                      ? null
+                      : AccountsErrorCode.authRequired)
                 : null);
-        if (reportDependencyFailure ||
-            failure != AccountsErrorCode.dependencyUnavailable) {
+        if (evaluateAuthenticationFailure &&
+            (reportDependencyFailure ||
+                failure != AccountsErrorCode.dependencyUnavailable)) {
           await _applyProtectedFailure(failure);
         }
         if (_hasSession(generation) && identical(used, _session)) {
@@ -567,7 +751,11 @@ final class FixtureSessionController extends ChangeNotifier {
     switch (code) {
       case AccountsErrorCode.tokenExpired:
         // This can only come from the single allowed replay.
-        await _end(FixtureSessionStatus.expired, error: code);
+        if (coordinateProductionSession) {
+          suspendAuthorization();
+        } else {
+          await _end(FixtureSessionStatus.expired, error: code);
+        }
       case AccountsErrorCode.sessionRevoked:
         await _end(FixtureSessionStatus.revoked, error: code);
       case AccountsErrorCode.authRequired:
@@ -585,6 +773,7 @@ final class FixtureSessionController extends ChangeNotifier {
     if (!_hasSession(generation)) return Future.value(false);
     final active = _refreshFlight;
     if (active != null) return active;
+    if (_refreshUncertain) return Future.value(false);
     // A late TOKEN_EXPIRED for the old pair can use the completed rotation.
     if (!identical(_session, previous)) return Future.value(true);
 
@@ -600,27 +789,44 @@ final class FixtureSessionController extends ChangeNotifier {
   Future<bool> _rotate(int generation, _HeldSession previous) async {
     if (!_hasSession(generation)) return false;
     _authorizationRevision++;
+    _trace('rotation_started');
     _profile = null;
     _publish(FixtureSessionStatus.refreshing);
     if (!_hasSession(generation)) return false;
     final startedAt = _clock();
-    final result = await _requestRotation(previous);
+    final result = await _requestRotation(previous, generation);
     if (!_hasSession(generation)) return false;
 
     if (result case AccountsSuccess<SessionPair>(:final data)) {
       final rotated = _rotatedSession(previous, data, startedAt);
       if (rotated != null) {
-        _session = rotated;
-        _identity = data.user;
         if (persistence != null) await _persist(rotated);
         if (!_hasSession(generation)) return false;
+        if (coordinateProductionSession && _persistenceUnavailable) {
+          suspendAuthorization();
+          _publish(FixtureSessionStatus.dependencyUnavailable);
+          return false;
+        }
+        _session = rotated;
+        _identity = data.user;
+        _refreshUncertain =
+            coordinateProductionSession && _persistenceUnavailable;
         _publish(FixtureSessionStatus.authenticated);
         return true;
       } else if (_validRotation(previous, data)) {
         await _end(FixtureSessionStatus.expired);
         return false;
       }
-    } else if (persistence != null &&
+    }
+    if (coordinateProductionSession && !_definitiveRefreshRejection(result)) {
+      suspendAuthorization();
+      _publish(
+        FixtureSessionStatus.dependencyUnavailable,
+        error: _errorCode(result),
+      );
+      return false;
+    }
+    if (persistence != null &&
         (result == null || result.status == 429 || result.status >= 500)) {
       _clear();
       _deferRestoration(previous, error: _errorCode(result));
@@ -635,10 +841,45 @@ final class FixtureSessionController extends ChangeNotifier {
 
   Future<AccountsResult<SessionPair>?> _requestRotation(
     _HeldSession previous,
-  ) => _send(
-    AccountsEndpoints.refresh,
-    RefreshRequest(refreshToken: previous.pair.refreshToken),
-  );
+    int generation,
+  ) async {
+    if (coordinateProductionSession) {
+      _refreshUncertain = true;
+      if (persistence?.storage is RefreshAwareSessionStorage) {
+        await _storage(
+          (target) => (target.storage as RefreshAwareSessionStorage)
+              .writeRefreshPending(target.origin, (
+                session: previous.pair,
+                accessExpiresAt: previous.accessExpiresAt,
+              )),
+        );
+        if (!_isCurrent(generation) || _persistenceUnavailable) return null;
+      }
+    }
+    final result = await _send(
+      AccountsEndpoints.refresh,
+      RefreshRequest(
+        refreshToken: previous.pair.refreshToken,
+        expectedUserId: previous.pair.user.id,
+      ),
+    );
+    if (coordinateProductionSession) {
+      debugPrint(
+        'JMC_SESSION refresh generation=$generation revision=$_authorizationRevision status=${result?.status} '
+        'outcome=${result is AccountsSuccess<SessionPair> && _validRotation(previous, result.data) ? 'replacement_received' : _errorCode(result)?.name ?? 'uncertain'} '
+        'request_id=${safeSessionRequestId(result?.requestId)}',
+      );
+    }
+    return result;
+  }
+
+  bool _definitiveRefreshRejection(AccountsResult<Object?>? result) =>
+      result?.status == 401 &&
+      const {
+        AccountsErrorCode.sessionRevoked,
+        AccountsErrorCode.authRequired,
+        AccountsErrorCode.tokenExpired,
+      }.contains(_errorCode(result));
 
   bool _validRotation(_HeldSession previous, SessionPair pair) =>
       pair.user.id == previous.pair.user.id &&
@@ -730,6 +971,7 @@ final class FixtureSessionController extends ChangeNotifier {
 
   int _clear() {
     _authorizationSuspended = false;
+    _foregroundChecking = false;
     _session = null;
     _identity = null;
     _profile = null;
@@ -738,7 +980,9 @@ final class FixtureSessionController extends ChangeNotifier {
     _restoreCandidate = null;
     _restoring = false;
     _restorationPending = false;
-    return ++_generation;
+    _refreshUncertain = false;
+    _generation++;
+    return _generation;
   }
 
   Future<void> _end(
@@ -757,7 +1001,16 @@ final class FixtureSessionController extends ChangeNotifier {
   void _publish(FixtureSessionStatus status, {AccountsErrorCode? error}) {
     _status = status;
     _error = error;
+    _trace(status.name);
     notifyListeners();
+  }
+
+  void _trace(String reason) {
+    if (coordinateProductionSession)
+      debugPrint(
+        'JMC_SESSION readiness reason=$reason generation=$_generation '
+        'revision=$_authorizationRevision ready=${authorizationContext != null}',
+      );
   }
 
   @override

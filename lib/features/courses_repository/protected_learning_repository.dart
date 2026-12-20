@@ -75,6 +75,9 @@ mixin VerifiedVideoLearning implements VideoLearningRepository {
         authorization == null ||
         authorization != courses.session.authorizationContext)
       return null;
+    // A temporary preflight failure must block the grant without losing the
+    // existing video controls. The next attempt must pass a new preflight.
+    if (forGrant && isTemporaryCoursesFailure(result)) return result;
     final allowed =
         supportsVideoPlayback(id) &&
         result is AccountsSuccess<ProtectedLessonResponse> &&

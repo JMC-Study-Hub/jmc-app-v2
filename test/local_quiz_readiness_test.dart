@@ -359,6 +359,7 @@ void main() {
             );
           case QuizQuestionKind.multipleChoice:
             await tester.tap(find.text('Interview transcript'));
+            await tester.pump();
             await tester.tap(find.text('Field notes'));
             await tester.pumpAndSettle();
             expect(

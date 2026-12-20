@@ -24,14 +24,23 @@ class ConnectedCourseAccess extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-    listenable: learner.session,
+    listenable: learner.courses ?? learner.session,
     builder: (context, _) {
       final scope = learner.session.accountScope;
       if (scope == null) {
-        return TextButton(
-          onPressed: () => openConnectedLogin(context, learner),
-          child: const Text('Sign in'),
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Sign in to check your course access.'),
+            FilledButton(
+              onPressed: () => openConnectedLogin(context, learner),
+              child: const Text('Sign in'),
+            ),
+          ],
         );
+      }
+      if (learner.session.authorizationContext == null) {
+        return const Text('Course access could not be verified.');
       }
       if (learner.localLearning != null) {
         final local = learner.localLearningFor(course.id);
@@ -42,9 +51,7 @@ class ConnectedCourseAccess extends StatelessWidget {
                 repository: local,
                 requiresListedEnrollment: enrolledLearningEntry,
               )
-            : const Text(
-                'Learning access is unavailable for this course in LocalWP.',
-              );
+            : const Text('Open My Learning to check your enrolled courses.');
       }
       if (learner.remoteLearning?.call(course.id) case final learning?
           when enrolledLearningEntry) {
@@ -56,7 +63,23 @@ class ConnectedCourseAccess extends StatelessWidget {
         );
       }
       if (learner.openPreviewTerms != null) {
-        return const Text('Open your enrolled courses from My Learning.');
+        final courses = learner.courses;
+        if (courses?.hasRetainedEnrollment(course.id) == true) {
+          return const Text(
+            'You’re enrolled. Open this course from My Learning.',
+          );
+        }
+        final firstPage = courses?.cachedLearning(1);
+        if (courses?.learningCountsAreCandidates == false &&
+            firstPage != null &&
+            firstPage.items.length == firstPage.pagination.totalItems) {
+          return const Text(
+            'You’re not enrolled in this course. Enrollment is managed on the JMC Study Hub website.',
+          );
+        }
+        return const Text(
+          'Check My Learning for your enrollments. Enrollment is managed on the JMC Study Hub website.',
+        );
       }
       return _RemoteEntitlement(
         key: ValueKey((scope, course.id)),

@@ -25,6 +25,7 @@ class CourseDetailsPage extends StatelessWidget {
     this.nativeMetadata,
     this.wordpressDescription,
     this.showPublicThumbnail = true,
+    this.onTaxonomy,
   });
 
   const CourseDetailsPage.local({
@@ -39,7 +40,8 @@ class CourseDetailsPage extends StatelessWidget {
        guestDemo = false,
        nativeMetadata = null,
        wordpressDescription = null,
-       showPublicThumbnail = true;
+       showPublicThumbnail = true,
+       onTaxonomy = null;
 
   final Course? course;
   final CourseDetailsMetadata? syntheticMetadata;
@@ -52,6 +54,7 @@ class CourseDetailsPage extends StatelessWidget {
   final Future<CourseDetailsMetadata?>? nativeMetadata;
   final Future<WordPressCourseDescription?>? wordpressDescription;
   final bool showPublicThumbnail;
+  final ValueChanged<CourseTaxonomyFilter>? onTaxonomy;
 
   @override
   Widget build(BuildContext context) {
@@ -60,24 +63,26 @@ class CourseDetailsPage extends StatelessWidget {
     final local = course == null;
     final outline = contract?.outline;
     final publicDetails = details?.data;
-    final categories =
-        publicDetails?.categories ?? _labels(course?.categories ?? const []);
-    final tags = publicDetails?.tags ?? _labels(course?.tags ?? const []);
+    final categoryTerms = course?.categories ?? const <CourseTerm>[];
+    final tagTerms = course?.tags ?? const <CourseTerm>[];
+    final categories = categoryTerms.isNotEmpty
+        ? _labels(categoryTerms)
+        : publicDetails?.categories ?? const <String>[];
+    final tags = tagTerms.isNotEmpty
+        ? _labels(tagTerms)
+        : publicDetails?.tags ?? const <String>[];
     return Scaffold(
       appBar: AppBar(title: const Text('Course details')),
       body: SafeArea(
         child: ListView(
           padding: const EdgeInsets.all(16),
           children: [
-            CourseFeaturedImage(course: showPublicThumbnail ? course : null),
+            CourseFeaturedImage(
+              course: showPublicThumbnail ? course : null,
+              compactFallback: true,
+            ),
             const SizedBox(height: 16),
             if (details != null) ...[
-              Text(
-                local
-                    ? 'Controlled local synthetic course 26539'
-                    : 'Synthetic contract fixtures',
-                style: theme.textTheme.labelLarge,
-              ),
               if (details.data == null)
                 Text(
                   _sectionMessage(
@@ -88,7 +93,7 @@ class CourseDetailsPage extends StatelessWidget {
                 ),
             ],
             Text(
-              publicDetails?.title ?? course?.title ?? 'Local synthetic course',
+              publicDetails?.title ?? course?.title ?? 'Course overview',
               style: theme.textTheme.headlineSmall,
             ),
             if (course?.rating case final rating?)
@@ -100,15 +105,17 @@ class CourseDetailsPage extends StatelessWidget {
                 icon: Icons.lock_outline,
                 children: [Text(websitePurchaseInformation)],
               ),
-            if (categories.isNotEmpty || !guestDemo)
+            if (categories.isNotEmpty)
               _DetailSection(
                 title: 'Categories',
+                compact: true,
                 icon: Icons.category_outlined,
                 children: [
-                  if (categories.isEmpty)
-                    const Text('No categories available.')
-                  else
-                    _TermChips(labels: categories),
+                  _TermChips(
+                    labels: categories,
+                    filters: taxonomyChoices(categoryTerms, isTag: false),
+                    onSelected: onTaxonomy,
+                  ),
                 ],
               ),
             if (wordpressDescription case final description?)
@@ -149,17 +156,25 @@ class CourseDetailsPage extends StatelessWidget {
                 future: metadata,
                 builder: (context, snapshot) => snapshot.data == null
                     ? const SizedBox.shrink()
-                    : _SupplementalMetadata(metadata: snapshot.requireData!),
+                    : _SupplementalMetadata(
+                        metadata: snapshot.requireData!,
+                        showAccess:
+                            fixtureAccess == null &&
+                            !paid &&
+                            publicDetails?.paid != true,
+                      ),
               ),
-            if (tags.isNotEmpty || !guestDemo)
+            if (tags.isNotEmpty)
               _DetailSection(
                 title: 'Tags',
+                compact: true,
                 icon: Icons.sell_outlined,
                 children: [
-                  if (tags.isEmpty)
-                    const Text('No tags available.')
-                  else
-                    _TermChips(labels: tags),
+                  _TermChips(
+                    labels: tags,
+                    filters: taxonomyChoices(tagTerms, isTag: true),
+                    onSelected: onTaxonomy,
+                  ),
                 ],
               ),
             if (publicDetails != null &&
@@ -206,19 +221,21 @@ class _DetailSection extends StatelessWidget {
     required this.title,
     required this.icon,
     required this.children,
+    this.compact = false,
   });
 
   final String title;
   final IconData icon;
   final List<Widget> children;
+  final bool compact;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Card(
-      margin: const EdgeInsets.only(bottom: 12),
+      margin: EdgeInsets.only(bottom: compact ? 8 : 12),
       child: Padding(
-        padding: const EdgeInsets.all(16),
+        padding: EdgeInsets.all(compact ? 10 : 16),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -234,7 +251,7 @@ class _DetailSection extends StatelessWidget {
                 ),
               ],
             ),
-            const SizedBox(height: 10),
+            SizedBox(height: compact ? 2 : 10),
             ...children,
           ],
         ),
@@ -244,29 +261,47 @@ class _DetailSection extends StatelessWidget {
 }
 
 class _TermChips extends StatelessWidget {
-  const _TermChips({required this.labels});
+  const _TermChips({
+    required this.labels,
+    required this.filters,
+    this.onSelected,
+  });
 
   final List<String> labels;
+  final List<CourseTaxonomyFilter> filters;
+  final ValueChanged<CourseTaxonomyFilter>? onSelected;
 
   @override
   Widget build(BuildContext context) => Wrap(
     spacing: 8,
     runSpacing: 4,
     children: [
-      for (final label in labels)
-        Chip(
-          label: Text(label),
-          backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-        ),
+      if (filters.isNotEmpty && onSelected != null)
+        for (final filter in filters)
+          ActionChip(
+            label: Text(filter.name),
+            onPressed: () => onSelected!(filter),
+          )
+      else
+        for (final label in labels)
+          Chip(
+            label: Text(label),
+            backgroundColor: Theme.of(context).colorScheme.primaryContainer,
+          ),
     ],
   );
 }
 
 class _SupplementalMetadata extends StatelessWidget {
-  const _SupplementalMetadata({required this.metadata, this.synthetic = false});
+  const _SupplementalMetadata({
+    required this.metadata,
+    this.synthetic = false,
+    this.showAccess = true,
+  });
 
   final CourseDetailsMetadata metadata;
   final bool synthetic;
+  final bool showAccess;
 
   @override
   Widget build(BuildContext context) {
@@ -295,7 +330,7 @@ class _SupplementalMetadata extends StatelessWidget {
         Icons.menu_book_outlined,
         metadata.materials,
       ),
-      if (metadata.priceType case final type?)
+      if (metadata.priceType case final type? when showAccess)
         (
           'Course access information',
           Icons.lock_outline,

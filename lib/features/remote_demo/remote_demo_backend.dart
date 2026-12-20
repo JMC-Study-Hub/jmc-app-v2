@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 
 import '../../shared/json_client.dart';
 import '../accounts_contract/accounts_endpoints.dart';
+import '../accounts_contract/account_lifecycle.dart';
 import '../accounts_contract/accounts_requests.dart';
 import '../accounts_contract/accounts_responses.dart';
 import '../accounts_contract/preview_login_consent.dart';
@@ -114,6 +115,9 @@ final class RemoteDemoBackend extends ChangeNotifier
     DateTime Function()? clock,
     this.learningFlags,
     this.designatedPreview = false,
+    this.enableStakeholderProfileRead = false,
+    this.productionAccounts = false,
+    this.enableProductionGoogle = false,
     bool enableProductionRichReading = false,
     bool enableProductionVideoPilot = false,
   }) : _base = authorizedStagingBase(
@@ -134,6 +138,21 @@ final class RemoteDemoBackend extends ChangeNotifier
   }
 
   final Uri? _base;
+  final bool enableStakeholderProfileRead;
+  final bool productionAccounts;
+  final bool enableProductionGoogle;
+
+  bool get _googleReady =>
+      designatedPreview &&
+      productionAccounts &&
+      enableProductionGoogle &&
+      verifiedBootstrap?.supportsProductionGoogle == true;
+
+  static const productionLifecycle = {
+    AccountLifecycle.profile,
+    AccountLifecycle.passwordChange,
+    AccountLifecycle.passwordRecovery,
+  };
   final JsonRequest _request;
   final ProtectedReadingRequest _richRequest;
   final bool _enableProductionRichReading;
@@ -184,6 +203,7 @@ final class RemoteDemoBackend extends ChangeNotifier
   late final session = FixtureSessionController(
     repository: this,
     clock: _clock,
+    coordinateProductionSession: designatedPreview && productionAccounts,
     persistence: _base != null && _sessionStorage != null
         ? (storage: _sessionStorage, origin: Uri.parse(_base.origin))
         : null,
@@ -262,8 +282,12 @@ final class RemoteDemoBackend extends ChangeNotifier
     }
     _learningRepositories.removeWhere((id, repository) {
       if (_listed(id)) return false;
-      repository.invalidateAccess();
-      return true;
+      final retain =
+          productionRichReading &&
+          !repository.courses.isDisposed &&
+          repository.accountScope == scope;
+      repository.invalidateAccess(retainReader: retain);
+      return !retain;
     });
   }
 
@@ -300,22 +324,31 @@ final class RemoteDemoBackend extends ChangeNotifier
   Future<void> _check() async {
     final base = _base;
     if (base == null || _status == RemoteDemoStatus.checking) return;
-    _capabilityRevision++;
-    _status = RemoteDemoStatus.checking;
-    _verifiedBootstrap = null;
-    courses?.invalidateLearning();
+    final previous = _verifiedBootstrap;
+    if (previous == null || !productionAccounts)
+      _status = RemoteDemoStatus.checking;
+    if (!productionAccounts) {
+      _verifiedBootstrap = null;
+      _capabilityRevision++;
+      courses?.invalidateLearning();
+    }
+    BootstrapResponse? verified;
+    int? status;
+    String? requestId;
     try {
       final endpoint = AccountsEndpoints.bootstrapForOrigin(base);
       final response = await _request(
         'GET',
         base.replace(path: endpoint.route),
       );
+      status = response.status;
       final result = endpoint.parseDecoded(
         status: response.status,
         payload: response.payload,
       );
+      requestId = result.requestId;
       if (result case AccountsSuccess<BootstrapResponse>(:final data)) {
-        _verifiedBootstrap = data;
+        verified = data;
       }
       _status = switch (result) {
         AccountsSuccess<BootstrapResponse>(:final data) =>
@@ -331,6 +364,20 @@ final class RemoteDemoBackend extends ChangeNotifier
     } on TimeoutException {
       _status = RemoteDemoStatus.unavailable;
     } finally {
+      _verifiedBootstrap = verified;
+      if (productionAccounts &&
+          (!mapEquals(previous?.features, verified?.features) ||
+              !mapEquals(
+                previous?.additionalFeatures,
+                verified?.additionalFeatures,
+              ))) {
+        _capabilityRevision++;
+        courses?.invalidateLearning();
+      }
+      if (productionAccounts && verified == null)
+        debugPrint(
+          'JMC_SESSION bootstrap unavailable status=$status request_id=${safeSessionRequestId(requestId)}',
+        );
       notifyListeners();
     }
   }
@@ -345,6 +392,14 @@ final class RemoteDemoBackend extends ChangeNotifier
     AccountsEndpoints.logoutAll,
   };
 
+  static const _googleEndpoints = <AccountsEndpoint<AccountsRequest, Object?>>{
+    AccountsEndpoints.googleSignedChallenge,
+    AccountsEndpoints.googleExchange,
+    AccountsEndpoints.googlePasswordLink,
+    AccountsEndpoints.googleContinue,
+    AccountsEndpoints.googleCancel,
+  };
+
   @override
   Future<AccountsResult<Response>>
   send<Request extends AccountsRequest, Response>(
@@ -353,46 +408,118 @@ final class RemoteDemoBackend extends ChangeNotifier
     String? accessToken,
   }) async {
     final base = _base;
+    if (productionAccounts && endpoint == AccountsEndpoints.loginOptions) {
+      await _checkFlight;
+    }
+    final loginOptions =
+        productionAccounts && endpoint == AccountsEndpoints.loginOptions;
+    if (base != null &&
+        designatedPreview &&
+        productionAccounts &&
+        endpoint == AccountsEndpoints.me &&
+        accessToken != null &&
+        isAccountsHex64(accessToken) &&
+        verifiedBootstrap == null) {
+      await check();
+    }
+    final operation = switch (endpoint) {
+      AccountsEndpoints.profile ||
+      AccountsEndpoints.updateProfile => AccountLifecycle.profile,
+      AccountsEndpoints.changePassword => AccountLifecycle.passwordChange,
+      AccountsEndpoints.passwordForgot => AccountLifecycle.passwordRecovery,
+      _ => null,
+    };
+    final productionOperation =
+        designatedPreview &&
+        productionAccounts &&
+        operation?.available(productionLifecycle, verifiedBootstrap) == true;
+    final googleOperation = _googleEndpoints.contains(endpoint);
+    final sessionOperation = _sessionEndpoints.contains(endpoint);
+    final conventionalLogin =
+        endpoint == AccountsEndpoints.login ||
+        endpoint == AccountsEndpoints.loginOptions;
+    final available = googleOperation
+        ? _googleReady &&
+              !(request is GoogleContinueRequest && request.afterRegistration)
+        : (productionOperation || sessionOperation) &&
+              (canSignIn || (_googleReady && !conventionalLogin));
     if (base == null ||
-        !canSignIn ||
-        !_sessionEndpoints.contains(endpoint) ||
+        !available ||
         (endpoint == AccountsEndpoints.profile &&
-            (designatedPreview ||
-                learningFlags != null ||
-                verifiedBootstrap?.features[AccountsFeature.profile] !=
-                    true)) ||
+            !productionOperation &&
+            (verifiedBootstrap?.features[AccountsFeature.profile] != true ||
+                ((designatedPreview || learningFlags != null) &&
+                    !(designatedPreview && enableStakeholderProfileRead)))) ||
         endpoint.requiresBearer != (accessToken != null) ||
         (accessToken != null && !isAccountsHex64(accessToken))) {
+      if (loginOptions)
+        debugPrint(
+          'JMC_SESSION login_options skipped reason=bootstrap_not_ready',
+        );
       throw const AccountsFixtureOffline();
     }
     int? expectedPilot;
     if (designatedPreview) {
       if (request is LoginRequest) {
-        expectedPilot = _pilots[request.identifier];
+        expectedPilot = productionAccounts ? null : _pilots[request.identifier];
         final consent = request.consent;
         final options = _previewLoginOptions;
-        if (expectedPilot == null ||
-            options == null ||
-            consent?.version != options.consentVersion ||
-            consent?.consents['terms_conditions'] != true) {
+        if ((!productionAccounts && expectedPilot == null) || options == null) {
           throw const AccountsFixtureOffline();
+        }
+        if (options.fields.isEmpty) {
+          if (consent != null) throw const AccountsFixtureOffline();
+        } else {
+          if (consent?.version != options.consentVersion) {
+            throw const AccountsFixtureOffline();
+          }
+          try {
+            ConsentSubmission(options: options, choices: consent!.consents);
+          } on ArgumentError {
+            throw const AccountsFixtureOffline();
+          }
         }
       }
       if (endpoint == AccountsEndpoints.loginOptions)
         _previewLoginOptions = null;
     }
+    int? loginOptionsHttpStatus;
     try {
+      final profileUpdate =
+          productionOperation && endpoint == AccountsEndpoints.updateProfile;
       final response = await _request(
-        endpoint.method.name.toUpperCase(),
-        base.replace(path: endpoint.route),
+        profileUpdate ? 'POST' : endpoint.method.name.toUpperCase(),
+        base.replace(
+          path: profileUpdate ? '${endpoint.route}/update' : endpoint.route,
+        ),
         body: endpoint.encode(request),
         bearer: accessToken,
+        onResponse: loginOptions
+            ? (status, _) {
+                loginOptionsHttpStatus = status;
+              }
+            : null,
       );
       final result = endpoint.parseDecoded(
         status: response.status,
         payload: response.payload,
+        productionGoogle: googleOperation,
       );
-      if (designatedPreview) {
+      if (loginOptions && result is! AccountsSuccess<LoginOptions>) {
+        final shape = switch (result) {
+          AccountsApiFailure(:final envelope) => envelope.name,
+          InvalidAccountsResponse(:final kind) => kind.name,
+          _ => 'unknown',
+        };
+        debugPrint(
+          'JMC_SESSION login_options status=${result.status} response_shape=$shape '
+          'request_id=${safeSessionRequestId(result.requestId)}',
+        );
+      }
+      if (googleOperation && !_googleReady) {
+        throw const AccountsFixtureOffline();
+      }
+      if (designatedPreview && !googleOperation) {
         if (result is AccountsApiFailure<Response> &&
             result.code == AccountsErrorCode.consentRequired) {
           _previewLoginOptions = null;
@@ -400,7 +527,8 @@ final class RemoteDemoBackend extends ChangeNotifier
         if (result case AccountsSuccess<Response>(:final data)) {
           if (data is LoginOptions && isPreviewLoginSchema(data))
             _previewLoginOptions = data;
-          if (data is SessionPair &&
+          if (!productionAccounts &&
+              data is SessionPair &&
               (!_pilots.containsValue(data.user.id) ||
                   (expectedPilot != null && data.user.id != expectedPilot))) {
             return InvalidAccountsResponse(
@@ -413,10 +541,20 @@ final class RemoteDemoBackend extends ChangeNotifier
       }
       return result;
     } on FormatException {
+      if (loginOptions)
+        debugPrint(
+          'JMC_SESSION login_options unavailable reason=invalid_response status=$loginOptionsHttpStatus',
+        );
       throw const AccountsFixtureOffline();
     } on IOException {
+      if (loginOptions)
+        debugPrint(
+          'JMC_SESSION login_options unavailable reason=transport_failure',
+        );
       throw const AccountsFixtureOffline();
     } on TimeoutException {
+      if (loginOptions)
+        debugPrint('JMC_SESSION login_options unavailable reason=timeout');
       throw const AccountsFixtureOffline();
     } on ArgumentError {
       throw const AccountsFixtureOffline();
@@ -469,6 +607,21 @@ final class RemoteDemoBackend extends ChangeNotifier
       if (revision != _capabilityRevision ||
           !_allowedCourseRequest(method, uri) ||
           (rich && session.authorizationContext != authorization)) {
+        if (productionAccounts && imageKey == null) {
+          final envelope = AccountsEndpoints.me.parseDecoded(
+            status: response.status,
+            payload: response.payload,
+          );
+          debugPrint(
+            'JMC_SESSION courses discard status=${response.status} '
+            'request_id=${safeSessionRequestId(envelope.requestId)} '
+            'reason=${revision != _capabilityRevision
+                ? 'capabilities_changed'
+                : session.authorizationContext != authorization
+                ? 'authorization_changed'
+                : 'access_changed'}',
+          );
+        }
         throw const HttpException(
           'The approved learning capabilities changed.',
         );
@@ -657,7 +810,11 @@ final class _RemoteLearningRepository
   Future<AccountsResult<EntitlementResponse>?> _verifyEntitlement({
     bool reuseCurriculum = false,
   }) async {
-    if (!canRead) return null;
+    if (!canRead) {
+      if (backend.productionAccounts)
+        debugPrint('JMC_SESSION entitlement skipped reason=reading_not_ready');
+      return null;
+    }
     if (backend.designatedPreview) {
       if (accountScope != courses.session.accountScope ||
           !backend._listed(courseId))
@@ -673,12 +830,23 @@ final class _RemoteLearningRepository
               age < SessionCoursesRepository.learningFreshness
           ? _previewCurriculum
           : null;
+      if (backend.productionAccounts && cached == null)
+        debugPrint(
+          'JMC_SESSION entitlement dispatch generation=${courses.session.sessionGeneration} '
+          'revision=${courses.session.authorizationRevision}',
+        );
       final result =
           cached ??
           await courses.readProtected(
             CoursesRequests.localCurriculum(courseId),
           );
       final scope = courses.session.authorizationContext;
+      if (backend.productionAccounts && cached == null)
+        debugPrint(
+          'JMC_SESSION entitlement outcome status=${result?.status} '
+          'request_id=${safeSessionRequestId(result?.requestId)} '
+          'ready=${scope != null && scope.scope == accountScope && canRead}',
+        );
       if (scope == null || scope.scope != accountScope || !canRead) return null;
       if (result is AccountsSuccess<LocalCurriculumResponse>) {
         _previewCurriculum = result;

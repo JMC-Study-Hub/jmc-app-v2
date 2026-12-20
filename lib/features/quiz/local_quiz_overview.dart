@@ -4,13 +4,23 @@ import 'package:flutter/material.dart';
 import '../../shared/jmc_theme.dart';
 import '../../shared/recovery_status.dart';
 import '../accounts_contract/accounts_endpoints.dart';
+import '../courses_contract/quiz_attempt.dart';
 import '../courses_contract/quiz_overview.dart';
 import '../courses_repository/local_quiz_repository.dart';
+import 'quiz_attempt_flow.dart';
+import 'quiz_draft.dart';
+import 'quiz_exam_page.dart';
+import 'quiz_review_page.dart';
 
 class LocalQuizOverview extends StatelessWidget {
-  const LocalQuizOverview({super.key, required this.repository});
+  const LocalQuizOverview({
+    super.key,
+    required this.repository,
+    this.drafts = const AndroidQuizDraftStore(),
+  });
 
   final LocalQuizRepository repository;
+  final QuizDraftStore drafts;
 
   @override
   Widget build(BuildContext context) {
@@ -19,7 +29,7 @@ class LocalQuizOverview extends StatelessWidget {
       listenable: session,
       builder: (context, _) {
         final authorization = session.authorizationContext;
-        if (authorization == null || !repository.isApprovedStudent) {
+        if (session.accountScope == null || !repository.isApprovedStudent) {
           return const StatusPanel(
             icon: Icons.lock_outline,
             title: 'Quiz access unavailable',
@@ -27,8 +37,10 @@ class LocalQuizOverview extends StatelessWidget {
           );
         }
         return _QuizRequest(
-          key: ValueKey(authorization),
+          key: ValueKey(session.accountScope),
           repository: repository,
+          drafts: drafts,
+          authorized: authorization != null,
         );
       },
     );
@@ -36,9 +48,16 @@ class LocalQuizOverview extends StatelessWidget {
 }
 
 class _QuizRequest extends StatefulWidget {
-  const _QuizRequest({super.key, required this.repository});
+  const _QuizRequest({
+    super.key,
+    required this.repository,
+    required this.drafts,
+    required this.authorized,
+  });
 
   final LocalQuizRepository repository;
+  final QuizDraftStore drafts;
+  final bool authorized;
 
   @override
   State<_QuizRequest> createState() => _QuizRequestState();
@@ -47,6 +66,15 @@ class _QuizRequest extends StatefulWidget {
 class _QuizRequestState extends State<_QuizRequest> {
   late Future<AccountsResult<QuizOverview>?> _result = widget.repository
       .overview();
+  late final _flow = QuizAttemptFlow(widget.repository, widget.drafts);
+  bool _hasFlow = false;
+  bool _opening = false;
+
+  @override
+  void dispose() {
+    if (_hasFlow) _flow.dispose();
+    super.dispose();
+  }
 
   void _retry() {
     final pending = widget.repository.overview();
@@ -58,74 +86,241 @@ class _QuizRequestState extends State<_QuizRequest> {
   @override
   void didUpdateWidget(_QuizRequest oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.repository != widget.repository) {
+    if (oldWidget.repository != widget.repository ||
+        !oldWidget.authorized && widget.authorized) {
       _result = widget.repository.overview();
+      if (_hasFlow) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _flow.initialize().ignore();
+        });
+      }
     }
   }
 
   @override
-  Widget build(
-    BuildContext context,
-  ) => FutureBuilder<AccountsResult<QuizOverview>?>(
-    future: _result,
-    builder: (context, snapshot) {
-      if (snapshot.connectionState != ConnectionState.done) {
-        return const StatusPanel(
-          message: 'Loading quiz details…',
-          action: LinearProgressIndicator(
-            semanticsLabel: 'Loading quiz details',
-          ),
-        );
-      }
-      final result = snapshot.data;
-      if (result is AccountsSuccess<QuizOverview>) {
-        return QuizOverviewPanel(quiz: result.data);
-      }
-      final code = result is AccountsApiFailure<QuizOverview>
-          ? result.wireCode
-          : null;
-      if (result?.status == 403 && code == 'CONTENT_LOCKED') {
-        return StatusPanel(
+  Widget build(BuildContext context) => !widget.authorized
+      ? const StatusPanel(
           icon: Icons.lock_outline,
-          title: 'Quiz locked',
+          title: 'Verifying quiz access',
           message:
-              'This quiz is not available yet. Check the course for unlock requirements.',
-          action: OutlinedButton(
-            onPressed: _retry,
-            child: const Text('Check access'),
+              'Quiz information will appear after your access is verified.',
+        )
+      : FutureBuilder<AccountsResult<QuizOverview>?>(
+          future: _result,
+          builder: (context, snapshot) {
+            if (snapshot.connectionState != ConnectionState.done) {
+              return const StatusPanel(
+                message: 'Loading quiz details…',
+                action: LinearProgressIndicator(
+                  semanticsLabel: 'Loading quiz details',
+                ),
+              );
+            }
+            final result = snapshot.data;
+            if (result is AccountsSuccess<QuizOverview>) {
+              if (!widget.repository.attemptRoutesEnabled) {
+                return QuizOverviewPanel(
+                  quiz: result.data,
+                  actions: widget.repository.reviewRoutesEnabled
+                      ? _reviewAction(result.data)
+                      : null,
+                );
+              }
+              if (!_hasFlow) {
+                _hasFlow = true;
+                final flow = _flow;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted) flow.initialize().ignore();
+                });
+              }
+              return ListenableBuilder(
+                listenable: _flow,
+                builder: (context, _) => QuizOverviewPanel(
+                  quiz: result.data,
+                  interactive: true,
+                  history: _flow.history,
+                  actions: _actions(result.data),
+                ),
+              );
+            }
+            final code = result is AccountsApiFailure<QuizOverview>
+                ? result.wireCode
+                : null;
+            if (result?.status == 403 && code == 'CONTENT_LOCKED') {
+              return StatusPanel(
+                icon: Icons.lock_outline,
+                title: 'Quiz locked',
+                message:
+                    'This quiz is not available yet. Check the course for unlock requirements.',
+                action: OutlinedButton(
+                  onPressed: _retry,
+                  child: const Text('Check access'),
+                ),
+              );
+            }
+            if (result?.status == 401 || result?.status == 403) {
+              return const StatusPanel(
+                icon: Icons.lock_outline,
+                title: 'Quiz access unavailable',
+                message:
+                    'Your current session does not have access to this quiz.',
+              );
+            }
+            if (result?.status == 404 || result?.status == 503) {
+              return StatusPanel(
+                icon: Icons.assignment_outlined,
+                title: 'Quiz unavailable',
+                message: 'Quiz details are currently unavailable.',
+                action: OutlinedButton(
+                  onPressed: _retry,
+                  child: const Text('Check availability'),
+                ),
+              );
+            }
+            return RecoveryStatus(
+              message: 'Quiz details could not be loaded.',
+              onRetry: _retry,
+            );
+          },
+        );
+
+  Widget _actions(QuizOverview quiz) {
+    final history = _flow.history;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        if (widget.repository.reviewRoutesEnabled) _reviewAction(quiz),
+        if (_flow.busy)
+          const LinearProgressIndicator(semanticsLabel: 'Checking quiz status'),
+        if (history != null)
+          Text('${history.used} used · ${history.remaining} remaining'),
+        if (_flow.notice case final notice?)
+          Semantics(liveRegion: true, child: Text(notice)),
+        if (_flow.canStart)
+          FilledButton(
+            onPressed: _opening ? null : () => _open(quiz, start: true),
+            child: const Text('Start Quiz'),
           ),
-        );
-      }
-      if (result?.status == 401 || result?.status == 403) {
-        return const StatusPanel(
-          icon: Icons.lock_outline,
-          title: 'Quiz access unavailable',
-          message: 'Your current session does not have access to this quiz.',
-        );
-      }
-      if (result?.status == 404 || result?.status == 503) {
-        return StatusPanel(
-          icon: Icons.assignment_outlined,
-          title: 'Quiz unavailable',
-          message: 'Quiz details are currently unavailable.',
-          action: OutlinedButton(
-            onPressed: _retry,
-            child: const Text('Check availability'),
+        if (history?.activeId case final id?)
+          if (!_flow.needsReconciliation)
+            FilledButton(
+              onPressed: _flow.busy || _opening
+                  ? null
+                  : () => _open(quiz, attemptId: id),
+              child: const Text('Resume Quiz'),
+            ),
+        if (history?.remaining == 0 && history?.activeId == null)
+          const Text('You have used all available attempts.'),
+        if (history != null &&
+            history.remaining > 0 &&
+            history.activeId == null &&
+            !_flow.busy &&
+            !_flow.needsReconciliation &&
+            !_flow.canStart)
+          const Text('New attempts are temporarily unavailable.'),
+        if (_flow.needsReconciliation || history == null)
+          OutlinedButton(
+            onPressed: _flow.busy || _opening ? null : () => _open(quiz),
+            child: const Text('Check status'),
           ),
-        );
-      }
-      return RecoveryStatus(
-        message: 'Quiz details could not be loaded.',
-        onRetry: _retry,
-      );
-    },
+        if (history != null &&
+            history.entries.any((entry) => entry.terminal)) ...[
+          const Divider(),
+          Text(
+            'Attempt history',
+            style: Theme.of(context).textTheme.titleMedium,
+          ),
+          for (final entry in history.entries.where((entry) => entry.terminal))
+            Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                title: Text('Attempt ${entry.id}'),
+                subtitle: Text(
+                  [
+                    switch (entry.outcome) {
+                      'pass' => 'Passed',
+                      'fail' => 'Did not pass',
+                      _ =>
+                        entry.status == 'attempt_timeout'
+                            ? 'Time expired'
+                            : 'Completed',
+                    },
+                    if (entry.percent != null) '${entry.percent}%',
+                  ].join(' · '),
+                ),
+                trailing: const Icon(Icons.chevron_right),
+                onTap: _flow.busy || _opening || _flow.needsReconciliation
+                    ? null
+                    : () => _open(quiz, attemptId: entry.id, result: true),
+              ),
+            ),
+        ],
+      ],
+    );
+  }
+
+  Widget _reviewAction(QuizOverview quiz) => OutlinedButton.icon(
+    icon: const Icon(Icons.history),
+    onPressed: () =>
+        openQuizReviewHistory(context, widget.repository, quiz.title),
+    label: const Text('Review previous attempts'),
   );
+
+  Future<void> _open(
+    QuizOverview quiz, {
+    bool start = false,
+    int? attemptId,
+    bool result = false,
+  }) async {
+    if (_opening || !_flow.authorized) return;
+    setState(() => _opening = true);
+    try {
+      if (start) {
+        final confirmed = await confirmQuizAction(
+          context,
+          title: 'Start quiz?',
+          message:
+              'Starting uses one attempt and starts the timer. You can return to an active attempt while time remains.',
+          action: 'Start Quiz',
+        );
+        if (!mounted || !confirmed) return;
+        await _flow.start();
+      } else if (attemptId != null) {
+        await _flow.open(attemptId, resultOnly: result);
+      } else {
+        await _flow.initialize();
+      }
+      if (!mounted ||
+          !_flow.authorized ||
+          _flow.current == null ||
+          (!start && attemptId == null && _flow.needsReconciliation))
+        return;
+      await Navigator.of(context).push<void>(
+        MaterialPageRoute(
+          builder: (_) => QuizExamPage(quiz: quiz, flow: _flow),
+        ),
+      );
+      if (mounted && _flow.authorized) await _flow.initialize();
+    } finally {
+      if (mounted) setState(() => _opening = false);
+    }
+  }
 }
 
 class QuizOverviewPanel extends StatelessWidget {
-  const QuizOverviewPanel({super.key, required this.quiz});
+  const QuizOverviewPanel({
+    super.key,
+    required this.quiz,
+    this.interactive = false,
+    this.history,
+    this.actions,
+  });
 
   final QuizOverview quiz;
+  final bool interactive;
+  final QuizHistory? history;
+  final Widget? actions;
 
   @override
   Widget build(BuildContext context) {
@@ -141,11 +336,12 @@ class QuizOverviewPanel extends StatelessWidget {
       (Icons.schedule_outlined, 'Time limit', duration),
       (Icons.star_border, 'Total marks', '${quiz.totalMarks}'),
       (Icons.flag_outlined, 'Passing grade', '${quiz.passingGrade}%'),
-      (
-        Icons.replay_outlined,
-        'Attempts remaining',
-        '${quiz.attemptsRemaining} of ${quiz.attemptLimit}',
-      ),
+      if (!interactive || history != null)
+        (
+          Icons.replay_outlined,
+          'Attempts remaining',
+          '${history?.remaining ?? quiz.attemptsRemaining} of ${quiz.attemptLimit}',
+        ),
     ];
     return Center(
       child: ConstrainedBox(
@@ -176,16 +372,20 @@ class QuizOverviewPanel extends StatelessWidget {
                         textAlign: TextAlign.center,
                       ),
                     ),
-                    Text(
-                      quiz.activeAttemptExists
-                          ? 'An attempt is already active. Mobile attempt actions are unavailable.'
-                          : 'Read-only quiz preview. Attempts are currently unavailable in the app.',
-                      textAlign: TextAlign.center,
-                    ),
+                    if (!interactive)
+                      Text(
+                        quiz.activeAttemptExists
+                            ? 'You have an active attempt. Previous answers can be reviewed after it ends.'
+                            : quiz.attemptsRemaining == 0
+                            ? 'You have used all available attempts.'
+                            : 'New attempts are temporarily unavailable.',
+                        textAlign: TextAlign.center,
+                      ),
                   ],
                 ),
               ),
             ),
+            if (actions case final controls?) controls,
             Card(
               margin: EdgeInsets.zero,
               child: Padding(

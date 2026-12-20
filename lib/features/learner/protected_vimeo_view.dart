@@ -6,13 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../shared/jmc_theme.dart';
+import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_session/fixture_session_controller.dart';
 import '../courses_contract/video_grant.dart';
 import 'vimeo_playback.dart';
 
 typedef VimeoRedemption = ({
   Uri page,
-  Future<VideoGrant?> Function() issue,
+  Future<AccountsResult<VideoGrant>?> Function() issue,
   bool Function() authorized,
   Listenable changes,
 });
@@ -68,6 +69,13 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
   late bool _started = !widget.startManually;
   bool _resetOnReturn = false;
   bool _routeCurrent = true;
+  bool _backgrounded = false;
+  bool _rendererRecoveryPending = false;
+  bool _automaticRecoveryUsed = false;
+  bool _redeeming = false;
+  double? _resumePosition;
+  String? _failureMessage;
+  bool _grantDenied = false;
 
   bool get _authorized =>
       _authorization != null &&
@@ -95,6 +103,8 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     super.didChangeDependencies();
     _routeCurrent = ModalRoute.isCurrentOf(context) ?? true;
     if (!_routeCurrent) {
+      _rendererRecoveryPending = false;
+      _resumePosition = null;
       _suspend();
     } else {
       _restoreManualStart();
@@ -113,12 +123,37 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.hidden ||
-        state == AppLifecycleState.paused ||
-        state == AppLifecycleState.detached) {
+    if (state == AppLifecycleState.detached) {
+      _rendererRecoveryPending = false;
       _suspend();
-    } else if (state == AppLifecycleState.resumed && _restoreManualStart()) {
-      setState(() {});
+    } else if (state == AppLifecycleState.hidden ||
+        state == AppLifecycleState.paused) {
+      if (_backgrounded) return;
+      _backgrounded = true;
+      if (_closed || !_started) return;
+      if (!_authorized || !_tracker.ready || _channel == null) {
+        // An interrupted initialization must never replay a consumed grant.
+        _suspend();
+        return;
+      }
+      _playbackProgress?.cancel();
+      _playbackProgress = null;
+      _tracker.suspendPlayback();
+      unawaited(_send(_channel!, 'pausePlayback'));
+    } else if (state == AppLifecycleState.resumed) {
+      final wasBackgrounded = _backgrounded;
+      _backgrounded = false;
+      _checkAuthorization();
+      if (_rendererRecoveryPending) {
+        _recoverRenderer();
+      } else if (_restoreManualStart()) {
+        setState(() {});
+      } else if (_channel case final channel?
+          when wasBackgrounded && !_closed && _authorized) {
+        // Resume the existing WebView. The student can continue playback
+        // using the player's controls from its current position.
+        unawaited(_send(channel, 'resumePlayback'));
+      }
     }
   }
 
@@ -143,6 +178,7 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
 
   void _checkAuthorization() {
     if (_closed) {
+      if (!_authorized) _rendererRecoveryPending = false;
       final readingAvailable = widget.readingAvailable?.call() == true;
       if ((_playbackError && !_authorized) ||
           readingAvailable != _showReturnToReading) {
@@ -175,20 +211,44 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     });
   }
 
-  void _start() {
+  void _start({bool automatic = false}) {
     if (_started && !_closed) return;
-    if (!_authorized || !_routeCurrent) {
-      setState(() => _playbackError = false);
-      return;
-    }
+    if (!_authorized || !_routeCurrent || _backgrounded || _redeeming) return;
     setState(() {
+      _rendererRecoveryPending = false;
+      if (!automatic) _automaticRecoveryUsed = false;
       _closed = false;
       _playbackError = false;
+      _failureMessage = null;
+      _grantDenied = false;
       _started = true;
       _attempt++;
     });
     _checkAuthorization();
     _startDeadline();
+  }
+
+  void _recoverRenderer() {
+    if (!_rendererRecoveryPending ||
+        !_authorized ||
+        _redeeming ||
+        !_routeCurrent ||
+        ModalRoute.of(context)?.isCurrent == false ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed) {
+      return;
+    }
+    _automaticRecoveryUsed = true;
+    _start(automatic: true);
+  }
+
+  void _rendererExited() {
+    if (_tracker.position > 0) _resumePosition = _tracker.position;
+    _failureMessage =
+        'The video player stopped unexpectedly. Try playing it again.';
+    _rendererRecoveryPending =
+        !_automaticRecoveryUsed && _redemption != null && _routeCurrent;
+    _close(playbackError: true, refreshEligibility: false);
+    _recoverRenderer();
   }
 
   void _attach(int id, int attempt) {
@@ -197,6 +257,8 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
         _closed ||
         !_started ||
         !mounted ||
+        _backgrounded ||
+        !_routeCurrent ||
         attempt != _attempt ||
         !_authorized) {
       unawaited(_send(channel, 'close'));
@@ -225,11 +287,16 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
               _close();
             } else if (_tracker.ready && !wasReady) {
               _initialization?.cancel();
+              if (_resumePosition case final position?) {
+                unawaited(_send(channel, 'seekPlayback', position));
+              }
               setState(() {});
             }
           }
         case 'error':
           _close(playbackError: true);
+        case 'rendererExited':
+          _rendererExited();
       }
     });
     if (_redemption case final redemption?) {
@@ -241,7 +308,7 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
 
   void _track(Object? event) {
     final previousPosition = _tracker.position;
-    if (!_tracker.accept(event) || _redemption == null) return;
+    if (!_tracker.accept(event) || _redemption == null || _backgrounded) return;
     if (!_tracker.playbackRequested && !_tracker.buffering) {
       _playbackProgress?.cancel();
       _playbackProgress = null;
@@ -262,6 +329,7 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     MethodChannel channel,
     VimeoRedemption redemption,
   ) async {
+    _redeeming = true;
     VideoGrant? grant;
     bool current() => _channel == channel && _authorized;
     try {
@@ -275,17 +343,31 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
         final eligible = await revalidate();
         if (!current()) return;
         if (!eligible) {
-          _close();
+          _failureMessage =
+              'Video access could not be checked. Check your connection and try again.';
+          _close(playbackError: true, refreshEligibility: false);
           return;
         }
       }
-      grant = await redemption.issue();
+      final result = await redemption.issue();
+      if (result case AccountsSuccess<VideoGrant>(:final data)) grant = data;
       if (!current()) return;
+      if (result?.status == 403) {
+        _grantDenied = true;
+        _failureMessage = 'The server refused access to this video.';
+        _close(playbackError: true, refreshEligibility: false);
+        return;
+      }
       final body = grant?.takeForm(DateTime.now());
       if (grant == null ||
           body == null ||
           grant.playerPage != redemption.page) {
-        _close(playbackError: true);
+        _failureMessage =
+            'The video could not be loaded. Check your connection and try again.';
+        _close(
+          playbackError: true,
+          refreshEligibility: !_automaticRecoveryUsed,
+        );
         return;
       }
       final accepted = await channel.invokeMethod<bool>('redeem', {
@@ -297,6 +379,9 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
       if (current()) _close(playbackError: true);
     } finally {
       grant?.discard();
+      _redeeming = false;
+      if (mounted && _closed) setState(() {});
+      if (mounted) _recoverRenderer();
     }
   }
 
@@ -307,12 +392,18 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     bool playbackError = false,
     bool playbackStalled = false,
     bool redraw = true,
+    bool refreshEligibility = true,
   }) {
     if (_closed) return;
     _closed = true;
     _playbackError = playbackError || _tracker.failed;
     final refresh = widget.onPlaybackFailure;
-    if (redraw && _playbackError && _authorized && refresh != null) {
+    if (redraw &&
+        refreshEligibility &&
+        !_automaticRecoveryUsed &&
+        _playbackError &&
+        _authorized &&
+        refresh != null) {
       _checkingPlaybackEligibility = true;
       unawaited(
         refresh().whenComplete(() {
@@ -336,13 +427,25 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     if (redraw && mounted) setState(() {});
   }
 
-  Future<void> _send(MethodChannel channel, String method) async {
+  Future<void> _send(
+    MethodChannel channel,
+    String method, [
+    Object? arguments,
+  ]) async {
     try {
-      await channel.invokeMethod<void>(method);
+      await channel.invokeMethod<void>(method, arguments);
     } on PlatformException {
-      if (method == 'start' && _channel == channel) _close(playbackError: true);
+      if (_channel == channel &&
+          (method == 'start' ||
+              method == 'pausePlayback' ||
+              method == 'resumePlayback'))
+        _close(playbackError: true);
     } on MissingPluginException {
-      if (method == 'start' && _channel == channel) _close(playbackError: true);
+      if (_channel == channel &&
+          (method == 'start' ||
+              method == 'pausePlayback' ||
+              method == 'resumePlayback'))
+        _close(playbackError: true);
     }
   }
 
@@ -360,8 +463,11 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     if (_closed || defaultTargetPlatform != TargetPlatform.android || kIsWeb) {
       return _VideoErrorPanel(
         playbackError: _playbackError,
+        failureMessage: _failureMessage,
         retry:
             _playbackError &&
+                !_redeeming &&
+                !_grantDenied &&
                 !_checkingPlaybackEligibility &&
                 _redemption != null &&
                 _authorized
@@ -460,11 +566,13 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
 class _VideoErrorPanel extends StatelessWidget {
   const _VideoErrorPanel({
     required this.playbackError,
+    this.failureMessage,
     this.retry,
     this.returnToReading,
   });
 
   final bool playbackError;
+  final String? failureMessage;
   final VoidCallback? retry;
   final VoidCallback? returnToReading;
 
@@ -503,7 +611,8 @@ class _VideoErrorPanel extends StatelessWidget {
                 if (playbackError) ...[
                   const SizedBox(height: 8),
                   Text(
-                    'Playback is taking longer than expected. Please try again.',
+                    failureMessage ??
+                        'Playback is taking longer than expected. Please try again.',
                     style: text.bodyMedium?.copyWith(color: JmcColors.white),
                     textAlign: TextAlign.center,
                   ),

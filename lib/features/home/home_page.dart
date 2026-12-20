@@ -11,6 +11,7 @@ class HomePage extends StatelessWidget {
     super.key,
     required this.presentation,
     this.welcomeName,
+    this.restoringSession = false,
     this.onSignIn,
     this.authenticatedResume,
     required this.catalogue,
@@ -29,6 +30,7 @@ class HomePage extends StatelessWidget {
 
   final LearnerPresentation presentation;
   final String? welcomeName;
+  final bool restoringSession;
   final VoidCallback? onSignIn;
   final Widget? authenticatedResume;
   final CourseCatalogue? catalogue;
@@ -36,7 +38,7 @@ class HomePage extends StatelessWidget {
   final Widget? fixtureResume;
   final VoidCallback onBrowse;
   final VoidCallback onSearch;
-  final ValueChanged<String> onCategory;
+  final ValueChanged<CourseTaxonomyFilter> onCategory;
   final VoidCallback onLearning;
   final VoidCallback onTests;
   final ValueChanged<Course> onCourse;
@@ -46,7 +48,8 @@ class HomePage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final categories = catalogue?.categoryNames ?? const <String>[];
+    final categories =
+        catalogue?.categoryFilters ?? const <CourseTaxonomyFilter>[];
     final courses = catalogue?.courses.take(2).toList();
     final name = welcomeName?.trim();
     final title = switch (name) {
@@ -78,7 +81,11 @@ class HomePage extends StatelessWidget {
                     ),
                     if (presentation == LearnerPresentation.guest) ...[
                       const SizedBox(height: 6),
-                      const Text('Explore courses and articles.'),
+                      Text(
+                        restoringSession
+                            ? 'Checking your saved sign-in.'
+                            : 'Explore courses and articles.',
+                      ),
                     ],
                     const SizedBox(height: 12),
                     Wrap(
@@ -107,7 +114,17 @@ class HomePage extends StatelessWidget {
             ],
             if (fixtureResume case final resume?)
               _HomeSection(title: 'Continue learning', child: resume),
-            ?authenticatedResume,
+            if (authenticatedResume case final resume?)
+              if (MediaQuery.disableAnimationsOf(context))
+                resume
+              else
+                TweenAnimationBuilder<double>(
+                  duration: const Duration(milliseconds: 180),
+                  tween: Tween(begin: 0.88, end: 1),
+                  builder: (_, opacity, child) =>
+                      Opacity(opacity: opacity, child: child),
+                  child: resume,
+                ),
             _HomeSection(
               title: 'Discover New Courses',
               action: onBrowse,
@@ -165,7 +182,7 @@ class HomePage extends StatelessWidget {
                   children: [
                     for (final category in categories)
                       ActionChip(
-                        label: Text(category),
+                        label: Text(category.name),
                         onPressed: () => onCategory(category),
                       ),
                   ],

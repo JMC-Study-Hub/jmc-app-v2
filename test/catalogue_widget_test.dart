@@ -7,15 +7,19 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/catalogue/course.dart';
+import 'package:jmc_app_v2/features/catalogue/catalogue_page.dart';
 import 'package:jmc_app_v2/features/catalogue/course_curriculum.dart';
 import 'package:jmc_app_v2/features/catalogue/course_curriculum_fixture.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_page.dart';
 import 'package:jmc_app_v2/features/catalogue/course_details_metadata.dart';
+import 'package:jmc_app_v2/features/catalogue/course_thumbnail.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart';
+import 'package:jmc_app_v2/navigation_shell.dart';
 
 import 'catalogue_test.dart' show post, response;
 import 'fixtures/course_metadata_preview.dart' as preview;
+import 'fixtures/ui_refinement_capture.dart';
 
 class ControlledRepository implements CourseRepository {
   final requests = <Completer<CourseCatalogue>>[];
@@ -34,20 +38,116 @@ Future<void> openCatalogue(
   Map<int, CourseDetailsMetadata> syntheticDetailsByCourseId = const {},
   CurriculumViewer curriculumViewer = CurriculumViewer.guest,
 }) async {
-  await tester.pumpWidget(
-    JmcApp(
-      repository: repository,
-      source: CatalogueSource.fixture,
-      syntheticDetailsByCourseId: syntheticDetailsByCourseId,
-      syntheticCurriculum: syntheticCurriculumByCourseId,
-      curriculumViewer: curriculumViewer,
-    ),
+  final app = JmcApp(
+    repository: repository,
+    source: CatalogueSource.fixture,
+    syntheticDetailsByCourseId: syntheticDetailsByCourseId,
+    syntheticCurriculum: syntheticCurriculumByCourseId,
+    curriculumViewer: curriculumViewer,
   );
+  await tester.pumpWidget(app);
   await tester.tap(find.byKey(const ValueKey('home-view-all-courses')));
   await tester.pump();
 }
 
 void main() {
+  testWidgets(
+    'course details taxonomy opens the existing catalogue by native ID',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(700, 1000));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final theme = await refinementTheme(tester);
+      final repository = ControlledRepository();
+      await tester.pumpWidget(
+        MaterialApp(
+          debugShowCheckedModeBanner: false,
+          theme: theme,
+          builder: (_, child) => refinementCapture(child!),
+          home: NavigationShell(
+            fixtureMode: true,
+            buildCatalogue: (key, _, _, onTaxonomy) => CataloguePage(
+              key: key,
+              repository: repository,
+              source: CatalogueSource.fixture,
+              onTaxonomy: onTaxonomy,
+              showAppBar: false,
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.byKey(const ValueKey('home-view-all-courses')));
+      await tester.pump();
+      Map<String, Object?> course(
+        int id,
+        String title,
+        int category,
+        int tag,
+      ) => {
+        ...post(),
+        'ID': id,
+        'post_title': title,
+        'thumbnail_url': null,
+        'course_category': [
+          for (var i = 0; i < 2; i++)
+            {
+              'term_id': category,
+              'name': 'Media studies',
+              'slug': 'media-$category',
+            },
+        ],
+        'course_tag': [
+          for (var i = 0; i < 2; i++)
+            {'term_id': tag, 'name': 'पत्रकारिता', 'slug': 'journalism-$tag'},
+        ],
+      };
+      repository.requests.single.complete(
+        CourseCatalogue.fromJson(
+          response([
+            course(81, 'Media Workshop', 31, 41),
+            course(82, 'Media Seminar', 41, 31),
+          ]),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final search = find.byType(TextFormField);
+      for (final id in [31, 41]) {
+        expect(
+          find.widgetWithText(ChoiceChip, 'Media studies (#$id)'),
+          findsOneWidget,
+        );
+      }
+      await tester.enterText(search, 'Media');
+      await tester.tap(find.text('Media Workshop'));
+      await tester.pumpAndSettle();
+      final category = find.widgetWithText(ActionChip, 'Media studies');
+      expect(category, findsOneWidget);
+      await tester.ensureVisible(category);
+      await tester.tap(category);
+      await tester.pumpAndSettle();
+      expect(find.text('Category: Media studies'), findsOneWidget);
+      expect(tester.widget<TextFormField>(search).controller!.text, 'Media');
+      expect(find.text('Media Seminar'), findsNothing);
+      await captureRefinement(tester, 'stakeholder-taxonomy-category-fixture');
+      await tester.tap(find.text('Media Workshop'));
+      await tester.pumpAndSettle();
+      final tag = find.widgetWithText(ActionChip, 'पत्रकारिता');
+      expect(tag, findsOneWidget);
+      await tester.ensureVisible(tag);
+      await tester.tap(tag);
+      await tester.pumpAndSettle();
+      expect(find.text('Tag: पत्रकारिता'), findsOneWidget);
+      expect(find.text('Media Seminar'), findsNothing);
+      await captureRefinement(tester, 'stakeholder-taxonomy-tag-fixture');
+      await tester.enterText(search, 'Seminar');
+      await tester.pumpAndSettle();
+      expect(find.text('No matching courses.'), findsOneWidget);
+      final chip = find.byType(InputChip);
+      tester.widget<InputChip>(chip).onDeleted!();
+      await tester.pumpAndSettle();
+      expect(find.text('Media Seminar'), findsOneWidget);
+      expect(repository.requests, hasLength(1));
+    },
+  );
   testWidgets(
     'compact catalogue scrolls with enlarged text and restores its offset',
     (tester) async {
@@ -128,7 +228,13 @@ void main() {
       expect(find.text('Algebra & Functions'), findsOneWidget);
       expect(find.text('Introduction to Biology'), findsOneWidget);
       expect(find.text('Mathematics'), findsWidgets);
-      expect(find.byIcon(Icons.image_not_supported_outlined), findsNWidgets(2));
+      expect(
+        find.descendant(
+          of: find.byType(CourseFeaturedImage),
+          matching: find.byIcon(Icons.school_outlined),
+        ),
+        findsNWidgets(2),
+      );
     },
   );
 
@@ -257,18 +363,28 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
-    expect(find.byType(Image), findsNothing);
+    final courseImages = find.descendant(
+      of: find.byType(CourseFeaturedImage),
+      matching: find.byType(Image),
+    );
+    expect(courseImages, findsNothing);
     await tester.tap(find.text('Course with no metadata'));
     await tester.pumpAndSettle();
 
-    expect(find.text('No categories available.'), findsOneWidget);
-    expect(find.text('No tags available.'), findsOneWidget);
+    expect(find.text('Categories'), findsNothing);
+    expect(find.text('Tags'), findsNothing);
     expect(
       find.text('Curriculum unavailable for this course.'),
       findsOneWidget,
     );
-    expect(find.byIcon(Icons.image_not_supported_outlined), findsOneWidget);
-    expect(find.byType(Image), findsNothing);
+    expect(
+      find.descendant(
+        of: find.byType(CourseFeaturedImage),
+        matching: find.byIcon(Icons.school_outlined),
+      ),
+      findsOneWidget,
+    );
+    expect(courseImages, findsNothing);
     expect(repository.requests, hasLength(1));
   });
 

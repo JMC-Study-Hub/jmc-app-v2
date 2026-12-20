@@ -8,28 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/app_config.dart';
 import 'package:jmc_app_v2/features/catalogue/repository.dart';
 import 'package:jmc_app_v2/main.dart' as app;
-import 'package:jmc_app_v2/shared/jmc_logo.dart';
 import 'package:jmc_app_v2/shared/jmc_theme.dart';
 
 import 'fixtures/tab_header_finder.dart';
-
-void _useWidgetStartup() {
-  debugDefaultTargetPlatformOverride = TargetPlatform.linux;
-  addTearDown(() => debugDefaultTargetPlatformOverride = null);
-}
-
-Future<void> _decodeLogo(WidgetTester tester) => tester.runAsync(() async {
-  await precacheImage(
-    const AssetImage(jmcLogoAsset),
-    tester.element(find.byType(Image)),
-  );
-});
 
 void main() {
   testWidgets(
     'startup recovers locally after synchronous initialization fails',
     (tester) async {
-      _useWidgetStartup();
       var attempts = 0;
       await tester.pumpWidget(
         app.ApplicationStartup(
@@ -39,8 +25,6 @@ void main() {
           },
         ),
       );
-      expect(find.text('लक्ष्य आपका साथ हमारा'), findsOneWidget);
-      await _decodeLogo(tester);
       await tester.pumpAndSettle();
       expect(find.text('JMC Study Hub could not start.'), findsOneWidget);
 
@@ -57,7 +41,8 @@ void main() {
   testWidgets('branded startup follows initialization without a timed delay', (
     tester,
   ) async {
-    _useWidgetStartup();
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
     await tester.binding.setSurfaceSize(const Size(320, 420));
     addTearDown(() => tester.binding.setSurfaceSize(null));
     final initialized = Completer<app.JmcApp>();
@@ -67,11 +52,11 @@ void main() {
     expect(find.text('लक्ष्य आपका साथ हमारा'), findsOneWidget);
     expect(find.byType(Image), findsOneWidget);
     expect(find.text('Getting things ready…'), findsOneWidget);
+    expect(tester.binding.sendFramesToEngine, isTrue);
     expect(
       tester.widget<Scaffold>(find.byType(Scaffold)).backgroundColor,
       JmcColors.navy,
     );
-    await _decodeLogo(tester);
     initialized.complete(
       const app.JmcApp.guestDemo(repository: FixtureCourseRepository()),
     );
@@ -79,6 +64,13 @@ void main() {
     await tester.pump();
     expect(find.text('लक्ष्य आपका साथ हमारा'), findsNothing);
     expect(find.byType(NavigationBar), findsOneWidget);
+    final homeFade = find.ancestor(
+      of: find.byType(NavigationBar),
+      matching: find.byType(Opacity),
+    );
+    expect(tester.widget<Opacity>(homeFade.first).opacity, lessThan(1));
+    await tester.pump(const Duration(milliseconds: 160));
+    expect(tester.widget<Opacity>(homeFade.first).opacity, 1);
   });
 
   testWidgets(

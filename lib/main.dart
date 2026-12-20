@@ -3,8 +3,7 @@ import 'dart:async';
 // Keep the SDK's Material library while it remains available in this toolchain.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
-import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, kDebugMode, kIsWeb;
+import 'package:flutter/foundation.dart' show kDebugMode;
 
 import 'app_config.dart';
 import 'features/accounts_session/connected_learner.dart';
@@ -30,6 +29,7 @@ import 'features/learner/order_history_page.dart';
 import 'features/notifications/notification_page.dart';
 import 'features/student_resources/article_repository.dart';
 import 'navigation_shell.dart';
+import 'features/catalogue/course.dart' show CourseTaxonomyFilter;
 import 'shared/branded_startup.dart';
 import 'shared/jmc_theme.dart';
 import 'shared/json_client.dart';
@@ -163,6 +163,7 @@ class JmcApp extends StatelessWidget {
       Key? key,
       FixtureAuthFlow? authFixture,
       CoursesRepository? accessRepository,
+      ValueChanged<CourseTaxonomyFilter>? onTaxonomy,
     ) => CataloguePage(
       key: key,
       repository: repository,
@@ -178,9 +179,10 @@ class JmcApp extends StatelessWidget {
       publicDetails: publicCourseDetails,
       learner: connectedLearner,
       showAppBar: source == CatalogueSource.controlledLive,
+      onTaxonomy: onTaxonomy,
     );
     return source == CatalogueSource.controlledLive
-        ? catalogue(null, null, null)
+        ? catalogue(null, null, null, null)
         : NavigationShell(
             buildCatalogue: catalogue,
             guestDemo: guestDemo,
@@ -229,20 +231,10 @@ class ApplicationStartup extends StatefulWidget {
 
 class _ApplicationStartupState extends State<ApplicationStartup> {
   late Future<JmcApp> _startup;
-  bool _brandPainted = false;
-  bool _holdingFirstFrame = false;
-  bool _presentingBrand = false;
 
   @override
   void initState() {
     super.initState();
-    final binding = WidgetsBinding.instance;
-    if (!kIsWeb &&
-        defaultTargetPlatform == TargetPlatform.android &&
-        !binding.firstFrameRasterized) {
-      binding.deferFirstFrame();
-      _holdingFirstFrame = true;
-    }
     _initialize();
   }
 
@@ -251,46 +243,25 @@ class _ApplicationStartupState extends State<ApplicationStartup> {
     _startup = Future<JmcApp>.sync(widget.initialize)..ignore();
   }
 
-  void _releaseFirstFrame() {
-    if (!_holdingFirstFrame) return;
-    _holdingFirstFrame = false;
-    WidgetsBinding.instance.allowFirstFrame();
-  }
-
-  Future<void> _presentBrand() async {
-    if (!mounted || _brandPainted || _presentingBrand) return;
-    _presentingBrand = true;
-    if (_holdingFirstFrame) {
-      // Submit the decoded brand as the first Android frame before switching
-      // the route. The splash duration follows rendering and initialization.
-      final binding = WidgetsBinding.instance;
-      _releaseFirstFrame();
-      await binding.waitUntilFirstFrameRasterized;
-      await binding.endOfFrame;
-    }
-    if (mounted) setState(() => _brandPainted = true);
-  }
-
-  @override
-  void dispose() {
-    _releaseFirstFrame();
-    super.dispose();
-  }
-
   @override
   Widget build(BuildContext context) => buildJmcApplication(
     FutureBuilder<JmcApp>(
       future: _startup,
       builder: (context, snapshot) {
-        if (!_brandPainted ||
-            snapshot.connectionState != ConnectionState.done) {
-          return BrandedStartup(
-            onLogoPainted: () => unawaited(_presentBrand()),
-          );
+        if (snapshot.connectionState != ConnectionState.done) {
+          return const BrandedStartup();
         }
-        if (snapshot.connectionState == ConnectionState.done &&
-            snapshot.hasData) {
-          return snapshot.requireData._buildHome();
+        if (snapshot.hasData) {
+          final home = snapshot.requireData._buildHome();
+          if (MediaQuery.disableAnimationsOf(context)) return home;
+          return TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.94, end: 1),
+            duration: const Duration(milliseconds: 160),
+            curve: Curves.easeOut,
+            builder: (_, opacity, child) =>
+                Opacity(opacity: opacity, child: child),
+            child: home,
+          );
         }
         return Scaffold(
           appBar: AppBar(title: const Text('JMC Study Hub')),

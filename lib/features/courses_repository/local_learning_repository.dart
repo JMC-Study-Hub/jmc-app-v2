@@ -9,10 +9,13 @@ import '../../shared/debug_local_https_transport.dart';
 import '../../shared/json_client.dart';
 import '../catalogue/local_course_client.dart';
 import '../courses_contract/course_requests.dart';
+import '../courses_contract/academic_write_authorization.dart';
 import '../courses_contract/course_responses.dart';
 import 'protected_reading_repository.dart';
+import 'local_quiz_repository.dart';
 import 'protected_learning_repository.dart';
 import 'session_courses_repository.dart';
+import '../mock_tests/mock_test_repository.dart' show mockTestStudents;
 
 const localReadingLessonIds = {26541, 26542};
 const localCompletionStudentId = 8983;
@@ -28,7 +31,9 @@ SessionCoursesRepository controlledLocalCourses({
   origin: Uri.https(localCoursesHost),
   request: request,
   allowsStudent: (id) =>
-      id != localQuizStudentId && approvedLocalStudents.containsValue(id),
+      id != localQuizStudentId &&
+      !mockTestStudents.contains(id) &&
+      approvedLocalStudents.containsValue(id),
   // LocalWP applies entitlement before counting and paginating the results.
   learningCountsAreCandidates: false,
 );
@@ -38,10 +43,20 @@ Set<DebugLocalRoute> localProtectedLearningRoutes({
   required bool completion,
   bool video = false,
   bool progressAcceptance = false,
+  bool fullCurriculum = false,
 }) => {
   ..._learningRoutes(localSyntheticCourseId, localReadingLessonIds, completion),
+  if (fullCurriculum)
+    _route(CoursesRequests.localCurriculum(localSyntheticCourseId, full: true)),
   if (progressAcceptance) ...[
     _route(CoursesRequests.entitlement(localProgressAcceptanceCourseId)),
+    if (fullCurriculum)
+      _route(
+        CoursesRequests.localCurriculum(
+          localProgressAcceptanceCourseId,
+          full: true,
+        ),
+      ),
     ..._learningRoutes(
       localProgressAcceptanceCourseId,
       localProgressAcceptanceLessonIds,
@@ -90,6 +105,7 @@ final class LocalLearningRepository
     SessionCoursesRepository courses, {
     required bool completionEnabled,
     bool videoEnabled = false,
+    bool fullCurriculum = false,
     ProtectedReadingRequest? richReading,
   }) : this._(
          courses,
@@ -97,18 +113,37 @@ final class LocalLearningRepository
          videoEnabled: videoEnabled,
          richReading: richReading,
          progressAcceptance: false,
+         fullCurriculum: fullCurriculum,
        );
 
   LocalLearningRepository.progressAcceptance(
     SessionCoursesRepository courses, {
     required bool completionEnabled,
     ProtectedReadingRequest? richReading,
+    bool fullCurriculum = false,
   }) : this._(
          courses,
          completionEnabled: completionEnabled,
          videoEnabled: false,
          richReading: richReading,
          progressAcceptance: true,
+         fullCurriculum: fullCurriculum,
+       );
+
+  LocalLearningRepository.academic(
+    SessionCoursesRepository courses, {
+    required int courseId,
+    required bool writesEnabled,
+    required LocalQuizRepository Function(int) quizFor,
+  }) : this._(
+         courses,
+         completionEnabled: writesEnabled,
+         videoEnabled: false,
+         richReading: null,
+         progressAcceptance: false,
+         fullCurriculum: true,
+         selectedCourse: courseId,
+         academicQuizFor: quizFor,
        );
 
   LocalLearningRepository._(
@@ -117,6 +152,9 @@ final class LocalLearningRepository
     required this.videoEnabled,
     required ProtectedReadingRequest? richReading,
     required bool progressAcceptance,
+    required this.fullCurriculum,
+    this.selectedCourse,
+    this.academicQuizFor,
   }) : _richReading = richReading,
        _progressAcceptance = progressAcceptance {
     if (courses.origin.origin != 'https://$localCoursesHost') {
@@ -127,8 +165,12 @@ final class LocalLearningRepository
   final SessionCoursesRepository courses;
   final bool completionEnabled;
   final bool videoEnabled;
+  final bool fullCurriculum;
   final ProtectedReadingRequest? _richReading;
   final bool _progressAcceptance;
+  final int? selectedCourse;
+  final LocalQuizRepository Function(int)? academicQuizFor;
+  bool get academic => selectedCourse != null;
   bool _submitting = false;
 
   @override
@@ -141,24 +183,39 @@ final class LocalLearningRepository
           supportsLesson: (id) => canRead && supportsLesson(id),
         );
 
-  int get courseId => _progressAcceptance
-      ? localProgressAcceptanceCourseId
-      : localSyntheticCourseId;
+  int get courseId =>
+      selectedCourse ??
+      (_progressAcceptance
+          ? localProgressAcceptanceCourseId
+          : localSyntheticCourseId);
   Set<int> get _lessons => _progressAcceptance
       ? localProgressAcceptanceLessonIds
       : localReadingLessonIds;
   int? get _student => courses.session.presentation.identity?.id;
   bool get controlledLocal => true;
-  bool get canRead => _progressAcceptance
+  bool get canRead => academic
+      ? _student == academicPhysicalActorId &&
+            courses.hasRetainedEnrollment(courseId)
+      : _progressAcceptance
       ? _student == localProgressAcceptanceStudentId
       : _student != localProgressAcceptanceStudentId &&
             _student != localQuizStudentId &&
+            _student != academicPhysicalActorId &&
+            !mockTestStudents.contains(_student) &&
             approvedLocalStudents.containsValue(_student);
   bool get canReadProgress => true;
-  bool get canReadCompletion => true;
-  bool get canSubmitLesson => canSubmit;
-  bool get canSubmitCourse => canSubmit;
-  bool supportsLesson(int id) => _lessons.contains(id);
+  bool get canReadCompletion => !academic;
+  bool get canSubmitLesson =>
+      academic ? canRead && completionEnabled : canSubmit;
+  bool get canSubmitCourse => !academic && canSubmit;
+  bool supportsLesson(int id) => academic
+      ? courses
+                .cachedNativeCurriculum(courseId)
+                ?.curriculum
+                .items
+                .any((item) => item.id == id && isAccessibleReading(item)) ==
+            true
+      : _lessons.contains(id);
 
   @override
   bool supportsVideoPlayback(int id) =>
@@ -192,7 +249,9 @@ final class LocalLearningRepository
   Future<AccountsResult<LocalCurriculumResponse>?> curriculum() async {
     final scope = courses.session.accountScope;
     final authorization = courses.session.authorizationContext;
-    final result = await _read(CoursesRequests.localCurriculum(courseId));
+    final result = await _read(
+      CoursesRequests.localCurriculum(courseId, full: fullCurriculum),
+    );
     if (scope != courses.session.accountScope) return null;
     if (authorization == courses.session.authorizationContext) {
       if (result is AccountsSuccess<LocalCurriculumResponse>) {
@@ -235,11 +294,41 @@ final class LocalLearningRepository
   Future<AccountsResult<T>?> _read<T>(CoursesRequest<T> request) =>
       canRead ? courses.readProtected(request) : Future.value(null);
 
-  Future<AccountsResult<LessonCompletionResponse>?> completeLesson(int id) =>
-      _submit(CoursesRequests.completeLesson(courseId, _approved(id)));
+  Future<AccountsResult<LessonCompletionResponse>?> completeLesson(
+    int id,
+  ) async {
+    if (!academic) {
+      return _submit(CoursesRequests.completeLesson(courseId, _approved(id)));
+    }
+    if (!canSubmitLesson || _submitting) return null;
+    _submitting = true;
+    try {
+      final scope = courses.session.authorizationContext;
+      final native = await curriculum();
+      if (native is! AccountsSuccess<LocalCurriculumResponse> ||
+          !supportsLesson(id))
+        return null;
+      final reading = await lesson(id);
+      bool eligible() =>
+          scope != null &&
+          courses.session.authorizationContext == scope &&
+          canSubmitLesson &&
+          supportsLesson(id) &&
+          reading is AccountsSuccess<ProtectedLessonResponse> &&
+          reading.data.completed == false;
+      if (!eligible()) return null;
+      return await courses.submitCompletion(
+        CoursesRequests.completeLesson(courseId, id),
+        academicEligible: eligible,
+      );
+    } finally {
+      _submitting = false;
+    }
+  }
 
-  Future<AccountsResult<LocalCourseCompletion>?> completeCourse() =>
-      _submit(CoursesRequests.localCompletion(courseId, submit: true));
+  Future<AccountsResult<LocalCourseCompletion>?> completeCourse() => academic
+      ? Future.value(null)
+      : _submit(CoursesRequests.localCompletion(courseId, submit: true));
 
   int _approved(int id) {
     if (!supportsLesson(id))

@@ -24,6 +24,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
     this.onLearningPage,
     this.onLearningInvalidated,
     this.allowsLearning,
+    this.allowsProtectedRead,
     this.productionRichReading = false,
     this.learningCountsAreCandidates = true,
     DateTime Function()? clock,
@@ -38,6 +39,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
   final JsonRequest _request;
   final bool Function(int studentId)? allowsStudent;
   final bool Function()? allowsLearning;
+  final bool Function(CoursesRequest<Object?> request)? allowsProtectedRead;
   final bool productionRichReading;
   final void Function(int scope, int page, LearningResponse? data)?
   onLearningPage;
@@ -442,6 +444,12 @@ final class SessionCoursesRepository extends ChangeNotifier {
   }) async {
     var status = 0;
     try {
+      if (!request.operation.isWrite &&
+          allowsProtectedRead?.call(request) == false) {
+        throw const HttpException(
+          'The resource is outside the verified course.',
+        );
+      }
       final uri = origin.replace(
         path: request.route,
         queryParameters: request.query.isEmpty ? null : request.query,
@@ -462,6 +470,10 @@ final class SessionCoursesRepository extends ChangeNotifier {
               onResponse: onResponse,
             ));
       status = response.status;
+      if (!request.operation.isWrite &&
+          allowsProtectedRead?.call(request) == false) {
+        throw const HttpException('The verified course changed.');
+      }
       if (productionRichReading &&
           imageKey == null &&
           (request.operation == CoursesOperation.protectedLesson ||

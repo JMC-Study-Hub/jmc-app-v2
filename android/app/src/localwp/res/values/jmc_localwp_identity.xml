@@ -1,0 +1,5 @@
+﻿<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="jmc_localwp_launcher_name">JMC LocalWP</string>
+    <color name="jmc_localwp_launcher_yellow">#F2D94E</color>
+</resources>

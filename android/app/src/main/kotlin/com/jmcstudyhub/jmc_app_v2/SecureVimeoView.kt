@@ -84,11 +84,9 @@ private class SecureVimeoView(
     private var previousOrientation: Int? = null
     private var ready = false
     private var closed = false
-    @Volatile private var redemptionStarted = false
     private var pollingStarted = false
     private var pollInFlight = false
     private var playbackPaused = false
-    private val allowedPost = AtomicBoolean()
     private val sawCaptionRequest = AtomicBoolean()
     private val sawMediaRequest = AtomicBoolean()
     private var sawPlayRequest = false
@@ -178,18 +176,16 @@ private class SecureVimeoView(
             ): WebResourceResponse? {
                 val url = request.url.toString()
                 val read = request.method == "GET" || request.method == "HEAD"
-                val mediaPreflight = config.pilotLessonId != null &&
-                    redemptionStarted && !request.isForMainFrame &&
+                val mediaPreflight = config.productionLessonId != null &&
+                    config.redemption?.started == true && !request.isForMainFrame &&
                     VimeoMediaPreflight.allows(url, request.method, request.requestHeaders)
                 val allowed = if (request.isForMainFrame) {
-                    url == config.page && if (config.redeem) {
-                        request.method == "POST" &&
-                            request.requestHeaders.keys.none {
-                                it.equals("Authorization", true) || it.equals("Cookie", true)
-                            } && allowedPost.compareAndSet(true, false)
-                    } else read
+                    url == config.page && (config.redemption?.allowsMainRequest(
+                        url, request.method, request.requestHeaders
+                    ) ?: read)
                 } else {
-                    mediaPreflight || (read && config.allowsResource(url))
+                    (!config.redeem || config.redemption?.started == true) &&
+                        (mediaPreflight || (read && config.allowsResource(url)))
                 }
                 if (diagnostics) {
                     when {
@@ -329,20 +325,14 @@ private class SecureVimeoView(
     private fun redeem(args: Map<*, *>?): Boolean {
         val config = policy ?: return false
         val player = webView ?: return false
-        if (!config.redeem || closed || redemptionStarted) return false
-        redemptionStarted = true
-        val form = args?.get("body") as? String ?: return false
-        val expiresAt = args["expiresAt"] as? Long ?: return false
-        if (form.length != 70 || !form.matches(Regex("grant=[a-f0-9]{64}")) ||
-            expiresAt - System.currentTimeMillis() !in 1L..45_000L
-        ) {
+        if (closed) return false
+        val bytes = config.redemption?.begin(args, System.currentTimeMillis())
+        if (bytes == null) {
             trace("redemption_input_rejected")
             return false
         }
-        allowedPost.set(true)
         handler.postDelayed(readyDeadline, 15_000)
         // postUrl sends form data and lets Chromium use the genuine page origin.
-        val bytes = form.toByteArray(Charsets.US_ASCII)
         return runCatching { player.postUrl(config.page, bytes) }
             .onSuccess { trace("redemption_started") }
             .onFailure { trace("redemption_webview_rejected") }
@@ -386,7 +376,7 @@ private class SecureVimeoView(
                     "caption_autogen_track", "caption_autogen_selected" -> {
                         val language = event.opt("language") as? String
                         if (language != null && autogenLanguage.matches(language)) {
-                            val lesson = config.pilotLessonId
+                            val lesson = config.productionLessonId
                             if (lesson != null) Log.i("JMC_VIMEO_PILOT", "lesson=$lesson $type language=$language")
                         }
                         return@mapNotNull null
@@ -520,7 +510,7 @@ private class SecureVimeoView(
     }
 
     private fun trace(stage: String, code: Int? = null) {
-        val lesson = policy?.pilotLessonId ?: return
+        val lesson = policy?.productionLessonId ?: return
         Log.i("JMC_VIMEO_PILOT", "lesson=$lesson $stage" + if (code == null) "" else " code=$code")
     }
 
@@ -536,7 +526,7 @@ private class SecureVimeoView(
     private fun release(rendererGone: Boolean = false) {
         if (closed) return
         closed = true
-        allowedPost.set(false)
+        policy?.redemption?.close()
         channel.setMethodCallHandler(null)
         handler.removeCallbacksAndMessages(null)
         hideFullscreen(notifyPlayer = !rendererGone)
@@ -564,9 +554,10 @@ private class PlayerPolicy(
     private val origin: String,
     private val videoId: String?,
     private val resourceHosts: Set<String>,
-    val redeem: Boolean,
-    val pilotLessonId: Int? = null
+    val redemption: VimeoRedemption? = null
 ) {
+    val redeem: Boolean get() = redemption != null
+    val productionLessonId: Long? get() = redemption?.productionLessonId
     fun isEmbed(url: String): Boolean {
         val parsed = secureUri(url) ?: return false
         return parsed.host == "player.vimeo.com" && if (redeem) {
@@ -674,7 +665,7 @@ private class PlayerPolicy(
                   send({method: 'setCurrentTime', value: seconds});
                 }
               };
-              const diagnose = ${pilotLessonId != null};
+              const diagnose = ${productionLessonId != null};
               const note = (type, count) => {
                 if (diagnose && events.length < 48) events.push({type, count});
               };
@@ -791,23 +782,18 @@ private class PlayerPolicy(
             val origin = args["origin"] as? String ?: return null
             val parsed = secureUri(page) ?: return null
             if (args["redeem"] == true) {
-                val local = origin == "https://jmc-dev.local" &&
-                    page == "$origin/wp-json/jmc-mobile/v1/lessons/26541/video/player"
-                val pilotLesson = if (productionPilotAllowed && origin == "https://jmcstudyhub.com")
-                    productionPilotLessons.firstOrNull { page == "$origin/wp-json/jmc-mobile/v1/lessons/$it/video/player" }
-                else null
-                if (!(debuggable && local) && pilotLesson == null) return null
-                return PlayerPolicy(page, origin, null, emptySet(), true, pilotLesson)
+                val redemption = VimeoRedemption.parse(page, origin, debuggable, productionPilotAllowed)
+                    ?: return null
+                return PlayerPolicy(page, origin, null, emptySet(), redemption)
             }
             val videoId = args["videoId"] as? String ?: return null
             val hosts = args["resourceHosts"] as? List<*> ?: return null
             if (originOf(parsed) != origin || parsed.host == "player.vimeo.com" ||
+                parsed.path.startsWith("/wp-json/jmc-mobile/v1/") ||
                 !videoId.matches(Regex("[1-9][0-9]{0,19}")) ||
                 hosts.any { it !is String || !it.matches(hostPattern) }
             ) return null
-            return PlayerPolicy(page, origin, videoId, hosts.filterIsInstance<String>().toSet(), false)
+            return PlayerPolicy(page, origin, videoId, hosts.filterIsInstance<String>().toSet())
         }
-
-        private val productionPilotLessons = setOf(178432, 178433, 178434, 173375, 173376, 173377)
     }
 }

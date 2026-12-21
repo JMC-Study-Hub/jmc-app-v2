@@ -48,11 +48,14 @@ const _acceptedLifecycle = {
   AccountLifecycle.accountDeletion,
 };
 
+Widget _buildLocalApplication(Widget home) =>
+    buildJmcApplication(home, localEnvironment: true);
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   if (!kDebugMode) {
     runApp(
-      buildJmcApplication(
+      _buildLocalApplication(
         const ResourcePage(
           title: 'Controlled local course',
           children: [Text('The controlled local mode requires a debug build.')],
@@ -70,6 +73,7 @@ Future<void> main() async {
     const richReading = bool.fromEnvironment('JMC_LOCAL_RICH_READING');
     const videoEnabled = bool.fromEnvironment('JMC_LOCAL_VIDEO');
     const quizAttempts = bool.fromEnvironment('JMC_LOCAL_QUIZ_ATTEMPTS');
+    const stageA = bool.fromEnvironment('JMC_AUTH_STAGE_A_READ');
     final enableQuiz = check == 'unified' && quizAttempts && !completionEnabled;
     const quizReview = bool.fromEnvironment('JMC_LOCAL_QUIZ_REVIEW');
     const fullCurriculum = bool.fromEnvironment('JMC_LOCAL_FULL_CURRICULUM');
@@ -88,6 +92,23 @@ Future<void> main() async {
       );
     }
     const mockReadiness = bool.fromEnvironment('JMC_LOCAL_MOCK_TEST_READINESS');
+    if (stageA &&
+        (check != 'unified' ||
+            completionEnabled ||
+            richReading ||
+            videoEnabled ||
+            quizAttempts ||
+            quizReview ||
+            fullCurriculum ||
+            catalogueFilters ||
+            mockTests ||
+            mockWrites ||
+            mockReadiness ||
+            const bool.fromEnvironment('JMC_LOCAL_GOOGLE_AUTH') ||
+            const bool.fromEnvironment('JMC_LOCAL_QUIZ_READINESS') ||
+            const bool.fromEnvironment('JMC_LOCAL_PROGRESS_READINESS'))) {
+      throw ArgumentError('Stage A requires Unified read-only mode.');
+    }
     if (mockWrites && mockReadiness) {
       throw ArgumentError(
         'MTP readiness probes require writes to be disabled.',
@@ -107,7 +128,7 @@ Future<void> main() async {
         !videoEnabled &&
         GoogleOAuthConfiguration.local.serverClientId == approvedAudience;
     final acceptedLifecycle =
-        check == 'unified' && !mockWrites && !mockReadiness
+        check == 'unified' && !stageA && !mockWrites && !mockReadiness
         ? _acceptedLifecycle
         : const <AccountLifecycle>{};
     final authorizedPaths = switch (check) {
@@ -154,52 +175,62 @@ Future<void> main() async {
       authorizedPaths: authorizedPaths,
       richReadingEnabled: check == 'unified' && richReading,
       dynamicRoute: (route) =>
-          academicRoute(route) ||
+          (stageA
+              ? academicSession?.authorizationContext != null &&
+                    allowsStageALocalRead(
+                      route,
+                      academicSession?.presentation.identity?.id,
+                    )
+              : academicRoute(route)) ||
           (enableQuiz &&
               academicSession?.presentation.identity?.id !=
                   academicPhysicalActorId &&
               LocalQuizRepository.allowsAttemptRoute(route)) ||
           (enableQuizReview && LocalQuizRepository.allowsReviewRoute(route)) ||
-          (catalogueFilters &&
+          (!stageA &&
+              catalogueFilters &&
               check == 'unified' &&
               LocalPublicCataloguePage.allowsFilteredRoute(route)) ||
           (enableMockTests && mockTestReadRoute(route)) ||
           (mockWrites && mockTestWriteRoute(route)),
       authorizedRoutes: check == 'integration' || check == 'unified'
-          ? {
-              ...ControlledAccountsRepository.routesFor(
-                acceptedLifecycle,
-                unifiedGoogle: unifiedGoogle,
-              ),
-              for (var page = 1; page <= 500; page++)
-                LocalPublicCataloguePage.routeFor(page),
-              LocalCourseEntitlement.route,
-              if (check == 'unified') LocalQuizRepository.overviewRoute,
-              if (enableQuiz) LocalQuizRepository.curriculumRoute,
-              if (check == 'unified' && fullCurriculum)
-                LocalQuizRepository.fullCurriculumRoute,
-              ...localProtectedLearningRoutes(
-                completion: completionEnabled,
-                video: check == 'unified' && videoEnabled,
-                progressAcceptance: check == 'unified',
-                fullCurriculum: check == 'unified' && fullCurriculum,
-              ),
-              for (var page = 1; page <= 500; page++)
-                (
-                  path: CoursesRequests.learning().route,
-                  method: 'GET',
-                  query: 'page=$page&per_page=20',
-                  bearer: true,
-                  body: false,
-                ),
-            }
+          ? stageA
+                ? ControlledAccountsRepository.routesFor(const {})
+                : {
+                    ...ControlledAccountsRepository.routesFor(
+                      acceptedLifecycle,
+                      unifiedGoogle: unifiedGoogle,
+                    ),
+                    for (var page = 1; page <= 500; page++)
+                      LocalPublicCataloguePage.routeFor(page),
+                    LocalCourseEntitlement.route,
+                    if (check == 'unified') LocalQuizRepository.overviewRoute,
+                    if (enableQuiz) LocalQuizRepository.curriculumRoute,
+                    if (check == 'unified' && fullCurriculum)
+                      LocalQuizRepository.fullCurriculumRoute,
+                    ...localProtectedLearningRoutes(
+                      completion: completionEnabled,
+                      video: check == 'unified' && videoEnabled,
+                      progressAcceptance: check == 'unified',
+                      fullCurriculum: check == 'unified' && fullCurriculum,
+                    ),
+                    for (var page = 1; page <= 500; page++)
+                      (
+                        path: CoursesRequests.learning().route,
+                        method: 'GET',
+                        query: 'page=$page&per_page=20',
+                        bearer: true,
+                        body: false,
+                      ),
+                  }
           : const {},
     );
     if (check == 'unified') {
       final accounts = ControlledAccountsRepository(
         transport.requestResponse,
-        account1: true,
-        account3: true,
+        account1: !stageA,
+        account3: !stageA,
+        stageARead: stageA,
         googleVerificationEmail: unifiedGoogle
             ? const String.fromEnvironment(
                 'JMC_LOCAL_GOOGLE_VERIFICATION_EMAIL',
@@ -272,6 +303,7 @@ Future<void> main() async {
         });
       }
       final courses = controlledLocalCourses(
+        stageA: stageA,
         session: session,
         request: transport.requestResponse,
       );
@@ -336,6 +368,7 @@ Future<void> main() async {
       }
       runApp(
         buildAuthenticatedApplication(
+          localEnvironment: true,
           ConnectedLearner(
             accounts: accounts,
             googleAuthentication: GoogleOAuthConfiguration.local.bind(
@@ -344,8 +377,17 @@ Future<void> main() async {
             ),
             session: session,
             courses: courses,
-            localQuiz: quiz,
-            academicLearning: academicEnabled
+            localQuiz: stageA ? null : quiz,
+            localStageACourses: stageA ? stageALocalCourses : const {},
+            academicLearning: stageA
+                ? (courseId) => stageALocalCourses.containsKey(courseId)
+                      ? academicCourses.putIfAbsent(
+                          courseId,
+                          () =>
+                              LocalLearningRepository.stageA(courses, courseId),
+                        )
+                      : null
+                : academicEnabled
                 ? (courseId) {
                     if (session.presentation.identity?.id !=
                             academicPhysicalActorId ||
@@ -378,21 +420,29 @@ Future<void> main() async {
                 : null,
             localServerCatalogue: catalogueFilters ? transport.get : null,
             mockTests: mockRepository,
-            localLearning: LocalLearningRepository(
-              courses,
-              completionEnabled: completionEnabled,
-              videoEnabled: videoEnabled,
-              richReading: richReading ? transport.getProtectedReading : null,
-              fullCurriculum: fullCurriculum,
-            ),
-            additionalLocalLearning: [
-              LocalLearningRepository.progressAcceptance(
-                courses,
-                completionEnabled: completionEnabled,
-                richReading: richReading ? transport.getProtectedReading : null,
-                fullCurriculum: fullCurriculum,
-              ),
-            ],
+            localLearning: stageA
+                ? null
+                : LocalLearningRepository(
+                    courses,
+                    completionEnabled: completionEnabled,
+                    videoEnabled: videoEnabled,
+                    richReading: richReading
+                        ? transport.getProtectedReading
+                        : null,
+                    fullCurriculum: fullCurriculum,
+                  ),
+            additionalLocalLearning: stageA
+                ? const []
+                : [
+                    LocalLearningRepository.progressAcceptance(
+                      courses,
+                      completionEnabled: completionEnabled,
+                      richReading: richReading
+                          ? transport.getProtectedReading
+                          : null,
+                      fullCurriculum: fullCurriculum,
+                    ),
+                  ],
             bootstrap: () async {
               await transport.verifyHttps();
               final response = await accounts.send(
@@ -406,7 +456,7 @@ Future<void> main() async {
             validateIdentifier: accounts.validateIdentifier,
             acceptedLifecycle: acceptedLifecycle,
             accountMutationStudent: approvedLocalAccountMutationStudent,
-            account1: true,
+            account1: !stageA,
             isDisposableAccount: accounts.isDisposableAccount,
             isProfileOnlyAccount: accounts.isGoogleProfileStudent,
           ),
@@ -434,7 +484,7 @@ Future<void> main() async {
     );
     if (check == 'integration') {
       runApp(
-        buildJmcApplication(
+        _buildLocalApplication(
           ControlledAccountsDemoPage(
             repository: ControlledAccountsRepository(
               transport.requestResponse,
@@ -468,7 +518,7 @@ Future<void> main() async {
     }
     if (check == 'accounts') {
       runApp(
-        buildJmcApplication(
+        _buildLocalApplication(
           LocalAccountsPage(
             client: LocalAccountsClient(
               verifyHttps: () async {
@@ -487,10 +537,10 @@ Future<void> main() async {
       );
       return;
     }
-    runApp(buildJmcApplication(coursePage()));
+    runApp(_buildLocalApplication(coursePage()));
   } on Object {
     runApp(
-      buildJmcApplication(
+      _buildLocalApplication(
         const ResourcePage(
           title: 'Controlled local course',
           children: [

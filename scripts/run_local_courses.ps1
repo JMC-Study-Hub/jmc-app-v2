@@ -3,6 +3,7 @@ param(
     [ValidateSet('Courses', 'Accounts', 'Integration', 'Unified')]
     [string]$Mode = 'Courses',
     [switch]$EnableCompletion,
+    [switch]$EnableStageARead,
     [switch]$EnableRichReading,
     [switch]$EnableVideo,
     [switch]$EnableQuizAttempts,
@@ -19,6 +20,12 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+if ($EnableStageARead -and ($Mode -ne 'Unified' -or $EnableCompletion -or $EnableRichReading -or
+    $EnableVideo -or $EnableQuizAttempts -or $EnableQuizReview -or $EnableFullCurriculum -or
+    $EnableCatalogueFilters -or $EnableMockTests -or $EnableMockTestWrites -or $EnableGoogle -or
+    $ReadinessServiceInfo)) {
+    throw 'Stage A requires Unified mode with other acceptance options disabled.'
+}
 if ($EnableCompletion -and $Mode -notin @('Integration', 'Unified')) {
     throw 'Completion is available only in controlled Integration or Unified mode.'
 }
@@ -52,7 +59,7 @@ if ($ReadinessServiceInfo -and $Mode -ne 'Unified') {
 if ($EnableGoogle -and ($Mode -ne 'Unified' -or $EnableCompletion -or $EnableVideo -or $EnableQuizAttempts -or $EnableMockTestWrites -or $ReadinessServiceInfo)) {
     throw 'Google acceptance requires Unified without completion, video, quiz attempts, mock writes or readiness probes.'
 }
-if ($BuildOnly -and !$EnableGoogle -and !$EnableMockTests -and !($EnableQuizReview -and $EnableFullCurriculum -and $EnableCatalogueFilters)) {
+if ($BuildOnly -and !$EnableStageARead -and !$EnableGoogle -and !$EnableMockTests -and !($EnableQuizReview -and $EnableFullCurriculum -and $EnableCatalogueFilters)) {
     throw 'BuildOnly requires a Unified Google, mock test or consolidated core acceptance configuration.'
 }
 $project = Split-Path -Parent $PSScriptRoot
@@ -132,6 +139,7 @@ try {
         "--dart-define=JMC_LOCAL_MOCK_TESTS=$mockTests",
         "--dart-define=JMC_LOCAL_MOCK_TEST_WRITES=$mockWrites"
     )
+    if ($EnableStageARead) { $localArgs += '--dart-define=JMC_AUTH_STAGE_A_READ=true' }
     if ($BuildOnly) {
         flutter --no-version-check build apk @localArgs @googleOAuth
         if ($LASTEXITCODE -ne 0) { throw 'Flutter could not build the controlled LocalWP APK.' }

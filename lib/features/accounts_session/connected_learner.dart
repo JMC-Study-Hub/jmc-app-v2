@@ -25,6 +25,7 @@ final class ConnectedLearner {
     this.localLearning,
     this.additionalLocalLearning = const [],
     this.academicLearning,
+    this.localStageACourses = const {},
     this.localQuiz,
     this.localServerCatalogue,
     this.mockTests,
@@ -58,6 +59,7 @@ final class ConnectedLearner {
   final ProtectedLearningRepository? Function(int)? academicLearning;
   final LocalCourseGet? localServerCatalogue;
   final MockTestRepository? mockTests;
+  final Map<int, String> localStageACourses;
   final ProtectedLearningRepository? Function(int courseId)? remoteLearning;
   final bool Function()? remoteMyLearningAvailable;
   ProtectedLearningRepository? localLearningFor(int courseId) {

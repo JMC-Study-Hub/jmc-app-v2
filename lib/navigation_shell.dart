@@ -712,7 +712,29 @@ class _NavigationShellState extends State<NavigationShell>
                                 trailing: const Icon(Icons.chevron_right),
                                 onTap: () => _openCertificates(fixtureSession),
                               ),
-                            if (connected?.localQuiz case final quiz?
+                            if (connected != null &&
+                                connected.localStageACourses.isNotEmpty) ...[
+                              if (authorization != null)
+                                for (final entry
+                                    in connected.localStageACourses.entries)
+                                  if (connected.localLearningFor(entry.key)
+                                      case final repository?)
+                                    Card(
+                                      child: Column(
+                                        children: [
+                                          ListTile(title: Text(entry.value)),
+                                          LocalLearningActions(
+                                            key: ValueKey((
+                                              authorization.scope,
+                                              entry.key,
+                                            )),
+                                            courseTitle: entry.value,
+                                            repository: repository,
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                            ] else if (connected?.localQuiz case final quiz?
                                 when (quiz.attemptRoutesEnabled ||
                                         quiz.fullCurriculum) &&
                                     quiz.isApprovedStudent &&

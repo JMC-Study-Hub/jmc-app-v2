@@ -130,10 +130,14 @@ Future<bool> _openPreviewTerms() async {
   }
 }
 
-Widget buildAuthenticatedApplication(ConnectedLearner learner) {
+Widget buildAuthenticatedApplication(
+  ConnectedLearner learner, {
+  bool localEnvironment = false,
+}) {
   return CourseThumbnailScope(
     cache: GuestThumbnailCache(directory: FileCatalogueStorage.guestDirectory),
     child: ApplicationStartup(
+      localEnvironment: localEnvironment,
       initialize: () async {
         final catalogue = ConnectedGuestCatalogueRepository(
           storage: FileCatalogueStorage.guestDemo(),

@@ -205,25 +205,57 @@ class JmcApp extends StatelessWidget {
   }
 }
 
-Widget buildJmcApplication(Widget home) => Builder(
-  builder: (context) => MaterialApp(
-    title: 'JMC Study Hub',
-    theme: jmcTheme(
-      reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
-    ),
-    home: home,
-  ),
-);
+Widget buildJmcApplication(Widget home, {bool localEnvironment = false}) =>
+    Builder(
+      builder: (context) => MaterialApp(
+        title: localEnvironment ? 'JMC LocalWP' : 'JMC Study Hub',
+        theme: jmcTheme(
+          reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
+        ),
+        builder: localEnvironment
+            ? (context, child) => SafeArea(
+                top: false,
+                child: Column(
+                  children: [
+                    Expanded(child: child!),
+                    if (MediaQuery.viewInsetsOf(context).bottom == 0)
+                      const ColoredBox(
+                        color: JmcColors.paleLemon,
+                        child: SizedBox(
+                          width: double.infinity,
+                          child: Padding(
+                            padding: EdgeInsets.symmetric(vertical: 2),
+                            child: Text(
+                              'LOCALWP',
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                color: JmcColors.navy,
+                                fontSize: 11,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              )
+            : null,
+        home: home,
+      ),
+    );
 
 class ApplicationStartup extends StatefulWidget {
   const ApplicationStartup({
     super.key,
     required this.initialize,
     this.guestDemo = false,
+    this.localEnvironment = false,
   });
 
   final FutureOr<JmcApp> Function() initialize;
   final bool guestDemo;
+  final bool localEnvironment;
 
   @override
   State<ApplicationStartup> createState() => _ApplicationStartupState();
@@ -245,6 +277,7 @@ class _ApplicationStartupState extends State<ApplicationStartup> {
 
   @override
   Widget build(BuildContext context) => buildJmcApplication(
+    localEnvironment: widget.localEnvironment,
     FutureBuilder<JmcApp>(
       future: _startup,
       builder: (context, snapshot) {

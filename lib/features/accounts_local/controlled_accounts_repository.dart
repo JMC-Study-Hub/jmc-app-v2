@@ -11,6 +11,11 @@ import '../accounts_repository/accounts_repository.dart';
 import '../courses_contract/academic_write_authorization.dart'
     show academicPhysicalActorId;
 
+const stageALocalStudents = {
+  'jmc_v2_academic_lab': 8996,
+  'jmc_stage_a_negative_20261220': 9011,
+  'jmc_test_quiz_01': 8988,
+};
 const localProgressAcceptanceStudentId = 8989;
 const localQuizStudentId = 8988;
 
@@ -44,9 +49,14 @@ final class ControlledAccountsRepository implements AccountsRepository {
     this.unifiedGoogle = false,
     this.account1 = false,
     this.account3 = false,
+    this.stageARead = false,
     this.googleVerificationEmail = '',
     Set<AccountLifecycle> acceptedLifecycle = const {},
-  }) : _acceptedLifecycle = Set.unmodifiable(acceptedLifecycle);
+  }) : _acceptedLifecycle = stageARead
+           ? const {}
+           : Set.unmodifiable(acceptedLifecycle);
+
+  final bool stageARead;
 
   static const _endpoints = <_Endpoint>{
     AccountsEndpoints.bootstrap,
@@ -175,7 +185,9 @@ final class ControlledAccountsRepository implements AccountsRepository {
   }
 
   bool get _googleAvailable =>
-      unifiedGoogle && _bootstrap?.supportsGoogleContinuations == true;
+      !stageARead &&
+      unifiedGoogle &&
+      _bootstrap?.supportsGoogleContinuations == true;
 
   bool isGoogleProfileStudent(int id) =>
       id == approvedLocalGoogleProfileStudent &&
@@ -240,6 +252,7 @@ final class ControlledAccountsRepository implements AccountsRepository {
       _acceptedLifecycle.contains(AccountLifecycle.registration);
 
   int? _approvedLogin(String identifier) {
+    if (stageARead) return stageALocalStudents[identifier];
     if (approvedLocalStudents[identifier] case final id?) return id;
     if (_allowRegisteredStudent &&
         _isFixtureAlias(identifier, _registrationLogin))
@@ -256,6 +269,7 @@ final class ControlledAccountsRepository implements AccountsRepository {
       : null;
 
   bool _canTryDisposableLogin(String identifier) =>
+      !stageARead &&
       account1 &&
       (_disposableAlias(identifier) != null ||
           (account3 &&
@@ -394,7 +408,8 @@ final class ControlledAccountsRepository implements AccountsRepository {
         bearer: accessToken,
         onResponse: (status, _) => onStatus?.call(endpoint.route, status),
       );
-      final result = account1 && endpoint == AccountsEndpoints.bootstrap
+      final result =
+          (account1 || stageARead) && endpoint == AccountsEndpoints.bootstrap
           ? AccountsEndpoints.bootstrapForOrigin(
                   Uri.https(localCoursesHost),
                 ).parseDecoded(
@@ -416,9 +431,11 @@ final class ControlledAccountsRepository implements AccountsRepository {
       ) when data is RegistrationOptions) {
         _registrationOptions = data;
       }
-      if (result case AccountsSuccess(
-        :final data,
-      ) when data is CurrentUserResponse && data.user.id == 8993) {
+      if (result case AccountsSuccess(:final data)
+          when data is CurrentUserResponse &&
+              (data.user.id == 8993 ||
+                  (stageARead &&
+                      !stageALocalStudents.containsValue(data.user.id)))) {
         return InvalidAccountsResponse(
           result.status,
           result.requestId,
@@ -432,7 +449,9 @@ final class ControlledAccountsRepository implements AccountsRepository {
       };
       if (pair != null) {
         final id = pair.user.id;
-        final approved = _googleEndpoints.contains(endpoint)
+        final approved = stageARead
+            ? stageALocalStudents.containsValue(id)
+            : _googleEndpoints.contains(endpoint)
             ? _googleSessionAllowed(endpoint, request, id)
             : approvedLocalStudents.containsValue(id) ||
                   (_allowRegisteredStudent && id == 8985) ||
@@ -441,7 +460,7 @@ final class ControlledAccountsRepository implements AccountsRepository {
         final disposable =
             !_googleEndpoints.contains(endpoint) &&
             (disposableLogin != null ||
-                (request is RefreshRequest && !approved)) &&
+                (request is RefreshRequest && !approved && !stageARead)) &&
             await _verifyDisposable(
               id,
               pair.accessToken,

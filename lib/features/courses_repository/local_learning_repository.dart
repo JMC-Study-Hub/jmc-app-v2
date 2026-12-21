@@ -3,7 +3,8 @@ import '../accounts_local/controlled_accounts_repository.dart'
     show
         approvedLocalStudents,
         localProgressAcceptanceStudentId,
-        localQuizStudentId;
+        localQuizStudentId,
+        stageALocalStudents;
 import '../accounts_session/fixture_session_controller.dart';
 import '../../shared/debug_local_https_transport.dart';
 import '../../shared/json_client.dart';
@@ -11,11 +12,32 @@ import '../catalogue/local_course_client.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/academic_write_authorization.dart';
 import '../courses_contract/course_responses.dart';
+import '../courses_contract/quiz_overview.dart';
 import 'protected_reading_repository.dart';
 import 'local_quiz_repository.dart';
 import 'protected_learning_repository.dart';
 import 'session_courses_repository.dart';
 import '../mock_tests/mock_test_repository.dart' show mockTestStudents;
+
+const stageALocalCourses = {
+  26576: 'Enrollment-based drip',
+  26580: 'Sequential drip',
+  26585: 'Prerequisite-based drip',
+};
+
+bool allowsStageALocalRead(DebugLocalRoute route, int? actor) =>
+    stageALocalStudents.containsValue(actor) &&
+    route.method == 'GET' &&
+    route.query == null &&
+    route.bearer &&
+    !route.body &&
+    const {
+      '/wp-json/jmc-mobile/v1/courses/26576/curriculum/full',
+      '/wp-json/jmc-mobile/v1/courses/26580/curriculum/full',
+      '/wp-json/jmc-mobile/v1/courses/26585/curriculum/full',
+      '/wp-json/jmc-mobile/v1/quizzes/26583',
+      '/wp-json/jmc-mobile/v1/quizzes/26588',
+    }.contains(route.path);
 
 const localReadingLessonIds = {26541, 26542};
 const localCompletionStudentId = 8983;
@@ -26,14 +48,16 @@ const localProgressAcceptanceLessonIds = {26557, 26558};
 SessionCoursesRepository controlledLocalCourses({
   required FixtureSessionController session,
   required JsonRequest request,
+  bool stageA = false,
 }) => SessionCoursesRepository(
   session: session,
   origin: Uri.https(localCoursesHost),
   request: request,
-  allowsStudent: (id) =>
-      id != localQuizStudentId &&
-      !mockTestStudents.contains(id) &&
-      approvedLocalStudents.containsValue(id),
+  allowsStudent: (id) => stageA
+      ? stageALocalStudents.containsValue(id)
+      : id != localQuizStudentId &&
+            !mockTestStudents.contains(id) &&
+            approvedLocalStudents.containsValue(id),
   // LocalWP applies entitlement before counting and paginating the results.
   learningCountsAreCandidates: false,
 );
@@ -100,7 +124,7 @@ DebugLocalRoute _route(CoursesRequest<Object?> request) => (
 
 final class LocalLearningRepository
     with RichLearningAccess, VerifiedVideoLearning
-    implements VideoLearningRepository {
+    implements VideoLearningRepository, ReadOnlyQuizDiscovery {
   LocalLearningRepository(
     SessionCoursesRepository courses, {
     required bool completionEnabled,
@@ -146,6 +170,18 @@ final class LocalLearningRepository
          academicQuizFor: quizFor,
        );
 
+  LocalLearningRepository.stageA(SessionCoursesRepository courses, int courseId)
+    : this._(
+        courses,
+        completionEnabled: false,
+        videoEnabled: false,
+        richReading: null,
+        progressAcceptance: false,
+        fullCurriculum: true,
+        selectedCourse: courseId,
+        stageA: true,
+      );
+
   LocalLearningRepository._(
     this.courses, {
     required this.completionEnabled,
@@ -155,6 +191,7 @@ final class LocalLearningRepository
     required this.fullCurriculum,
     this.selectedCourse,
     this.academicQuizFor,
+    this.stageA = false,
   }) : _richReading = richReading,
        _progressAcceptance = progressAcceptance {
     if (courses.origin.origin != 'https://$localCoursesHost') {
@@ -166,6 +203,7 @@ final class LocalLearningRepository
   final bool completionEnabled;
   final bool videoEnabled;
   final bool fullCurriculum;
+  final bool stageA;
   final ProtectedReadingRequest? _richReading;
   final bool _progressAcceptance;
   final int? selectedCourse;
@@ -193,7 +231,10 @@ final class LocalLearningRepository
       : localReadingLessonIds;
   int? get _student => courses.session.presentation.identity?.id;
   bool get controlledLocal => true;
-  bool get canRead => academic
+  bool get canRead => stageA
+      ? stageALocalStudents.containsValue(_student) &&
+            stageALocalCourses.containsKey(courseId)
+      : academic
       ? _student == academicPhysicalActorId &&
             courses.hasRetainedEnrollment(courseId)
       : _progressAcceptance
@@ -208,14 +249,18 @@ final class LocalLearningRepository
   bool get canSubmitLesson =>
       academic ? canRead && completionEnabled : canSubmit;
   bool get canSubmitCourse => !academic && canSubmit;
-  bool supportsLesson(int id) => academic
-      ? courses
-                .cachedNativeCurriculum(courseId)
-                ?.curriculum
-                .items
-                .any((item) => item.id == id && isAccessibleReading(item)) ==
-            true
-      : _lessons.contains(id);
+  bool supportsLesson(int id) =>
+      !stageA &&
+      (academic
+          ? courses
+                    .cachedNativeCurriculum(courseId)
+                    ?.curriculum
+                    .items
+                    .any(
+                      (item) => item.id == id && isAccessibleReading(item),
+                    ) ==
+                true
+          : _lessons.contains(id));
 
   @override
   bool supportsVideoPlayback(int id) =>
@@ -235,6 +280,42 @@ final class LocalLearningRepository
               : localCompletionStudentId);
 
   Future<AccountsResult<EntitlementResponse>?> entitlement() async {
+    if (stageA) {
+      final result = await curriculum(refreshStageA: true);
+      return switch (result) {
+        AccountsSuccess<LocalCurriculumResponse>(
+          :final status,
+          :final requestId,
+        ) =>
+          AccountsSuccess(status, requestId!, (
+            courseId: courseId,
+            entitled: true,
+            reason: null,
+          )),
+        AccountsApiFailure<LocalCurriculumResponse>(
+          :final status,
+          :final requestId,
+          :final envelope,
+          :final code,
+          :final wireCode,
+          :final message,
+        ) =>
+          AccountsApiFailure(
+            status,
+            requestId,
+            envelope: envelope,
+            code: code,
+            wireCode: wireCode,
+            message: message,
+          ),
+        final failure? => InvalidAccountsResponse(
+          failure.status,
+          failure.requestId,
+          InvalidAccountsResponseKind.malformed,
+        ),
+        _ => null,
+      };
+    }
     final authorization = courses.session.authorizationContext;
     final result = await _read(CoursesRequests.entitlement(courseId));
     if (authorization == courses.session.authorizationContext &&
@@ -246,17 +327,57 @@ final class LocalLearningRepository
     return result;
   }
 
-  Future<AccountsResult<LocalCurriculumResponse>?> curriculum() async {
+  AccountsResult<LocalCurriculumResponse>? get stageACurriculum =>
+      courses.cachedNativeCurriculum(courseId) == null ? null : _stageAOutline;
+  AccountsSuccess<LocalCurriculumResponse>? _stageAOutline;
+
+  @override
+  bool canDiscoverQuiz(int id) =>
+      stageA &&
+      canRead &&
+      (courses
+              .cachedNativeCurriculum(courseId)
+              ?.curriculum
+              .items
+              .any(
+                (item) =>
+                    item.id == id &&
+                    item.type == CourseItemType.quiz &&
+                    item.accessible,
+              ) ??
+          false);
+
+  @override
+  Future<AccountsResult<QuizOverview>?> quizOverview(int id) async {
+    if (!canDiscoverQuiz(id)) return null;
+    final scope = courses.session.authorizationContext;
+    final result = await courses.readProtected(
+      CoursesRequests.stageAQuizOverview(courseId, id),
+      reportDependencyFailure: false,
+    );
+    return scope == courses.session.authorizationContext && canDiscoverQuiz(id)
+        ? result
+        : null;
+  }
+
+  Future<AccountsResult<LocalCurriculumResponse>?> curriculum({
+    bool refreshStageA = false,
+  }) async {
     final scope = courses.session.accountScope;
     final authorization = courses.session.authorizationContext;
+    if (stageA && !refreshStageA) return stageACurriculum;
     final result = await _read(
-      CoursesRequests.localCurriculum(courseId, full: fullCurriculum),
+      stageA
+          ? CoursesRequests.stageAFullCurriculum(courseId)
+          : CoursesRequests.localCurriculum(courseId, full: fullCurriculum),
     );
     if (scope != courses.session.accountScope) return null;
     if (authorization == courses.session.authorizationContext) {
       if (result is AccountsSuccess<LocalCurriculumResponse>) {
+        if (stageA) _stageAOutline = result;
         courses.recordNativeCurriculum(courseId, result);
-      } else if (!isTemporaryCoursesFailure(result)) {
+      } else if (stageA || !isTemporaryCoursesFailure(result)) {
+        if (stageA) _stageAOutline = null;
         courses.recordNativeCurriculum(courseId, null);
       }
     }
@@ -291,8 +412,9 @@ final class LocalLearningRepository
         : reading;
   }
 
-  Future<AccountsResult<T>?> _read<T>(CoursesRequest<T> request) =>
-      canRead ? courses.readProtected(request) : Future.value(null);
+  Future<AccountsResult<T>?> _read<T>(CoursesRequest<T> request) => canRead
+      ? courses.readProtected(request, reportDependencyFailure: !stageA)
+      : Future.value(null);
 
   Future<AccountsResult<LessonCompletionResponse>?> completeLesson(
     int id,

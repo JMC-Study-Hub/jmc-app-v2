@@ -95,6 +95,10 @@ android {
 
     defaultConfig {
         manifestPlaceholders["jmcStandaloneVideo"] = "false"
+        manifestPlaceholders["jmcLauncherName"] = if (localDevelopmentTarget)
+            "@string/jmc_localwp_launcher_name" else "@string/jmc_launcher_name"
+        manifestPlaceholders["jmcLauncherIcon"] = if (localDevelopmentTarget)
+            "@mipmap/ic_launcher_localwp" else "@mipmap/ic_launcher"
         // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
         applicationId = if (authenticatedTarget) {
             "com.jmcstudyhub.jmc_app_v2.authenticated"

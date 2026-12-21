@@ -136,6 +136,9 @@ class _PreviewBackend {
   bool rotated = false;
   Completer<void>? holdLearning;
   Map<String, Object?> learningCardFields = const {};
+  Map<String, Object?>? stageACurriculumOverride;
+  List<int> extraLearningCourses = const [];
+  ({Completer<void> entered, Completer<JsonResponse> response})? holdCurriculum;
   int progressTotal = 1;
   bool consentChanged = false;
   int consentRevision = 1;
@@ -292,6 +295,12 @@ class _PreviewBackend {
     }
     expectSync(bearer, fixture.session(rotated: rotated)['access_token']);
     expectSync(body, isNull);
+    if (holdCurriculum case final pending?
+        when path == 'courses/$course/curriculum/full') {
+      holdCurriculum = null;
+      pending.entered.complete();
+      return pending.response.future;
+    }
     if (path == 'learning' && learningDenied) {
       return (
         status: 403,
@@ -307,7 +316,11 @@ class _PreviewBackend {
     if (videoGrantFailure case final failure?
         when path == 'lessons/$lesson/video/grant') {
       return (
-        status: failure == 'SESSION_REVOKED' ? 401 : 503,
+        status: failure == 'SESSION_REVOKED'
+            ? 401
+            : failure == 'ACCESS_DENIED'
+            ? 403
+            : 503,
         payload: jsonDecode(fixture.jmcError(failure)),
       );
     }
@@ -327,6 +340,10 @@ class _PreviewBackend {
       ),
       ('POST', 'auth/logout') => _ok(fixture.revoked),
       ('GET', 'learning') => _learning(uri),
+      ('GET', final resource)
+          when resource == 'courses/$course/curriculum/full' &&
+              stageACurriculumOverride != null =>
+        _ok(stageACurriculumOverride!),
       ('GET', 'courses/26580/curriculum/full') => _ok(stageACurriculum),
       ('GET', 'quizzes/26583') => _ok(stageAQuiz),
       ('GET', final resource) when resource == 'courses/$course/entitlement' =>
@@ -391,11 +408,21 @@ class _PreviewBackend {
           'pricing': null,
           ...learningCardFields,
         },
+        for (final id in extraLearningCourses)
+          {
+            'id': id,
+            'title': 'Additional verified enrolment',
+            'slug': 'additional-enrolment-$id',
+            'thumbnail_url': null,
+            'categories': <Object?>[],
+            'tags': <Object?>[],
+            'pricing': null,
+          },
       ],
       'pagination': {
         'page': 1,
         'per_page': 20,
-        'total_items': 1,
+        'total_items': 1 + extraLearningCourses.length,
         'total_pages': 1,
         'counts_are_candidates': !designatedPreview,
       },
@@ -436,6 +463,42 @@ class _PreviewBackend {
   }
 }
 
+Map<String, Object?> _dynamicOutline(_PreviewBackend server, {int? next}) => {
+  'course_id': server.course,
+  'access_mode': 'enrolled',
+  'drip_mode': 'off',
+  'topics': [
+    {
+      'id': 713,
+      'title': 'Verified curriculum',
+      'items': [
+        {
+          ...server._item(),
+          'native_type': 'lesson',
+          'lock_reason': null,
+          'unlock_message': null,
+          'mobile_available': true,
+          'quiz_progress': null,
+        },
+        for (final locked in [true, false])
+          {
+            ...server._item(),
+            'id': server.lesson + (locked ? 1 : 2),
+            'native_type': 'lesson',
+            'access': locked ? 'locked' : 'available',
+            'lock_reason': locked ? 'CONTENT_LOCKED' : null,
+            'lesson_type': null,
+            'unlock_message': null,
+            'mobile_available': false,
+            'quiz_progress': null,
+          },
+      ],
+    },
+  ],
+  'next_item_id': next,
+  'progress': {'completed_items': 0, 'total_items': 3, 'percent': 0},
+};
+
 Future<void> _loginPilot(
   RemoteDemoBackend api, {
   String identifier = _pilot,
@@ -458,6 +521,334 @@ Future<void> _loginPilot(
 }
 
 void main() {
+  test(
+    'Stage A authorizes new IDs through current enrolled curriculum and video eligibility',
+    () async {
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        pilotId: 9017,
+        pilotIdentifier: 'new-student',
+        course: 7000000001,
+        lesson: 7000000002,
+      )..extraLearningCourses = [26580];
+      server.stageACurriculumOverride = _dynamicOutline(
+        server,
+        next: server.lesson,
+      );
+      final api = server.create(
+        rich: true,
+        video: true,
+        productionAccounts: true,
+        stageA: true,
+      );
+      addTearDown(api.session.dispose);
+      addTearDown(api.courses!.dispose);
+      await api.check();
+      await _loginPilot(api, identifier: server.pilotIdentifier);
+      expect(api.session.presentation.identity?.id, server.pilotId);
+      expect(api.learningFor(server.course), isNull);
+      server.learningDenied = true;
+      await api.courses!.learning();
+      expect(api.learningFor(server.course), isNull);
+      server.learningDenied = false;
+      await api.courses!.learning();
+      expect(api.learningFor(178430), isNull);
+      final repository =
+          api.learningFor(server.course) as VideoLearningRepository;
+      final other = api.learningFor(26580)!;
+      expect(
+        await repository.entitlement(),
+        isA<AccountsSuccess<EntitlementResponse>>(),
+      );
+      expect(
+        await other.entitlement(),
+        isA<AccountsSuccess<EntitlementResponse>>(),
+      );
+      final curriculum =
+          await repository.curriculum()
+              as AccountsSuccess<LocalCurriculumResponse>;
+      expect(curriculum.data.curriculum.nextLessonId, server.lesson);
+      expect(
+        await repository.lesson(server.lesson),
+        isA<AccountsSuccess<ProtectedLessonResponse>>(),
+      );
+      expect(repository.canPlayVideo(server.lesson), isTrue);
+      expect(await repository.issueVideoGrant(server.lesson), isNull);
+      for (final denied in [
+        server.lesson + 1,
+        server.lesson + 2,
+        26582,
+        178432,
+      ]) {
+        expect(repository.supportsLesson(denied), isFalse);
+        expect(await repository.lesson(denied), isNull);
+        expect(
+          await repository.refreshVideoEligibility(denied, forGrant: true),
+          isNull,
+        );
+        await api.courses!.readProtected(
+          CoursesRequests.localReadingLesson(server.course, denied),
+        );
+        expect(server.calls, isNot(contains(('GET', 'lessons/$denied'))));
+      }
+      final count = server.calls.length;
+      await api.courses!.readProtected(
+        CoursesRequests.localReadingLesson(26580, server.lesson),
+      );
+      await api.courses!.readProtected(
+        CoursesRequests.stageAQuizOverview(server.course, 26583),
+      );
+      expect(server.calls, hasLength(count));
+      expect(await other.lesson(server.lesson), isNull);
+      await repository.refreshVideoEligibility(server.lesson, forGrant: true);
+      server.videoGrantFailure = 'ACCESS_DENIED';
+      expect(
+        await repository.issueVideoGrant(server.lesson),
+        isNot(isA<AccountsSuccess<VideoGrant>>()),
+      );
+      expect(await repository.issueVideoGrant(server.lesson), isNull);
+      server.videoGrantFailure = null;
+      await repository.refreshVideoEligibility(server.lesson, forGrant: true);
+      final grant =
+          await repository.issueVideoGrant(server.lesson)
+              as AccountsSuccess<VideoGrant>;
+      expect(grant.data.playerPage, repository.videoPlayerPage(server.lesson));
+      server.videoEligibility = _videoEligibility(
+        eligible: false,
+        reason: 'VIDEO_ACCESS_DENIED',
+      );
+      await repository.refreshVideoEligibility(server.lesson, forGrant: true);
+      expect(repository.canPlayVideo(server.lesson), isFalse);
+      expect(await repository.issueVideoGrant(server.lesson), isNull);
+      expect(await repository.completeLesson(server.lesson), isNull);
+      expect(await repository.completeCourse(), isNull);
+      await api.courses!.submitCompletion(
+        CoursesRequests.completeLesson(server.course, server.lesson),
+      );
+      await api.courses!.submitCompletion(
+        CoursesRequests.localCompletion(server.course, submit: true),
+      );
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/complete')),
+        isEmpty,
+      );
+      final entered = Completer<void>();
+      final deniedCurriculum = Completer<JsonResponse>();
+      server.holdCurriculum = (entered: entered, response: deniedCurriculum);
+      final denied = repository.entitlement();
+      await entered.future;
+      deniedCurriculum.complete((
+        status: 403,
+        payload: jsonDecode(fixture.jmcError('ACCESS_DENIED')),
+      ));
+      expect((await denied)?.status, 403);
+      expect(api.learningFor(server.course), isNull);
+      expect(await repository.curriculum(), isNull);
+      await api.courses!.learning();
+      server.reading = false;
+      await api.check();
+      expect(api.learningFor(server.course), isNull);
+      expect(repository.canPlayVideo(server.lesson), isFalse);
+      await api.session.signOut();
+      expect(await repository.lesson(server.lesson), isNull);
+    },
+  );
+
+  for (final staleStatus in [200, 403]) {
+    test(
+      'stale Stage A curriculum $staleStatus cannot clear a newer authorization revision',
+      () async {
+        final server = _PreviewBackend(
+          origin: _designatedOrigin,
+          designatedPreview: true,
+          course: 178430,
+          lesson: 178432,
+        );
+        final oldOutline = _dynamicOutline(server);
+        server.stageACurriculumOverride = _dynamicOutline(
+          server,
+          next: server.lesson,
+        );
+        final api = server.create(
+          rich: true,
+          video: true,
+          productionAccounts: true,
+          stageA: true,
+        );
+        addTearDown(api.session.dispose);
+        addTearDown(api.courses!.dispose);
+        await api.check();
+        await _loginPilot(api);
+        await api.courses!.learning();
+        final repository =
+            api.learningFor(server.course) as VideoLearningRepository;
+        final entered = Completer<void>();
+        final response = Completer<JsonResponse>();
+        server.holdCurriculum = (entered: entered, response: response);
+        final old = repository.entitlement();
+        await entered.future;
+        final previous = api.session.authorizationContext!;
+        api.session.suspendAuthorization();
+        await api.session.currentUser();
+        expect(api.session.authorizationContext?.scope, previous.scope);
+        expect(
+          api.session.authorizationContext?.revision,
+          isNot(previous.revision),
+        );
+        await api.courses!.learning();
+        expect(api.learningFor(server.course), same(repository));
+        expect(
+          await repository.entitlement(),
+          isA<AccountsSuccess<EntitlementResponse>>(),
+        );
+        final newest = await repository.curriculum();
+        expect(newest, isA<AccountsSuccess<LocalCurriculumResponse>>());
+        await repository.refreshVideoEligibility(server.lesson, forGrant: true);
+        expect(repository.canPlayVideo(server.lesson), isTrue);
+        response.complete(
+          staleStatus == 200
+              ? _ok(oldOutline)
+              : (
+                  status: staleStatus,
+                  payload: jsonDecode(fixture.jmcError('ACCESS_DENIED')),
+                ),
+        );
+        expect(await old, isNull);
+        expect(await repository.curriculum(), same(newest));
+        expect(repository.supportsLesson(server.lesson), isTrue);
+        expect(repository.canPlayVideo(server.lesson), isTrue);
+        expect(
+          await repository.issueVideoGrant(server.lesson),
+          isA<AccountsSuccess<VideoGrant>>(),
+        );
+      },
+    );
+  }
+  testWidgets(
+    'Stage A production reopens authorized completed reading without overriding locks or mobile availability',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(500, 1100));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        course: 178430,
+        lesson: 178432,
+      )..lessonCompleted = true;
+      server.stageACurriculumOverride = {
+        'course_id': server.course,
+        'access_mode': 'enrolled',
+        'drip_mode': 'off',
+        'topics': [
+          {
+            'id': 713,
+            'title': 'Revision topic',
+            'items': [
+              {
+                ...server._item(),
+                'native_type': 'lesson',
+                'lock_reason': null,
+                'unlock_message': null,
+                'mobile_available': true,
+                'quiz_progress': null,
+              },
+              {
+                ...server._item(),
+                'id': 178433,
+                'title': 'Completed but locked',
+                'native_type': 'lesson',
+                'access': 'locked',
+                'lock_reason': 'CONTENT_LOCKED',
+                'lesson_type': null,
+                'unlock_message': 'Content locked.',
+                'mobile_available': false,
+                'quiz_progress': null,
+              },
+              {
+                ...server._item(),
+                'id': 178434,
+                'title': 'Completed website lesson',
+                'native_type': 'lesson',
+                'lock_reason': null,
+                'lesson_type': null,
+                'unlock_message': null,
+                'mobile_available': false,
+                'quiz_progress': null,
+              },
+            ],
+          },
+        ],
+        'next_item_id': null,
+        'progress': {'completed_items': 3, 'total_items': 4, 'percent': 75},
+      };
+      final api = server.create(
+        rich: true,
+        productionAccounts: true,
+        stageA: true,
+      );
+      await api.check();
+      await _loginPilot(api);
+      await tester.pumpWidget(
+        JmcApp.guestDemo(
+          repository: const FixtureCourseRepository(),
+          connectedLearner: server.learner(api),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.widgetWithText(NavigationDestination, 'My Learning'),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('View Curriculum'));
+      await tester.pumpAndSettle();
+
+      final locked = tester.widget<CurriculumLessonCard>(
+        find.widgetWithText(CurriculumLessonCard, 'Completed but locked'),
+      );
+      expect(locked.locked, isTrue);
+      expect(locked.onTap, isNull);
+      final unavailable = tester.widget<CurriculumLessonCard>(
+        find.widgetWithText(CurriculumLessonCard, 'Completed website lesson'),
+      );
+      expect(unavailable.lesson.completed, isTrue);
+      expect(unavailable.lesson.mobileAvailable, isFalse);
+      expect(unavailable.onTap, isNull);
+      final revision = find.widgetWithText(
+        CurriculumLessonCard,
+        'Verified remote lesson',
+      );
+      for (var attempt = 0; attempt < 2; attempt++) {
+        expect(
+          tester.widget<CurriculumLessonCard>(revision).lesson.completed,
+          isTrue,
+        );
+        expect(tester.widget<CurriculumLessonCard>(revision).onTap, isNotNull);
+        await tester.ensureVisible(revision);
+        await tester.tap(revision);
+        await tester.pumpAndSettle();
+        expect(find.text('Authoritative remote reading.'), findsOneWidget);
+        expect(find.text('Mark as Complete'), findsNothing);
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+      expect(
+        server.calls.where((call) => call == ('GET', 'lessons/178432')),
+        hasLength(2),
+      );
+      expect(server.calls.where((call) => call.$1 == 'POST'), [
+        ('POST', 'auth/login'),
+      ]);
+      expect(
+        server.calls.where(
+          (call) => call.$2 == 'lessons/178433' || call.$2 == 'lessons/178434',
+        ),
+        isEmpty,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
   testWidgets(
     'Stage A My Learning fetches full curriculum and owned read-only quiz overview',
     (tester) async {
@@ -1857,12 +2248,25 @@ void main() {
     },
   );
 
-  for (final (pilot, identity, course, firstLesson, otherCourse, otherLesson)
+  for (final (
+        pilot,
+        identity,
+        course,
+        firstLesson,
+        firstOnboarding,
+        otherCourse,
+        otherLesson,
+        otherOnboarding,
+      )
       in [
-        ('jmc_pilot_01', 8993, 178430, 178432, 173275, 173375),
-        ('jmc_pilot_02', 8994, 173275, 173375, 178430, 178432),
+        ('jmc_pilot_01', 8993, 178430, 178432, 187997, 173275, 173375, 188021),
+        ('jmc_pilot_02', 8994, 173275, 173375, 188021, 178430, 178432, 187997),
       ]) {
-    for (final lesson in [firstLesson, firstLesson + 1, firstLesson + 2]) {
+    final approvedLessons = [
+      for (var offset = 0; offset < 4; offset++) firstOnboarding + offset,
+      for (var offset = 0; offset < 3; offset++) firstLesson + offset,
+    ];
+    for (final lesson in approvedLessons) {
       test(
         'production Vimeo pilot $identity is gated for lesson $lesson',
         () async {
@@ -1875,15 +2279,62 @@ void main() {
               course: course,
               lesson: lesson,
             );
-            final api = backend.create(rich: true, video: armed);
+            backend.stageACurriculumOverride = {
+              'course_id': course,
+              'access_mode': 'enrolled',
+              'drip_mode': 'off',
+              'topics': [
+                {
+                  'id': 713,
+                  'title': 'Verified curriculum',
+                  'items': [
+                    for (final id in approvedLessons)
+                      {
+                        ...backend._item(),
+                        'id': id,
+                        'native_type': 'lesson',
+                        'lock_reason': null,
+                        'unlock_message': null,
+                        'mobile_available': true,
+                        'quiz_progress': null,
+                      },
+                  ],
+                },
+              ],
+              'next_item_id': firstOnboarding,
+              'progress': {
+                'completed_items': 0,
+                'total_items': approvedLessons.length,
+                'percent': 0,
+              },
+            };
+            final api = backend.create(
+              flags: const RemoteLearningFlags(),
+              rich: true,
+              video: armed,
+              productionAccounts: true,
+              stageA: true,
+            );
             addTearDown(api.session.dispose);
             await api.check();
             await _loginPilot(api, identifier: pilot);
             await api.courses!.learning();
             final repository =
                 api.learningFor(course) as VideoLearningRepository;
-            await repository.entitlement();
-            await repository.curriculum();
+            final controller = LocalLearningController(repository);
+            addTearDown(controller.dispose);
+            await controller.refresh();
+            expect(approvedLessons.every(controller.canOpenLesson), isTrue);
+            expect(controller.nextLessonId, firstOnboarding);
+            expect(
+              backend.calls.where((call) => call.$2.contains('/curriculum')),
+              [('GET', 'courses/$course/curriculum/full')],
+            );
+            if (lesson == firstOnboarding) {
+              await controller.openLesson(firstOnboarding, resume: true);
+              expect(controller.lesson?.id, firstOnboarding);
+              repository.clearVideoEligibility();
+            }
             expect(repository.supportsLesson(lesson), isTrue);
             expect(repository.canPlayVideo(lesson), isFalse);
             await repository.refreshVideoEligibility(lesson, forGrant: true);
@@ -1892,8 +2343,17 @@ void main() {
               otherLesson,
               otherLesson + 1,
               otherLesson + 2,
+              otherOnboarding,
               firstLesson + 3,
             ]) {
+              expect(await repository.lesson(denied), isNull);
+              await api.courses!.readProtected(
+                CoursesRequests.localReadingLesson(course, denied),
+              );
+              expect(
+                backend.calls,
+                isNot(contains(('GET', 'lessons/$denied'))),
+              );
               expect(repository.canPlayVideo(denied), isFalse);
               expect(await repository.issueVideoGrant(denied), isNull);
               await api.courses!.issueVideoGrant(denied);

@@ -18,6 +18,19 @@ typedef DebugLocalRoute = ({
   bool body,
 });
 
+bool isLocalMtpAuthRoute(DebugLocalRoute route) {
+  if (route.query != null) return false;
+  const auth = '/wp-json/jmc-mobile/v1/auth';
+  return switch ((route.method, route.path, route.bearer, route.body)) {
+    ('GET', '$auth/login/options', false, false) ||
+    ('POST', '$auth/login', false, true) ||
+    ('GET', '$auth/me', true, false) ||
+    ('POST', '$auth/refresh', false, true) ||
+    ('POST', '$auth/logout', true, false) => true,
+    _ => false,
+  };
+}
+
 /// TLS still sees jmc-dev.local while TCP connects to the Android end of
 /// ADB reverse. Each request validates the certificate and pins the peer leaf.
 final class DebugLocalHttpsTransport {
@@ -95,9 +108,20 @@ final class DebugLocalHttpsTransport {
     Uri uri, {
     Map<String, Object?>? body,
     String? bearer,
+    bool localMtpAuth = false,
     void Function(int status, Duration elapsed)? onResponse,
   }) {
     _checkRequest(method, uri, hasBody: body != null, bearer: bearer);
+    if (localMtpAuth &&
+        !isLocalMtpAuthRoute((
+          method: method,
+          path: uri.path,
+          query: uri.hasQuery ? uri.query : null,
+          bearer: bearer != null,
+          body: body != null,
+        ))) {
+      throw ArgumentError('Invalid LocalWP MTP authentication route.');
+    }
     return _json.requestResponse(
       method,
       uri,
@@ -111,6 +135,7 @@ final class DebugLocalHttpsTransport {
           : HttpStatus.ok,
       body: body,
       bearer: bearer,
+      headers: localMtpAuth ? const {'X-JMC-MTP-Lab': '1'} : const {},
       onResponse: onResponse,
     );
   }

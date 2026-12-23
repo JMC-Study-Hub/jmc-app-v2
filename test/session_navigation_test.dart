@@ -21,8 +21,21 @@ Future<void> _select(WidgetTester tester, String tab) async {
 
 Future<void> _tap(WidgetTester tester, String label) async {
   final target = find.text(label);
-  await tester.ensureVisible(target);
-  await tester.tap(target);
+  if (target.evaluate().isEmpty) {
+    await tester.scrollUntilVisible(
+      target,
+      100,
+      scrollable: find
+          .byWidgetPredicate(
+            (w) => w is Scrollable && w.axisDirection == AxisDirection.down,
+          )
+          .last,
+    );
+  }
+  await Scrollable.ensureVisible(tester.element(target), alignment: 0.5);
+  await tester.pumpAndSettle();
+  expect(target.hitTestable(), findsOneWidget);
+  await tester.tap(target.hitTestable());
   await tester.pumpAndSettle();
 }
 
@@ -36,7 +49,9 @@ Future<void> _login(WidgetTester tester, {bool updatedPassword = false}) async {
   if (updatedPassword) await _tap(tester, 'Use updated sample password');
   await _tap(tester, 'Terms and conditions');
   await _tap(tester, 'Sign in');
+  expect(find.textContaining('Simulated sign-in complete'), findsOneWidget);
   await _tap(tester, 'Continue to app');
+  expect(find.byType(NavigationBar), findsOneWidget);
 }
 
 Widget _app({
@@ -52,6 +67,21 @@ Widget _app({
 );
 
 void main() {
+  testWidgets(
+    'compact sign-in keeps the continue action reachable with keyboard insets',
+    (tester) async {
+      await tester.binding.setSurfaceSize(const Size(360, 640));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+      addTearDown(tester.view.resetViewInsets);
+      await tester.pumpWidget(_app());
+      await tester.pumpAndSettle();
+      await _select(tester, 'Account');
+      await _login(tester);
+      expect(find.text('Student Profile'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets('signed-in sample account can inspect read-only order details', (
     tester,
   ) async {

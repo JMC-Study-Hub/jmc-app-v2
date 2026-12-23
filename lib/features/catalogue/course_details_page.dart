@@ -10,8 +10,10 @@ import 'course_discovery_tile.dart' show courseRatingLabel;
 import 'course_thumbnail.dart';
 import 'public_course_html.dart';
 import 'wordpress_course_description.dart';
+import 'public_course_details_repository.dart';
+import '../../shared/recovery_status.dart';
 
-class CourseDetailsPage extends StatelessWidget {
+class CourseDetailsPage extends StatefulWidget {
   const CourseDetailsPage({
     super.key,
     required this.course,
@@ -26,6 +28,7 @@ class CourseDetailsPage extends StatelessWidget {
     this.wordpressDescription,
     this.showPublicThumbnail = true,
     this.onTaxonomy,
+    this.reloadDetails,
   });
 
   const CourseDetailsPage.local({
@@ -41,7 +44,8 @@ class CourseDetailsPage extends StatelessWidget {
        nativeMetadata = null,
        wordpressDescription = null,
        showPublicThumbnail = true,
-       onTaxonomy = null;
+       onTaxonomy = null,
+       reloadDetails = null;
 
   final Course? course;
   final CourseDetailsMetadata? syntheticMetadata;
@@ -55,9 +59,50 @@ class CourseDetailsPage extends StatelessWidget {
   final Future<WordPressCourseDescription?>? wordpressDescription;
   final bool showPublicThumbnail;
   final ValueChanged<CourseTaxonomyFilter>? onTaxonomy;
+  final PublicCourseDetails Function()? reloadDetails;
+
+  @override
+  State<CourseDetailsPage> createState() => _CourseDetailsPageState();
+}
+
+class _CourseDetailsPageState extends State<CourseDetailsPage> {
+  late var _metadata = widget.nativeMetadata;
+  late var _description = widget.wordpressDescription;
+  late var _initial = _settle();
+
+  Future<void> _settle() => Future.wait<void>([
+    if (_metadata case final metadata?)
+      metadata.then<void>((_) {}, onError: (Object _) {}),
+    if (_description case final description?)
+      description.then<void>((_) {}, onError: (Object _) {}),
+  ]);
+
+  void _retry() {
+    final reload = widget.reloadDetails;
+    if (reload == null) return;
+    final next = reload();
+    setState(() {
+      _metadata = next.native;
+      _description = next.description;
+    });
+  }
 
   @override
   Widget build(BuildContext context) {
+    final CourseDetailsPage(
+      :course,
+      :contract,
+      :curriculum,
+      :curriculumViewer,
+      :fixtureAccess,
+      :guestDemo,
+      :onTaxonomy,
+      :paid,
+      :showPublicThumbnail,
+      :syntheticMetadata,
+    ) = widget;
+    final wordpressDescription = _description;
+    final nativeMetadata = _metadata;
     final theme = Theme.of(context);
     final details = contract?.details;
     final local = course == null;
@@ -123,7 +168,12 @@ class CourseDetailsPage extends StatelessWidget {
                 future: description,
                 builder: (context, snapshot) {
                   final markup = snapshot.data?.publicHtml;
-                  if (markup == null) return const SizedBox.shrink();
+                  if (markup == null)
+                    return _loadingDetail(
+                      snapshot.connectionState,
+                      'Course description',
+                      retry: snapshot.hasError,
+                    );
                   return _DetailSection(
                     title: 'Course description',
                     icon: Icons.description_outlined,
@@ -155,7 +205,11 @@ class CourseDetailsPage extends StatelessWidget {
               FutureBuilder<CourseDetailsMetadata?>(
                 future: metadata,
                 builder: (context, snapshot) => snapshot.data == null
-                    ? const SizedBox.shrink()
+                    ? _loadingDetail(
+                        snapshot.connectionState,
+                        'Course information',
+                        retry: snapshot.hasError,
+                      )
                     : _SupplementalMetadata(
                         metadata: snapshot.requireData!,
                         showAccess:
@@ -185,11 +239,33 @@ class CourseDetailsPage extends StatelessWidget {
               for (final title in publicDetails.advertisedPreviews) Text(title),
             ],
             if (fixtureAccess != null) ...[
-              _DetailSection(
-                title: 'Access',
-                icon: Icons.lock_outline,
-                children: [fixtureAccess!],
-              ),
+              if (_description != null || _metadata != null)
+                FutureBuilder<void>(
+                  future: _initial,
+                  builder: (context, snapshot) =>
+                      snapshot.connectionState == ConnectionState.done
+                      ? _DetailSection(
+                          title: 'Access',
+                          icon: Icons.lock_outline,
+                          children: [fixtureAccess],
+                        )
+                      : const LoadingPulse(
+                          label: 'Loading course actions',
+                          child: Column(
+                            spacing: 10,
+                            children: [
+                              LoadingShape(height: 48),
+                              LoadingShape(height: 48),
+                            ],
+                          ),
+                        ),
+                )
+              else
+                _DetailSection(
+                  title: 'Access',
+                  icon: Icons.lock_outline,
+                  children: [fixtureAccess],
+                ),
             ],
             if (!guestDemo || outline != null || curriculum.isNotEmpty) ...[
               const SizedBox(height: 16),
@@ -208,6 +284,38 @@ class CourseDetailsPage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  Widget _loadingDetail(
+    ConnectionState state,
+    String label, {
+    required bool retry,
+  }) {
+    if (state == ConnectionState.waiting)
+      return LoadingPulse(
+        label: 'Loading $label',
+        child: const Card(
+          child: Padding(
+            padding: EdgeInsets.all(16),
+            child: Column(
+              spacing: 12,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LoadingShape(width: 160, height: 20),
+                LoadingShape(height: 12),
+                LoadingShape(width: 225, height: 12),
+              ],
+            ),
+          ),
+        ),
+      );
+    if (retry && widget.reloadDetails != null) {
+      return RecoveryStatus(
+        message: '$label is temporarily unavailable.',
+        onRetry: _retry,
+      );
+    }
+    return const SizedBox.shrink();
   }
 
   List<String> _labels(List<CourseTerm> terms) => terms

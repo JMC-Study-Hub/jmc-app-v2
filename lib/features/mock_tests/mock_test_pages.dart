@@ -2,6 +2,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kDebugMode;
 import 'package:flutter/material.dart';
 
 import '../../shared/recovery_status.dart';
@@ -16,9 +17,10 @@ String _problem(Object? issue) => switch (issue is MockFailure
     : issue) {
   'RESULT_NOT_READY' => 'The native result is still being prepared.',
   'RESULT_NOT_RELEASED' => 'This result has not been released.',
-  'ACCESS_DENIED' ||
   'SESSION_REVOKED' ||
-  'AUTH_REQUIRED' ||
+  'TOKEN_EXPIRED' ||
+  'AUTH_REQUIRED' => 'Sign in again to open Mock Test PRO.',
+  'ACCESS_DENIED' ||
   'RESOURCE_NOT_FOUND' => 'This test is unavailable for your account.',
   'DEPENDENCY_UNAVAILABLE' => 'Mock tests are currently unavailable.',
   'WRITE_CAPABILITY_UNAVAILABLE' || 'MTP_WRITE_DISABLED' =>
@@ -29,6 +31,7 @@ String _problem(Object? issue) => switch (issue is MockFailure
     'The server save sequence changed. Your pending save is retained. Check status before continuing.',
   'SAVE_OUTCOME_UNKNOWN' ||
   'MUTATION_OUTCOME_UNKNOWN' ||
+  'ATTEMPT_STATE_CHANGED' ||
   'UNVERIFIED_RESPONSE' ||
   'REQUEST_BUSY' ||
   'RESUME_REQUIRED' =>
@@ -141,6 +144,40 @@ class _Overview extends StatefulWidget {
 class _OverviewState extends State<_Overview> {
   bool _opening = false;
 
+  Future<void> _inspectRecovery() async {
+    final session = widget.repository.session;
+    final authorization = session.authorizationContext;
+    final student = session.presentation.identity?.id;
+    if (authorization == null || student == null) return;
+    String message;
+    try {
+      final report = await AndroidMockDraftStorage(
+        student,
+        widget.test.id,
+      ).inspectLocalRecovery();
+      message = report.attempt == null
+          ? report.status
+          : 'Attempt ${report.attempt} · ${report.status}';
+    } on Exception {
+      message =
+          'The journal could not be verified. Recovery evidence is preserved.';
+    }
+    if (!mounted || authorization != session.authorizationContext) return;
+    await showDialog<void>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Local recovery'),
+        content: Text(message),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(),
+            child: const Text('Close'),
+          ),
+        ],
+      ),
+    );
+  }
+
   Future<void> _open() async {
     if (_opening) return;
     final repository = widget.repository;
@@ -164,7 +201,11 @@ class _OverviewState extends State<_Overview> {
       final flow = MockExamination(
         repository,
         test,
-        AndroidMockDraftStorage(actor, test.id),
+        AndroidMockDraftStorage(
+          actor,
+          test.id,
+          production: repository.production,
+        ),
       );
       try {
         unawaited(flow.open(resume: test.active));
@@ -233,6 +274,11 @@ class _OverviewState extends State<_Overview> {
             test.remaining == 0
                 ? 'No attempts remaining.'
                 : 'A new attempt is unavailable.',
+          ),
+        if (kDebugMode && repository.dynamicLocalDemo && !repository.production)
+          TextButton(
+            onPressed: _inspectRecovery,
+            child: const Text('Inspect local recovery'),
           ),
       ],
     );
@@ -399,7 +445,7 @@ class _MockExamPageState extends State<MockExamPage>
           (flow.overall == 0 || flow.section == 0) &&
           _expiryCheck != (state.id, state.sectionId)) {
         _expiryCheck = (state.id, state.sectionId);
-        unawaited(flow.refresh());
+        unawaited(flow.refresh(allowSaveReplay: false));
       }
       setState(() {});
     });
@@ -408,6 +454,7 @@ class _MockExamPageState extends State<MockExamPage>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state != AppLifecycleState.resumed) {
+      flow.suspendSync(true);
       setState(() => _suspended = true);
     } else if (_suspended) {
       unawaited(_resume());
@@ -422,9 +469,10 @@ class _MockExamPageState extends State<MockExamPage>
       if (!mounted ||
           WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed)
         return;
-      await flow.refresh();
+      await flow.refresh(allowSaveReplay: false);
       if (mounted &&
           WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        flow.suspendSync(false);
         setState(() => _suspended = false);
       }
     } finally {
@@ -465,14 +513,16 @@ class _MockExamPageState extends State<MockExamPage>
                           false,
                         ),
                       ),
-                      Expanded(
-                        child: _timerCard(
-                          context,
-                          'Section time',
-                          flow.section,
-                          true,
+                      if (state.sectionRemaining != null &&
+                          state.sections.length <= 1)
+                        Expanded(
+                          child: _timerCard(
+                            context,
+                            'Section time',
+                            flow.section,
+                            true,
+                          ),
                         ),
-                      ),
                     ],
                   ),
                 ),
@@ -520,8 +570,11 @@ class _MockExamPageState extends State<MockExamPage>
                               ? (flow.busy
                                     ? 'Checking pending save or examination status…'
                                     : 'Pending changes need reconciliation.')
-                              : flow.acknowledgedSaveSequence != null
+                              : flow.acknowledgedSaveSequence != null &&
+                                    !flow.hasQueuedAnswers
                               ? 'Autosave acknowledged'
+                              : flow.hasQueuedAnswers
+                              ? 'Changes saved on this device. Waiting to sync.'
                               : flow.hasNumericalDraft
                               ? 'Numerical draft awaiting save'
                               : 'Autosave ready',
@@ -544,7 +597,8 @@ class _MockExamPageState extends State<MockExamPage>
                           child: const Text('Check status'),
                         ),
                       if (state != null &&
-                          flow.hasVerifiedState &&
+                          (flow.hasVerifiedState ||
+                              flow.repository.dynamicLocalDemo) &&
                           !state.refreshRequired &&
                           flow.overall > 0 &&
                           flow.section > 0 &&
@@ -562,37 +616,28 @@ class _MockExamPageState extends State<MockExamPage>
   );
 
   Widget _active(BuildContext context, MockAttempt state) {
-    final section = state.sections.single;
+    final questions = state.questions;
     final question =
-        section.questions
-            .where((q) => q.id == flow.selectedQuestion)
-            .firstOrNull ??
-        section.questions.first;
-    final response = state.responses[question.id];
+        questions.where((q) => q.id == flow.selectedQuestion).firstOrNull ??
+        questions.first;
+    final section = state.sections.firstWhere(
+      (section) => section.questions.contains(question),
+    );
+    final response = flow.presentationResponse(question.id);
     final canEdit = flow.editing;
     final numericDirty = flow.hasNumericalDraft;
-    final index = section.questions.indexOf(question);
-    final answered = section.questions
-        .where((item) => _answered(state.responses[item.id]))
+    final index = questions.indexOf(question);
+    final answered = questions
+        .where((item) => _answered(flow.presentationResponse(item.id)))
         .length;
-    void navigate(MockQuestion target) => unawaited(
-      flow.save(target.id, [
-        {'test_question_id': target.id, 'visited': true},
-      ]),
-    );
-    void save(Json item) => unawaited(
-      flow.save(question.id, [
-        {'test_question_id': question.id, ...item},
-      ]),
-    );
+    void navigate(MockQuestion target) => flow.selectQuestion(target.id);
+    void save(Json item) => flow.queueEdit(question.id, item);
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 12,
       children: [
         Text(section.name, style: Theme.of(context).textTheme.titleLarge),
-        Text(
-          'Question ${section.questions.indexOf(question) + 1} of ${section.questions.length}',
-        ),
+        Text('Question ${index + 1} of ${questions.length}'),
         if (question.passage.isNotEmpty) RichContent(markup: question.passage),
         Card(
           child: Padding(
@@ -648,20 +693,18 @@ class _MockExamPageState extends State<MockExamPage>
         Wrap(
           spacing: 8,
           children: [
-            for (final (index, target) in section.questions.indexed)
+            for (final (index, target) in questions.indexed)
               Tooltip(
                 message:
-                    'Question ${index + 1}, ${_questionStatus(state.responses[target.id])}',
+                    'Question ${index + 1}, ${_questionStatus(flow.presentationResponse(target.id))}',
                 child: OutlinedButton(
-                  onPressed: canEdit && !numericDirty
-                      ? () => navigate(target)
-                      : null,
+                  onPressed: canEdit ? () => navigate(target) : null,
                   style: OutlinedButton.styleFrom(
                     minimumSize: const Size(48, 48),
                     padding: const EdgeInsets.symmetric(horizontal: 8),
                     backgroundColor: target.id == question.id
                         ? Theme.of(context).colorScheme.secondaryContainer
-                        : _answered(state.responses[target.id])
+                        : _answered(flow.presentationResponse(target.id))
                         ? Theme.of(context).colorScheme.primaryContainer
                         : null,
                   ),
@@ -669,10 +712,11 @@ class _MockExamPageState extends State<MockExamPage>
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       Text('${index + 1}'),
-                      if (state.responses[target.id]?.marked == true)
+                      if (flow.presentationResponse(target.id)?.marked == true)
                         const Icon(Icons.bookmark, size: 14),
-                      if (state.responses[target.id]?.visited == true &&
-                          !_answered(state.responses[target.id]))
+                      if (flow.presentationResponse(target.id)?.visited ==
+                              true &&
+                          !_answered(flow.presentationResponse(target.id)))
                         const Icon(Icons.visibility_outlined, size: 14),
                     ],
                   ),
@@ -684,17 +728,14 @@ class _MockExamPageState extends State<MockExamPage>
           spacing: 12,
           children: [
             OutlinedButton(
-              onPressed: canEdit && !numericDirty && index > 0
-                  ? () => navigate(section.questions[index - 1])
+              onPressed: canEdit && index > 0
+                  ? () => navigate(questions[index - 1])
                   : null,
               child: const Text('Previous'),
             ),
             OutlinedButton(
-              onPressed:
-                  canEdit &&
-                      !numericDirty &&
-                      index + 1 < section.questions.length
-                  ? () => navigate(section.questions[index + 1])
+              onPressed: canEdit && index + 1 < questions.length
+                  ? () => navigate(questions[index + 1])
                   : null,
               child: const Text('Next'),
             ),
@@ -702,7 +743,7 @@ class _MockExamPageState extends State<MockExamPage>
         ),
         if (numericDirty)
           const Text(
-            'Save or clear the numerical draft before leaving this question.',
+            'Save or clear the numerical draft before leaving this section.',
           ),
         if (flow.partialSequences.isNotEmpty)
           const Text(
@@ -716,8 +757,10 @@ class _MockExamPageState extends State<MockExamPage>
                     final accepted = await _confirm(
                       context,
                       submit ? 'Submit examination?' : 'Finish this section?',
-                      'This section has $answered answered and ${section.questions.length - answered} unanswered.\n\n'
-                      '${submit ? 'This submits the examination. Counts from earlier sections are unavailable.' : 'This section closes permanently and cannot be reopened. Unused section time may be lost.'}',
+                      state.sections.length > 1
+                          ? 'This examination has $answered answered and ${questions.length - answered} unanswered.'
+                          : 'This section has $answered answered and ${questions.length - answered} unanswered.\n\n'
+                                '${submit ? 'This submits the examination. Counts from earlier sections are unavailable.' : 'This section closes permanently and cannot be reopened. Unused section time may be lost.'}',
                       submit ? 'Submit' : 'Next section',
                     );
                     if (accepted && context.mounted)
@@ -760,8 +803,21 @@ Widget _timerCard(
       padding: const EdgeInsets.all(8),
       child: Column(
         children: [
-          Text(label, textAlign: TextAlign.center),
-          Text(_clock(seconds), style: theme.textTheme.titleLarge),
+          Text(
+            label,
+            textAlign: TextAlign.center,
+            style: section
+                ? TextStyle(color: theme.colorScheme.onSecondaryContainer)
+                : null,
+          ),
+          Text(
+            _clock(seconds),
+            style: section
+                ? theme.textTheme.titleLarge?.copyWith(
+                    color: theme.colorScheme.onSecondaryContainer,
+                  )
+                : theme.textTheme.titleLarge,
+          ),
         ],
       ),
     ),
@@ -798,10 +854,7 @@ class _Answers extends StatefulWidget {
 class _AnswersState extends State<_Answers> {
   late final _number = TextEditingController(text: _numberText(widget));
   bool _validNumber = true;
-  Timer? _numericSave;
-
   void _saveNumber() {
-    _numericSave?.cancel();
     if (!mounted || !widget.enabled) return;
     final item = {'text': _number.text};
     if (!widget.question.accepts(item)) {
@@ -826,7 +879,6 @@ class _AnswersState extends State<_Answers> {
 
   @override
   void dispose() {
-    _numericSave?.cancel();
     _number.dispose();
     super.dispose();
   }
@@ -879,9 +931,11 @@ class _AnswersState extends State<_Answers> {
               onChanged: widget.enabled
                   ? (checked) => widget.onAnswer({
                       'selected': [
-                        if (multiple)
-                          ...selected.where((id) => id != option.id),
-                        if (checked == true) option.id,
+                        for (final candidate in question.options)
+                          if (candidate.id == option.id
+                              ? checked == true
+                              : selected.contains(candidate.id))
+                            candidate.id,
                       ],
                     })
                   : null,
@@ -905,13 +959,13 @@ class _AnswersState extends State<_Answers> {
               signed: true,
             ),
             onChanged: (value) {
-              setState(() => _validNumber = true);
-              widget.onNumericDraft(value);
-              _numericSave?.cancel();
-              _numericSave = Timer(
-                const Duration(milliseconds: 450),
-                _saveNumber,
-              );
+              final valid = question.accepts({'text': value});
+              setState(() => _validNumber = valid);
+              if (valid) {
+                widget.onAnswer({'text': value});
+              } else {
+                widget.onNumericDraft(value);
+              }
             },
             onSubmitted: (_) => _saveNumber(),
           ),

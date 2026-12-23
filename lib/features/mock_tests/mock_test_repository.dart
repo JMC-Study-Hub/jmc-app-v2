@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 
 import '../../shared/debug_local_https_transport.dart';
 import '../../shared/json_client.dart';
@@ -20,14 +21,18 @@ typedef MockTransport =
 
 const _root = '/wp-json/jmc-mobile/v1/mock-tests';
 final _testPath = RegExp(r'^/[1-9][0-9]{0,9}$');
+final _startPath = RegExp(r'^/[1-9][0-9]{0,9}/start$');
 final _attemptPath = RegExp(r'^/attempts/[1-9][0-9]{0,9}(?:/result)?$');
 final _attemptWritePath = RegExp(
   r'^/attempts/[1-9][0-9]{0,9}/(?:save|next-section|submit)$',
 );
 
-bool mockTestReadRoute(DebugLocalRoute route) {
+bool mockTestReadRoute(
+  DebugLocalRoute route, {
+  bool anonymousCatalogue = false,
+}) {
   if (route.method != 'GET' ||
-      !route.bearer ||
+      (!route.bearer && !(anonymousCatalogue && route.path == _root)) ||
       route.body ||
       route.query != null ||
       !route.path.startsWith(_root))
@@ -39,7 +44,10 @@ bool mockTestReadRoute(DebugLocalRoute route) {
       _attemptPath.hasMatch(path);
 }
 
-bool mockTestWriteRoute(DebugLocalRoute route) {
+bool mockTestWriteRoute(
+  DebugLocalRoute route, {
+  bool dynamicLocalDemo = false,
+}) {
   if (route.method != 'POST' ||
       !route.bearer ||
       !route.body ||
@@ -47,7 +55,9 @@ bool mockTestWriteRoute(DebugLocalRoute route) {
       !route.path.startsWith(_root))
     return false;
   final path = route.path.substring(_root.length);
-  return path == '/${localMockWriteScope.test}/start' ||
+  return (dynamicLocalDemo
+          ? _startPath.hasMatch(path)
+          : path == '/${localMockWriteScope.test}/start') ||
       _attemptWritePath.hasMatch(path);
 }
 
@@ -70,6 +80,9 @@ final class MockTestRepository {
     this.mutationsEnabled = false,
     this.writeScope,
     this.clearDraft,
+    this.clearTestDraft,
+    this.dynamicLocalDemo = false,
+    this.production = false,
   }) : _actor = session.presentation.identity?.id,
        _scope = session.accountScope {
     session.addListener(_sessionChanged);
@@ -79,10 +92,27 @@ final class MockTestRepository {
   final bool mutationsEnabled;
   final ({int student, int test})? writeScope;
   final Future<void> Function(int student)? clearDraft;
+  final Future<void> Function(int student, int test)? clearTestDraft;
+  final bool dynamicLocalDemo;
+  final bool production;
+  bool get serverScoped => dynamicLocalDemo || production;
+  String get origin =>
+      production ? 'https://jmcstudyhub.com' : 'https://$localCoursesHost';
   final _writableAttempts = <int, MockAttempt>{};
+  final _reads = <String, Future<Object?>>{};
+  final _mutations = <String>{};
+  final _examinations = <(int, int)>{};
+  bool claimExamination(int actor, int test) =>
+      _examinations.add((actor, test));
+  void releaseExamination(int actor, int test) =>
+      _examinations.remove((actor, test));
+  final _requestCounts = <String, int>{};
+  Map<String, int> get debugRequestCounts => Map.unmodifiable(_requestCounts);
+  final _openedTests = <int>{};
   int? _actor, _scope;
-  bool get available =>
-      mockTestStudents.contains(session.presentation.identity?.id);
+  bool get available => serverScoped
+      ? session.presentation.identity != null
+      : mockTestStudents.contains(session.presentation.identity?.id);
 
   bool canWriteTest(int test) =>
       mutationsEnabled &&
@@ -94,11 +124,17 @@ final class MockTestRepository {
 
   void _sessionChanged() {
     final previous = _actor;
-    if (_scope != session.accountScope) _writableAttempts.clear();
-    if (previous != null &&
-        mockTestStudents.contains(previous) &&
-        _scope != session.accountScope) {
-      clearDraft?.call(previous).ignore();
+    if (_scope != session.accountScope) {
+      _writableAttempts.clear();
+      _reads.clear();
+      if (previous != null && !serverScoped) {
+        if (mockTestStudents.contains(previous))
+          clearDraft?.call(previous).ignore();
+        for (final test in _openedTests) {
+          clearTestDraft?.call(previous, test).ignore();
+        }
+      }
+      _openedTests.clear();
     }
     _actor = session.presentation.identity?.id;
     _scope = session.accountScope;
@@ -133,7 +169,6 @@ final class MockTestRepository {
     if (!canWriteTest(test.id) ||
         !test.operations ||
         test.used < 0 ||
-        test.used > 12 ||
         language != 'en' ||
         !test.languages.contains(language) ||
         (resume ? !test.active : test.active || !test.canStart)) {
@@ -154,6 +189,7 @@ final class MockTestRepository {
     final attempt = await read();
     if (scope == session.accountScope && canWriteTest(attempt.testId)) {
       _writableAttempts[attempt.id] = attempt;
+      _openedTests.add(attempt.testId);
     }
     return attempt;
   }
@@ -219,6 +255,39 @@ final class MockTestRepository {
     bool attemptAllowsWrite = true,
   }) async {
     final scope = session.accountScope;
+    if (body == null) {
+      final key = '$scope:$path';
+      final existing = _reads[key];
+      if (existing != null) return (await existing) as T;
+      final read = _request(path, parse);
+      _reads[key] = read;
+      try {
+        return await read;
+      } finally {
+        if (identical(_reads[key], read)) _reads.remove(key);
+      }
+    }
+    final key = '$scope:${path.substring(0, path.lastIndexOf('/'))}';
+    if (!_mutations.add(key)) throw const MockFailure(409, 'MUTATION_BUSY');
+    try {
+      return await _request(
+        path,
+        parse,
+        body: body,
+        attemptAllowsWrite: attemptAllowsWrite,
+      );
+    } finally {
+      _mutations.remove(key);
+    }
+  }
+
+  Future<T> _request<T>(
+    String path,
+    T Function(Json) parse, {
+    String? body,
+    bool attemptAllowsWrite = true,
+  }) async {
+    final scope = session.accountScope;
     if (scope == null ||
         !available ||
         session.authorizationContext == null ||
@@ -230,9 +299,18 @@ final class MockTestRepository {
     }
     Future<AccountsResult<T>> request(String bearer) async {
       try {
+        if (kDebugMode) {
+          final endpoint =
+              '${body == null ? 'GET' : 'POST'} ${path.replaceAll(RegExp(r'/[0-9]+'), '/:id')}';
+          _requestCounts.update(
+            endpoint,
+            (count) => count + 1,
+            ifAbsent: () => 1,
+          );
+        }
         final reply = await transport(
           body == null ? 'GET' : 'POST',
-          Uri.https(localCoursesHost, '$_root$path'),
+          Uri.parse('$origin$_root$path'),
           bearer,
           body,
         );

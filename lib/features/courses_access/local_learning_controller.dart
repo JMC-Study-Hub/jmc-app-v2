@@ -53,6 +53,7 @@ final class LocalLearningController extends ChangeNotifier {
   ProtectedLessonResponse? _lesson;
   int? _deniedLessonId;
   bool _lessonCompletionNeedsCheck = false;
+  bool _courseCompletionNeedsCheck = false;
   bool _submittingLesson = false;
   bool _resumePending = false;
   String? _notice;
@@ -92,8 +93,15 @@ final class LocalLearningController extends ChangeNotifier {
 
   String? get notice => sameAccount ? _notice : null;
   String? get completionIssue => _authorizedCourse ? _completionIssue : null;
+  int? get nextItemId {
+    final status = completion;
+    return status?.reconciliationRequired != null
+        ? status?.nextItemId
+        : curriculum?.nextItemId;
+  }
+
   int? get nextLessonId {
-    final next = curriculum?.curriculum.nextLessonId;
+    final next = nextItemId;
     return next != null && canOpenLesson(next) ? next : null;
   }
 
@@ -135,6 +143,8 @@ final class LocalLearningController extends ChangeNotifier {
 
   bool get canCompleteCourse =>
       !busy &&
+      !_courseCompletionNeedsCheck &&
+      !_pendingCompletion() &&
       repository.canSubmitCourse &&
       curriculum != null &&
       (!repository.controlledLocal || _summaryVerifiedAt != null) &&
@@ -146,8 +156,17 @@ final class LocalLearningController extends ChangeNotifier {
       !_lessonCompletionNeedsCheck &&
       repository.canSubmitLesson &&
       lesson?.completed == false &&
+      !_pendingCompletion(lesson!.id) &&
+      completion?.lessons[lesson!.id]?.canComplete == true &&
       _hasLessonReading(lesson!) &&
       _availableReading(lesson!.id, incomplete: true);
+
+  bool _pendingCompletion([int? lessonId]) => switch (repository) {
+    final CompletionRecovery recovery => recovery.completionNeedsReconciliation(
+      lessonId,
+    ),
+    _ => false,
+  };
 
   bool _hasLessonReading(ProtectedLessonResponse reading) {
     if (reading.richContent case final rich?) {
@@ -190,7 +209,11 @@ final class LocalLearningController extends ChangeNotifier {
   }
 
   bool get canCheckLessonCompletion =>
-      !busy && lesson != null && _lessonCompletionNeedsCheck;
+      !busy &&
+      lesson?.completed == false &&
+      (_lessonCompletionNeedsCheck ||
+          _pendingCompletion(lesson!.id) ||
+          completion?.reconciliationRequired == true);
   bool get submittingLesson => sameAccount && _submittingLesson;
   bool get checkingLessonSubmission =>
       submittingLesson && _lessonCompletionNeedsCheck;
@@ -281,14 +304,17 @@ final class LocalLearningController extends ChangeNotifier {
 
   Future<void> afterReading() {
     _readingRoute = null;
-    if (repository.controlledLocal) return refresh();
     final canWrite = repository.canSubmitLesson || repository.canSubmitCourse;
-    // A read-only pilot route cannot change progress by opening a reader.
-    // Entitlement is still rechecked before opening the next lesson.
-    if (recoverNavigation && !canWrite && curriculum != null) {
+    // Retain the current authorized outline on a read-only return.
+    // The next lesson opening still verifies entitlement and item access.
+    if (!canWrite &&
+        _authorizedCourse &&
+        curriculum != null &&
+        (recoverNavigation || repository.controlledLocal)) {
       _lesson = null;
       return Future.value();
     }
+    if (repository.controlledLocal) return refresh();
     return refresh(force: lesson?.richContent == null || canWrite);
   }
 
@@ -363,6 +389,14 @@ final class LocalLearningController extends ChangeNotifier {
       }
     }
     _lesson = _authorizedCourse ? reading : null;
+    if (_lesson?.completed == false && repository.canSubmitLesson) {
+      final status = await repository.completion();
+      if (!_authorizedCourse || session.authorizationContext != authorization)
+        return;
+      _completion = _data(status);
+      if (_completion?.lessons[id]?.completed == true)
+        _markReadingComplete(_lesson!);
+    }
     if (_courseAccessDenied(response)) _invalidateCourse();
     if (_lesson == null)
       _notice = _failure(
@@ -522,16 +556,13 @@ final class LocalLearningController extends ChangeNotifier {
         notifyListeners();
         // A failed acknowledgement can arrive after Tutor has written the
         // record. Read course state once and never replay the POST.
-        final outline = await _readCourse(retainCurriculumOnFailure: true);
+        await _readCourse(retainCurriculumOnFailure: true);
         final currentLesson = lesson;
         if (currentLesson?.id != reading.id ||
             authorization != session.authorizationContext) {
           return;
         }
-        if (outline?.curriculum.items.any(
-              (item) => item.id == reading.id && item.completed == true,
-            ) ==
-            true) {
+        if (_completion?.lessons[reading.id]?.completed == true) {
           _markReadingComplete(currentLesson!);
           _notice = 'Lesson completion confirmed.';
         } else {
@@ -582,8 +613,7 @@ final class LocalLearningController extends ChangeNotifier {
       if (!sameAccount) return;
       _lessonCompletionNeedsCheck =
           lesson?.completed != true &&
-          (_summaryVerifiedAt == null ||
-              !_availableReading(reading.id, incomplete: true));
+          _completion?.lessons[reading.id]?.completed != true;
       if (lesson == null) return;
       _notice = lesson?.completed == true
           ? 'Lesson completion confirmed.'
@@ -614,17 +644,7 @@ final class LocalLearningController extends ChangeNotifier {
     if (!canCompleteCourse) return Future.value();
     return _run(() async {
       if (!await _confirmEntitlement()) return;
-      final eligibility = await repository.completion();
-      if (!sameAccount) return;
-      _completion = _data(eligibility);
-      if (!active || _completion?.canComplete != true) {
-        _notice = _failure(
-          eligibility,
-          'Course completion is unavailable.',
-          repository.controlledLocal,
-        );
-        return;
-      }
+      if (!sameAccount || !active) return;
       final response = await repository.completeCourse();
       if (!sameAccount) return;
       _completion = _data(response);
@@ -638,6 +658,27 @@ final class LocalLearningController extends ChangeNotifier {
         if (repository.controlledLocal &&
             _wireCode(response) == 'ACCESS_DENIED') {
           _invalidateCourse();
+        }
+        if (response is! AccountsMutationNotDispatched &&
+            (response == null ||
+                response.status == 0 ||
+                response.status == 409 ||
+                response.status >= 500 ||
+                response.status < 300 ||
+                response is InvalidAccountsResponse)) {
+          _courseCompletionNeedsCheck = true;
+          final read = await repository.completion();
+          if (!sameAccount) return;
+          _completion = _data(read);
+          if (_completion?.completed == true) {
+            _courseCompletionNeedsCheck = false;
+            await _readCourse(
+              confirmed: _completion,
+              retainCurriculumOnFailure: true,
+            );
+            if (sameAccount) _notice = 'Course completion confirmed.';
+            return;
+          }
         }
         _completionIssue =
             'Course completion could not be confirmed. Refresh to check its status.';
@@ -766,7 +807,13 @@ final class LocalLearningController extends ChangeNotifier {
         !_authorizedCourse || const {401, 403, 404}.contains(completion?.status)
         ? null
         : status ?? confirmed;
-    _completionIssue = readCompletion && _data(completion) == null
+    if (_completion?.completed == true) _courseCompletionNeedsCheck = false;
+    _completionIssue = _completion?.reconciliationRequired == true
+        ? 'Academic recovery is required. Completion is unavailable while the server reconciles records.'
+        : (_courseCompletionNeedsCheck ||
+              (_completion?.completed != true && _pendingCompletion()))
+        ? 'Course completion is still unconfirmed. Refresh to check its status.'
+        : readCompletion && _data(completion) == null
         ? _failure(
             completion,
             'Course completion status could not be verified.',

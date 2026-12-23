@@ -18,16 +18,23 @@ Future<void> openConnectedLogin(
 
 MaterialPageRoute<void> connectedLoginRoute(ConnectedLearner learner) =>
     MaterialPageRoute<void>(
-      builder: (_) {
+      builder: (context) {
         final form = _ConnectedLoginForm(learner);
         if (!learner.productionAccounts) return LoginPage.session(form: form);
+        final theme = Theme.of(context);
+        final dark = theme.brightness == Brightness.dark;
+        final background = dark
+            ? theme.scaffoldBackgroundColor
+            : JmcColors.paleLemon;
         return Scaffold(
-          backgroundColor: JmcColors.paleLemon,
+          backgroundColor: background,
           appBar: AppBar(
-            backgroundColor: JmcColors.paleLemon,
-            foregroundColor: JmcColors.navy,
+            backgroundColor: background,
+            foregroundColor: theme.colorScheme.onSurface,
             toolbarHeight: 48,
-            systemOverlayStyle: SystemUiOverlayStyle.dark,
+            systemOverlayStyle: dark
+                ? SystemUiOverlayStyle.light
+                : SystemUiOverlayStyle.dark,
           ),
           body: SafeArea(
             child: Center(
@@ -309,9 +316,7 @@ class _ConnectedLoginFormState extends State<_ConnectedLoginForm> {
               Text(
                 'Register on the website, verify your email, then return here to sign in.',
                 textAlign: TextAlign.center,
-                style: Theme.of(
-                  context,
-                ).textTheme.bodySmall?.copyWith(color: JmcColors.charcoal),
+                style: Theme.of(context).textTheme.bodySmall,
               ),
             ],
             if (learner.lifecycleAvailable(

@@ -4,6 +4,7 @@ import '../accounts_contract/accounts_endpoints.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_contract/quiz_overview.dart';
 import '../courses_contract/video_grant.dart';
+import 'local_quiz_repository.dart';
 import 'protected_reading_repository.dart';
 import 'session_courses_repository.dart';
 
@@ -30,6 +31,14 @@ abstract interface class ProtectedLearningRepository {
 abstract interface class ReadOnlyQuizDiscovery {
   bool canDiscoverQuiz(int id);
   Future<AccountsResult<QuizOverview>?> quizOverview(int id);
+}
+
+abstract interface class NativeQuizDiscovery {
+  LocalQuizRepository? nativeQuiz(int id);
+}
+
+abstract interface class CompletionRecovery {
+  bool completionNeedsReconciliation([int? lessonId]);
 }
 
 abstract interface class VideoLearningRepository

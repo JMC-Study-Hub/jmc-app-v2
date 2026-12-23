@@ -16,14 +16,17 @@ final class AndroidQuizDraftStore implements QuizDraftStore {
     this.readinessFixture = false,
     this.student = 8988,
     this.quiz = localQuizId,
+    this.production = false,
   });
   final int student, quiz;
   final bool readinessFixture;
+  final bool production;
   static const _channel = MethodChannel('jmc/secure_session');
   Map<String, Object> get _scope => {
     'student': student,
     'quiz': quiz,
     if (readinessFixture) 'readinessFixture': true,
+    if (production) 'environment': 'productionQuiz',
   };
 
   @override
@@ -46,18 +49,26 @@ final class QuizJournal {
   int? usedBeforeStart;
   final priorAttemptIds = <int>{};
   QuizOperation? pending;
+  String? submissionPayload;
+  String? snapshot;
+  int? questionId;
+  double scrollOffset = 0;
   bool requiresSupport = false;
   final answers = <int, Object>{};
   final review = <int>{};
 
   String encode({int quiz = localQuizId}) => jsonEncode({
-    'version': 1,
+    'version': 2,
     'quiz': quiz,
     'attempt': attemptId,
     'deadline': deadline?.toIso8601String(),
     'used_before_start': usedBeforeStart,
     'prior_attempts': priorAttemptIds.toList(),
     'requires_support': requiresSupport,
+    'snapshot': snapshot,
+    'question': questionId,
+    'scroll': scrollOffset,
+    'submission_payload': submissionPayload,
     'answers': {
       for (final entry in answers.entries) '${entry.key}': entry.value,
     },
@@ -77,7 +88,7 @@ final class QuizJournal {
     if (raw == null) return result;
     final data = jsonDecode(raw);
     if (data is! Map<String, Object?> ||
-        data['version'] != 1 ||
+        (data['version'] != 1 && data['version'] != 2) ||
         data['quiz'] != quiz ||
         data['answers'] is! Map<String, Object?> ||
         data['review'] is! List<Object?>) {
@@ -86,9 +97,16 @@ final class QuizJournal {
     final id = data['attempt'];
     if (id != null && (id is! int || id < 1)) throw const FormatException();
     result.attemptId = id as int?;
+    if (data['question'] case final int question when question > 0) {
+      result.questionId = question;
+    }
+    if (data['scroll'] case final num offset
+        when offset.isFinite && offset >= 0) {
+      result.scrollOffset = offset.toDouble();
+    }
     result.requiresSupport = data['requires_support'] == true;
     if (data['used_before_start'] case final int used
-        when used >= 0 && used < quizAttemptCount) {
+        when used >= 0 && used < 100) {
       result.usedBeforeStart = used;
     }
     if (data['prior_attempts'] case final List<Object?> prior) {
@@ -131,16 +149,40 @@ final class QuizJournal {
     } else if (data['operation'] != null) {
       throw const FormatException();
     }
+    final snapshot = data['snapshot'];
+    final payload = data['submission_payload'];
+    if (snapshot != null && snapshot is! String ||
+        payload != null && payload is! String) {
+      throw const FormatException();
+    }
+    result.snapshot = snapshot as String?;
+    result.submissionPayload = payload as String?;
+    if (result.submissionPayload case final payload?) {
+      final decoded = jsonDecode(payload);
+      if (result.pending?.kind != QuizOperationKind.submit ||
+          decoded is! Map<String, Object?> ||
+          decoded.length != 2 ||
+          decoded['request_id'] != result.pending?.key ||
+          decoded['answers'] is! List<Object?>) {
+        throw const FormatException();
+      }
+    }
     return result;
   }
 
-  void validate(ActiveQuizAttempt attempt) {
-    if (attemptId != attempt.id || deadline != attempt.deadline) {
+  void validate(ActiveQuizAttempt attempt, {bool production = false}) {
+    final candidate = production ? jsonEncode(quizSnapshot(attempt)) : null;
+    if (attemptId != attempt.id ||
+        deadline != attempt.deadline ||
+        (production && snapshot != candidate)) {
       answers.clear();
       review.clear();
+      questionId = null;
+      scrollOffset = 0;
     }
     attemptId = attempt.id;
     deadline = attempt.deadline;
+    snapshot = candidate;
     final questions = {
       for (final question in attempt.questions) question.id: question,
     };

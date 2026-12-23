@@ -11,6 +11,118 @@ String catalogueFailureMessage(Object? error) => switch (error) {
   _ => 'Could not load courses.',
 };
 
+class LoadingPulse extends StatefulWidget {
+  const LoadingPulse({super.key, required this.label, required this.child});
+  final String label;
+  final Widget child;
+
+  @override
+  State<LoadingPulse> createState() => _LoadingPulseState();
+}
+
+class _LoadingPulseState extends State<LoadingPulse>
+    with SingleTickerProviderStateMixin {
+  bool _animated = false;
+  late final AnimationController _controller = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 1100),
+    value: 1,
+  );
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context)) {
+      _controller.stop();
+      _controller.value = 1;
+    } else if (!_animated) {
+      _animated = true;
+      _controller.repeat(reverse: true, count: 4);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+    label: widget.label,
+    excludeSemantics: true,
+    liveRegion: true,
+    child: FadeTransition(
+      opacity: _controller.drive(Tween(begin: .6, end: 1.0)),
+      child: widget.child,
+    ),
+  );
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+}
+
+class LoadingShape extends StatelessWidget {
+  const LoadingShape({
+    super.key,
+    required this.height,
+    this.width = double.infinity,
+  });
+  final double width, height;
+
+  @override
+  Widget build(BuildContext context) => Container(
+    width: width,
+    height: height,
+    decoration: BoxDecoration(
+      color: Theme.of(context).colorScheme.outlineVariant,
+      borderRadius: BorderRadius.circular(8),
+    ),
+  );
+}
+
+class JmcCardSkeleton extends StatelessWidget {
+  const JmcCardSkeleton({super.key, required this.label, this.lines = 3});
+
+  final String label;
+  final int lines;
+
+  @override
+  Widget build(BuildContext context) {
+    final color = Theme.of(context).colorScheme.outlineVariant;
+    return Semantics(
+      label: label,
+      liveRegion: true,
+      excludeSemantics: true,
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            spacing: 12,
+            children: [
+              Text(label, style: Theme.of(context).textTheme.labelLarge),
+              for (var line = 0; line < lines; line++)
+                FractionallySizedBox(
+                  widthFactor: line == 0
+                      ? 0.65
+                      : line == lines - 1
+                      ? 0.45
+                      : 1,
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: color,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: SizedBox(height: line == 0 ? 20 : 12),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class RecoveryStatus extends StatelessWidget {
   const RecoveryStatus({
     super.key,

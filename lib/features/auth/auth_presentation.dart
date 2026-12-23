@@ -3,10 +3,10 @@ import 'dart:convert' show utf8;
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import '../../shared/jmc_theme.dart';
 import 'package:flutter/gestures.dart' show TapGestureRecognizer;
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 
-import '../../shared/jmc_theme.dart';
 import '../../shared/jmc_logo.dart';
 import '../accounts_contract/google_legal_notice.dart';
 
@@ -291,21 +291,7 @@ class _AuthPage extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(
-      title: Text(title),
-      actions: branded
-          ? [
-              Padding(
-                padding: const EdgeInsets.only(right: 16),
-                child: Image.asset(
-                  jmcLogoAsset,
-                  width: 92,
-                  fit: BoxFit.contain,
-                ),
-              ),
-            ]
-          : null,
-    ),
+    appBar: JmcPageHeader(title: title, showLogo: branded),
     body: SafeArea(
       child: FocusTraversalGroup(
         child: Center(
@@ -340,7 +326,7 @@ class _AuthNotice extends StatelessWidget {
     liveRegion: true,
     child: DecoratedBox(
       decoration: BoxDecoration(
-        color: JmcColors.paleLemon,
+        color: Theme.of(context).colorScheme.primaryContainer,
         borderRadius: BorderRadius.circular(14),
       ),
       child: Padding(
@@ -348,7 +334,11 @@ class _AuthNotice extends StatelessWidget {
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Icon(icon, color: JmcColors.navy, size: 20),
+            Icon(
+              icon,
+              color: Theme.of(context).colorScheme.onPrimaryContainer,
+              size: 20,
+            ),
             const SizedBox(width: 10),
             Expanded(child: Text(message)),
           ],

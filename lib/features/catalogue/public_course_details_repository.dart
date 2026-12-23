@@ -3,6 +3,7 @@ import 'dart:io';
 
 import '../../shared/json_client.dart';
 import 'course.dart';
+import 'connected_guest_catalogue_repository.dart';
 import 'course_details_metadata.dart';
 import 'repository.dart';
 import 'wordpress_course_description.dart';
@@ -11,6 +12,10 @@ typedef PublicCourseDetails = ({
   Future<CourseDetailsMetadata?> native,
   Future<WordPressCourseDescription?> description,
 });
+
+class PublicCourseDetailsUnavailable implements Exception {
+  const PublicCourseDetailsUnavailable();
+}
 
 /// These readers are bound to the exact course objects from the genuine
 /// catalogue. Native metadata and WordPress descriptions have separate caches.
@@ -70,10 +75,13 @@ final class PublicCourseDetailsRepository {
     Map<String, Object?> Function(T, Object?) project,
   ) async {
     try {
-      final listing = await _catalogue.fetch();
-      if (course.id <= 0 ||
-          !listing.courses.any((entry) => identical(entry, course))) {
-        return null;
+      final catalogue = _catalogue;
+      if (course.id <= 0) return null;
+      if (catalogue is! ConnectedGuestCatalogueRepository ||
+          catalogue.discovery?.contains(course) != true) {
+        final listing = await catalogue.fetch();
+        if (!listing.courses.any((entry) => identical(entry, course)))
+          return null;
       }
     } on Exception {
       return null;
@@ -132,9 +140,9 @@ final class PublicCourseDetailsRepository {
         await _discard(cache);
         return null;
       }
-      return stale;
+      return stale ?? (throw const PublicCourseDetailsUnavailable());
     } on Exception {
-      return stale;
+      return stale ?? (throw const PublicCourseDetailsUnavailable());
     }
 
     final result = parse(response);

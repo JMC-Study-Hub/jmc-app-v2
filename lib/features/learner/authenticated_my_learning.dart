@@ -272,7 +272,7 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
         ] else if (session.accessRecoveryMessage == null &&
             (_loading || session.coordinating) &&
             (listing == null || empty))
-          const LinearProgressIndicator(semanticsLabel: 'Loading My Learning')
+          const _LearningCardSkeleton()
         else if (listing == null || (empty && _failure != null)) ...[
           Semantics(
             liveRegion: true,
@@ -289,6 +289,19 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
             ),
           ),
         ] else ...[
+          if (_loading)
+            const LoadingPulse(
+              label: 'Refreshing My Learning',
+              child: LoadingShape(height: 4),
+            ),
+          if (_failure case final failure? when !empty)
+            StatusPanel(
+              message: failure,
+              action: TextButton(
+                onPressed: refresh,
+                child: const Text('Retry'),
+              ),
+            ),
           if (empty) ...[
             Card(
               margin: EdgeInsets.zero,
@@ -338,4 +351,42 @@ class AuthenticatedMyLearningState extends State<AuthenticatedMyLearning> {
       ],
     );
   }
+}
+
+class _LearningCardSkeleton extends StatelessWidget {
+  const _LearningCardSkeleton();
+
+  @override
+  Widget build(BuildContext context) => LoadingPulse(
+    label: 'Loading My Learning',
+    child: Card(
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ConstrainedBox(
+            constraints: const BoxConstraints(maxHeight: 200),
+            child: const AspectRatio(
+              aspectRatio: 16 / 9,
+              child: LoadingShape(height: 80),
+            ),
+          ),
+          const Padding(
+            padding: EdgeInsets.all(16),
+            child: Column(
+              spacing: 10,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                LoadingShape(width: 200, height: 20),
+                LoadingShape(width: 100, height: 12),
+                LoadingShape(height: 6),
+                LoadingShape(height: 48),
+                LoadingShape(height: 48),
+              ],
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
 }

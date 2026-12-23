@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:math';
 
 import 'package:flutter/foundation.dart';
@@ -29,12 +30,23 @@ final class QuizAttemptFlow extends ChangeNotifier {
   bool _disposed = false;
   bool _invalidated = false;
   bool _storageHealthy = true;
+  bool _attemptNeedsRefresh = false;
   int? _lastRequestedId;
   bool _lastRequestedResultOnly = false;
   Future<void> _saved = Future.value();
   final Duration Function() _elapsed;
   Duration? _timerOrigin;
   int _initialMilliseconds = 0;
+  ({int scope, int revision})? _attemptAuthorization;
+  ({int scope, int revision})? _historyAuthorization;
+  bool get attemptVerified =>
+      !repository.production ||
+      _attemptAuthorization != null &&
+          _attemptAuthorization == repository.session.authorizationContext;
+  bool get historyVerified =>
+      !repository.production ||
+      _historyAuthorization != null &&
+          _historyAuthorization == repository.session.authorizationContext;
 
   bool get authorized =>
       !_disposed &&
@@ -50,6 +62,7 @@ final class QuizAttemptFlow extends ChangeNotifier {
       !busy &&
       _storageHealthy &&
       !needsReconciliation &&
+      historyVerified &&
       history?.canStart == true;
   bool get canEdit =>
       authorized &&
@@ -57,8 +70,28 @@ final class QuizAttemptFlow extends ChangeNotifier {
       _storageHealthy &&
       !needsReconciliation &&
       history != null &&
+      historyVerified &&
+      attemptVerified &&
+      !_attemptNeedsRefresh &&
       current is ActiveQuizAttempt &&
+      (current as ActiveQuizAttempt).canSubmit &&
+      (!repository.production ||
+          history?.interactive == true && history?.activeId == current?.id) &&
       remainingSeconds > 0;
+
+  bool get canFinalizeExpiry =>
+      repository.expiryEnabled &&
+      authorized &&
+      historyVerified &&
+      attemptVerified &&
+      !_attemptNeedsRefresh &&
+      !busy &&
+      !needsReconciliation &&
+      _storageHealthy &&
+      current is ExpiredQuizAttempt &&
+      (current as ExpiredQuizAttempt).canExpire &&
+      (!repository.production ||
+          history?.interactive == true && history?.activeId == current?.id);
   int get remainingSeconds => max(
     0,
     (_initialMilliseconds -
@@ -83,9 +116,11 @@ final class QuizAttemptFlow extends ChangeNotifier {
       _invalidated = true;
       history = null;
       current = null;
-      final preserve = repository.academic && journal.pending != null;
+      final preserve = repository.preservesPending && journal.pending != null;
       journal = QuizJournal();
-      if (!preserve) _save(clear: true).ignore();
+      if (!preserve && (!repository.production || _loaded)) {
+        _save(clear: true).ignore();
+      }
     }
     _changed();
   }
@@ -125,6 +160,7 @@ final class QuizAttemptFlow extends ChangeNotifier {
   }
 
   Future<void> initialize() => _run(() async {
+    final listing = repository.production ? repository.history() : null;
     if (!_loaded) {
       try {
         final restored = QuizJournal.decode(
@@ -142,25 +178,31 @@ final class QuizAttemptFlow extends ChangeNotifier {
         _storageHealthy = false;
       }
       if (!_storageHealthy) {
-        notice =
-            'The saved quiz state could not be verified. Contact support before starting an attempt.';
+        if (repository.production) await _history(pending: listing);
+        if (!repository.production || history?.interactive == true) {
+          notice =
+              'The saved quiz state could not be verified. Contact support before starting an attempt.';
+        }
         return;
       }
     }
-    await _history();
+    await _history(pending: listing);
     if ((history != null || repository.academic) && journal.pending != null)
       await _reconcile(readHistory: false);
   });
 
-  Future<void> _history() async {
-    final response = await repository.history();
+  Future<void> _history({Future<AccountsResult<QuizHistory>?>? pending}) async {
+    final response = await (pending ?? repository.history());
     if (!authorized) return;
     history = response is AccountsSuccess<QuizHistory> ? response.data : null;
+    _historyAuthorization = history == null
+        ? null
+        : repository.session.authorizationContext;
     blocked =
         journal.requiresSupport ||
         history?.reconciliationRequired == true ||
-        _code(response) == 'QUIZ_RECONCILIATION_REQUIRED';
-    if (blocked && !journal.requiresSupport) {
+        _requiresVerification(response);
+    if (blocked && !journal.requiresSupport && _storageHealthy) {
       journal.requiresSupport = true;
       await _save();
       if (!authorized) return;
@@ -171,30 +213,48 @@ final class QuizAttemptFlow extends ChangeNotifier {
           : null;
       return;
     }
-    if (current is! QuizResult || response?.status != 503) current = null;
+    if (!_retainDuringRetry(response)) current = null;
+    if (repository.production &&
+        response?.status == 404 &&
+        journal.pending == null) {
+      notice = null;
+      return;
+    }
     await _unavailable(response);
   }
 
-  Future<void> open(int id, {bool resultOnly = false}) => _run(() async {
-    final listed =
-        history?.activeId == id ||
-        history?.entries.any((entry) => entry.id == id && entry.terminal) ==
-            true;
-    if (!listed || blocked || needsReconciliation) return;
-    await _attempt(id, resultOnly: resultOnly);
-  });
+  Future<void> open(int id, {bool resultOnly = false}) async {
+    await _run(() async {
+      if (repository.production) await _history();
+      if (!authorized || !historyVerified) return;
+      final listed =
+          history?.activeId == id ||
+          history?.entries.any((entry) => entry.id == id && entry.terminal) ==
+              true;
+      if (!listed || blocked || needsReconciliation) return;
+      await _attempt(id, resultOnly: resultOnly);
+    });
+  }
 
-  Future<void> refreshAttempt() => _run(() async {
-    final id = current?.id ?? _lastRequestedId ?? journal.attemptId;
-    final terminal =
-        current is QuizResult ||
-        (current == null && id == _lastRequestedId && _lastRequestedResultOnly);
-    if (journal.pending != null) {
-      await _reconcile();
-    } else if (id != null) {
-      await _attempt(id, resultOnly: terminal);
-    }
-  });
+  Future<void> refreshAttempt() async {
+    await _run(() async {
+      final id = current?.id ?? _lastRequestedId ?? journal.attemptId;
+      final terminal =
+          current is QuizResult ||
+          (current == null &&
+              id == _lastRequestedId &&
+              _lastRequestedResultOnly);
+      if (journal.pending != null) {
+        await _reconcile();
+      } else if (id != null) {
+        if (repository.production) {
+          await _history();
+          if (!authorized || !historyVerified || blocked) return;
+        }
+        await _attempt(id, resultOnly: terminal);
+      }
+    });
+  }
 
   Future<void> _attempt(int id, {bool resultOnly = false}) async {
     _lastRequestedId = id;
@@ -209,26 +269,57 @@ final class QuizAttemptFlow extends ChangeNotifier {
     } else if (resultOnly && _code(response) == 'RESULT_NOT_AVAILABLE') {
       await _attempt(id);
     } else {
-      current = null;
+      if (!_retainDuringRetry(response)) current = null;
+      _attemptNeedsRefresh = true;
       await _unavailable(response);
     }
   }
 
+  bool _retainDuringRetry(AccountsResult<Object?>? response) =>
+      repository.production &&
+      !_requiresVerification(response) &&
+      (response?.status == 0 ||
+          response?.status == 503 ||
+          response?.status == 429 ||
+          _code(response) == 'QUIZ_BUSY');
+
+  void rememberQuestion(int id, double offset) {
+    if (!authorized ||
+        current is! ActiveQuizAttempt ||
+        !(current as ActiveQuizAttempt).questions.any((q) => q.id == id))
+      return;
+    journal.questionId = id;
+    journal.scrollOffset = offset;
+    _save().ignore();
+  }
+
   Future<void> _accept(QuizAttempt attempt, Duration started) async {
     if (!authorized) return;
+    final authorization = repository.session.authorizationContext;
+    final deadline = switch (attempt) {
+      ActiveQuizAttempt(:final deadline) => deadline,
+      ExpiredQuizAttempt(:final deadline) => deadline,
+      QuizResult() => null,
+    };
+    if (deadline != null &&
+        journal.attemptId == attempt.id &&
+        journal.deadline != null &&
+        journal.deadline != deadline) {
+      current = null;
+      blocked = true;
+      journal.requiresSupport = true;
+      await _save();
+      notice = 'The quiz deadline could not be verified. Contact support.';
+      return;
+    }
     switch (attempt) {
       case ActiveQuizAttempt():
-        if (journal.attemptId == attempt.id &&
-            journal.deadline != null &&
-            journal.deadline != attempt.deadline) {
+        if (!attempt.canSubmit) {
           current = null;
-          blocked = true;
-          journal.requiresSupport = true;
-          await _save();
-          notice = 'The quiz deadline could not be verified. Contact support.';
+          notice = 'This quiz attempt is currently unavailable.';
           return;
         }
-        journal.validate(attempt);
+        journal.validate(attempt, production: repository.production);
         final previous = current;
         final previousRemaining =
             previous is ActiveQuizAttempt && previous.id == attempt.id
@@ -254,6 +345,12 @@ final class QuizAttemptFlow extends ChangeNotifier {
         }
         await _save();
       case QuizResult():
+        if (repository.production &&
+            (journal.attemptId == attempt.id ||
+                journal.pending?.kind == QuizOperationKind.start ||
+                (current?.id == attempt.id && current is! QuizResult))) {
+          repository.markLearningChanged();
+        }
         if (journal.attemptId == attempt.id ||
             journal.pending?.kind == QuizOperationKind.start) {
           journal = QuizJournal();
@@ -266,20 +363,27 @@ final class QuizAttemptFlow extends ChangeNotifier {
           // The owned expired attempt confirms that the start was committed.
           // Native finalization remains a separate, authorized operation.
           journal.attemptId = attempt.id;
+          journal.deadline = attempt.deadline;
           journal.pending = null;
           journal.usedBeforeStart = null;
           journal.priorAttemptIds.clear();
           await _save();
         }
     }
-    if (authorized) {
+    if (authorized &&
+        (!repository.production ||
+            authorization == repository.session.authorizationContext)) {
       current = attempt;
+      _attemptNeedsRefresh = false;
+      _attemptAuthorization = authorization;
       if (!blocked && _storageHealthy) notice = null;
     }
   }
 
   void answer(QuizQuestion question, Object? value) {
-    if (!canEdit || quizAnswerState(question, value) == QuizAnswerState.invalid)
+    if (!canEdit ||
+        !(current as ActiveQuizAttempt).questions.contains(question) ||
+        quizAnswerState(question, value) == QuizAnswerState.invalid)
       return;
     if (value == null) {
       journal.answers.remove(question.id);
@@ -335,7 +439,8 @@ final class QuizAttemptFlow extends ChangeNotifier {
     try {
       quizSubmission(attempt, journal.answers);
     } on FormatException {
-      notice = 'Complete or clear incomplete answers before submitting.';
+      notice =
+          'Answer required questions and complete or clear partial answers before submitting.';
       _changed();
       return;
     }
@@ -346,10 +451,14 @@ final class QuizAttemptFlow extends ChangeNotifier {
         attemptId: attempt.id,
       );
       journal.pending = operation;
+      journal.submissionPayload = jsonEncode(
+        quizSubmitPayload(attempt, operation.key, journal.answers),
+      );
       await _save();
       if (!_storageHealthy || !authorized) return;
       if (remainingSeconds == 0) {
         journal.pending = null;
+        journal.submissionPayload = null;
         await _save();
         await _attempt(attempt.id);
         return;
@@ -358,11 +467,12 @@ final class QuizAttemptFlow extends ChangeNotifier {
         attempt,
         operation.key,
         journal.answers,
+        savedPayload: journal.submissionPayload,
       );
       if (!authorized) return;
       if (response is AccountsSuccess<QuizResult>) {
         await _accept(response.data, _elapsed());
-        repository.invalidateLearning?.call();
+        if (!repository.production) repository.markLearningChanged();
         await _history();
         return;
       }
@@ -373,12 +483,7 @@ final class QuizAttemptFlow extends ChangeNotifier {
   /// A verified expired state is required before an explicitly enabled write.
   Future<void> expireForDevelopment() async {
     final attempt = current;
-    if (!repository.expiryDevelopmentEnabled ||
-        busy ||
-        needsReconciliation ||
-        !_storageHealthy ||
-        attempt is! ExpiredQuizAttempt)
-      return;
+    if (!canFinalizeExpiry || attempt is! ExpiredQuizAttempt) return;
     await _run(() async {
       final operation = (
         kind: QuizOperationKind.expire,
@@ -386,6 +491,7 @@ final class QuizAttemptFlow extends ChangeNotifier {
         attemptId: attempt.id,
       );
       journal.attemptId = attempt.id;
+      journal.deadline ??= attempt.deadline;
       journal.pending = operation;
       await _save();
       if (!_storageHealthy || !authorized) return;
@@ -396,7 +502,7 @@ final class QuizAttemptFlow extends ChangeNotifier {
       if (!authorized) return;
       if (response is AccountsSuccess<QuizResult>) {
         await _accept(response.data, _elapsed());
-        repository.invalidateLearning?.call();
+        if (!repository.production) repository.markLearningChanged();
         await _history();
       } else {
         await _afterMutationFailure(response);
@@ -407,9 +513,17 @@ final class QuizAttemptFlow extends ChangeNotifier {
   Future<void> _afterMutationFailure(AccountsResult<Object?>? response) async {
     if (response is AccountsMutationNotDispatched<Object?>) {
       journal.pending = null;
+      journal.submissionPayload = null;
       journal.usedBeforeStart = null;
       journal.priorAttemptIds.clear();
       await _save();
+      if (repository.production) {
+        final id = current?.id;
+        current = null;
+        await _history();
+        if (id != null && history?.activeId == id && !blocked)
+          await _attempt(id);
+      }
       notice = 'This quiz action is currently unavailable.';
       return;
     }
@@ -420,12 +534,14 @@ final class QuizAttemptFlow extends ChangeNotifier {
       (409, 'ATTEMPT_LIMIT_REACHED') ||
       (409, 'ATTEMPT_EXPIRED') ||
       (409, 'QUIZ_ACTIVE_ATTEMPT') => true,
+      (409, 'QUIZ_BUSY') when repository.production => true,
       (409, 'ATTEMPT_NOT_EXPIRED') => true,
       _ => false,
     };
     if (noWrite) {
       final attemptId = journal.pending?.attemptId;
       journal.pending = null;
+      journal.submissionPayload = null;
       await _save();
       await _history();
       if (authorized && attemptId != null) {
@@ -447,13 +563,13 @@ final class QuizAttemptFlow extends ChangeNotifier {
         if (!authorized) return;
         if (finalized is AccountsSuccess<QuizResult>) {
           await _accept(finalized.data, _elapsed());
-          repository.invalidateLearning?.call();
+          if (!repository.production) repository.markLearningChanged();
           await _history();
           return;
         }
       }
     }
-    if (code == 'QUIZ_RECONCILIATION_REQUIRED') {
+    if (_requiresVerification(response)) {
       blocked = true;
       journal.requiresSupport = true;
       await _save();
@@ -476,12 +592,17 @@ final class QuizAttemptFlow extends ChangeNotifier {
         if (!authorized) return;
         if (response is AccountsSuccess<QuizResult>) {
           await _accept(response.data, _elapsed());
-          repository.invalidateLearning?.call();
+          if (!repository.production) repository.markLearningChanged();
           return;
         }
         await _attempt(id);
       } else if (history?.activeId case final id?) {
-        await _attempt(id);
+        if (!repository.production ||
+            (history!.used == (journal.usedBeforeStart ?? -2) + 1 &&
+                journal.priorAttemptIds.length == journal.usedBeforeStart &&
+                !journal.priorAttemptIds.contains(id))) {
+          await _attempt(id);
+        }
       } else if (history!.used == (journal.usedBeforeStart ?? -2) + 1 &&
           journal.priorAttemptIds.length == journal.usedBeforeStart) {
         final newResults = history!.entries
@@ -509,7 +630,7 @@ final class QuizAttemptFlow extends ChangeNotifier {
         }).toList();
         if (matches.length == 1) {
           await _accept(matches.single.result, _elapsed());
-          repository.invalidateLearning?.call();
+          if (!repository.production) repository.markLearningChanged();
           return;
         }
       }
@@ -525,15 +646,16 @@ final class QuizAttemptFlow extends ChangeNotifier {
     final code = _code(result);
     if (result?.status == 403 || code == 'SESSION_REVOKED') {
       current = null;
-      if (!repository.academic || journal.pending == null) {
+      if (!repository.production &&
+          (!repository.academic || journal.pending == null)) {
         journal = QuizJournal();
         await _save(clear: true);
       }
     }
-    if (code == 'QUIZ_RECONCILIATION_REQUIRED') {
+    if (_requiresVerification(result)) {
       blocked = true;
       journal.requiresSupport = true;
-      await _save();
+      if (_storageHealthy) await _save();
     }
     notice = switch ((result?.status, code)) {
       (403, 'CONTENT_LOCKED') => 'This quiz is locked.',
@@ -548,6 +670,11 @@ final class QuizAttemptFlow extends ChangeNotifier {
 
   static String? _code(AccountsResult<Object?>? result) =>
       result is AccountsApiFailure<Object?> ? result.wireCode : null;
+
+  static bool _requiresVerification(AccountsResult<Object?>? result) => const {
+    'QUIZ_RECONCILIATION_REQUIRED',
+    'COURSE_RECONCILIATION_REQUIRED',
+  }.contains(_code(result));
 
   @override
   void dispose() {

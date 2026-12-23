@@ -3,7 +3,7 @@ part of 'quiz_attempt.dart';
 typedef QuizReviewHistoryEntry = ({
   QuizResult result,
   DateTime startedAt,
-  bool reviewAvailable,
+  bool? reviewAvailable,
 });
 
 final class QuizReviewHistory {
@@ -23,19 +23,28 @@ final class QuizReviewHistory {
     int quizId = 26553,
     int courseId = 26551,
     num totalMarks = 5,
+    bool production = false,
   }) {
     _requireReviewScope(data, quizId, courseId);
-    final used = _integer(data, 'attempts_used', 0, quizAttemptCount);
-    final remaining = _integer(data, 'attempts_remaining', 0, quizAttemptCount);
+    final limit = production ? _nativeAttemptLimit : quizAttemptCount;
+    final used = _integer(data, 'attempts_used', 0, limit);
+    final remaining = _integer(data, 'attempts_remaining', 0, limit);
     final active = _field<int?>(data, 'active_attempt_id');
     final entries = <QuizReviewHistoryEntry>[];
     for (final raw in _field<List<Object?>>(data, 'attempt_history')) {
       final row = _object(raw);
-      final result = QuizResult.parse(row, totalMarks: totalMarks);
-      final reviewAvailable = _field<bool>(row, 'review_available');
-      if (reviewAvailable && (active != null || result.outcome == null) ||
+      final result = QuizResult.parse(
+        row,
+        totalMarks: totalMarks,
+        production: production,
+      );
+      final reviewAvailable = !row.containsKey('review_available') && production
+          ? null
+          : _field<bool>(row, 'review_available');
+      if (reviewAvailable == true &&
+              (active != null || result.status != 'attempt_ended') ||
           result.id == active ||
-          entries.isNotEmpty && result.id >= entries.last.result.id) {
+          entries.any((entry) => entry.result.id == result.id)) {
         throw const FormatException();
       }
       entries.add((
@@ -44,7 +53,8 @@ final class QuizReviewHistory {
         reviewAvailable: reviewAvailable,
       ));
     }
-    if (used + remaining != quizAttemptCount ||
+    entries.sort((a, b) => b.result.id.compareTo(a.result.id));
+    if ((production ? used + remaining > limit : used + remaining != limit) ||
         (active != null && active < 1) ||
         entries.length + (active == null ? 0 : 1) != used) {
       throw const FormatException();
@@ -93,17 +103,25 @@ final class QuizReview {
     int quizId = 26553,
     int courseId = 26551,
     num totalMarks = 5,
+    bool production = false,
   }) {
     _requireReviewScope(data, quizId, courseId);
     final aggregate = _object(data['result']);
     final canReveal = _field<bool>(aggregate, 'answer_reveal');
-    final result = QuizResult._parse(aggregate, totalMarks: totalMarks);
+    final result = QuizResult._parse(
+      aggregate,
+      totalMarks: totalMarks,
+      production: production,
+    );
     final feedback = _field<String?>(data, 'instructor_feedback');
     if (result.outcome == null || (!canReveal && feedback != null)) {
       throw const FormatException();
     }
     final questions = _field<List<Object?>>(data, 'questions')
-        .map((raw) => _reviewQuestion(_object(raw), canReveal))
+        .map(
+          (raw) =>
+              _reviewQuestion(_object(raw), canReveal, production: production),
+        )
         .toList(growable: false);
     if (questions.length != result.questionCount ||
         questions.map((item) => item.id).toSet().length != questions.length ||
@@ -127,7 +145,11 @@ void _requireReviewScope(Map<String, Object?> data, int quizId, int courseId) {
   }
 }
 
-QuizReviewQuestion _reviewQuestion(Map<String, Object?> row, bool canReveal) {
+QuizReviewQuestion _reviewQuestion(
+  Map<String, Object?> row,
+  bool canReveal, {
+  required bool production,
+}) {
   final kind = switch (_field<String>(row, 'type')) {
     'single_choice' => QuizQuestionKind.singleChoice,
     'multiple_choice' => QuizQuestionKind.multipleChoice,
@@ -142,7 +164,7 @@ QuizReviewQuestion _reviewQuestion(Map<String, Object?> row, bool canReveal) {
     _ => throw const FormatException(),
   };
   final submitted = _field<List<Object?>?>(row, 'submitted_answer');
-  final possible = _number(row, 'possible_marks', 5);
+  final possible = _number(row, 'possible_marks', production ? 99999.99 : 5);
   final awarded = _number(row, 'awarded_marks', possible);
   if ((status == QuizReviewStatus.skipped) != (submitted == null) ||
       (submitted == null && awarded != 0) ||
@@ -164,9 +186,15 @@ QuizReviewQuestion _reviewQuestion(Map<String, Object?> row, bool canReveal) {
     status: status,
     awarded: awarded,
     possible: possible,
-    submitted: submitted == null ? null : _reviewAnswer(submitted, kind),
+    submitted: submitted == null
+        ? null
+        : _reviewAnswer(submitted, kind, production: production),
     correct: canReveal
-        ? _reviewAnswer(_field<List<Object?>>(row, 'correct_answer'), kind)
+        ? _reviewAnswer(
+            _field<List<Object?>>(row, 'correct_answer'),
+            kind,
+            production: production,
+          )
         : null,
     explanation: canReveal ? _field<String?>(row, 'explanation') : null,
     feedback: canReveal ? _field<String?>(row, 'instructor_feedback') : null,
@@ -175,13 +203,21 @@ QuizReviewQuestion _reviewQuestion(Map<String, Object?> row, bool canReveal) {
 
 List<QuizReviewAnswerItem> _reviewAnswer(
   List<Object?> items,
-  QuizQuestionKind kind,
-) {
+  QuizQuestionKind kind, {
+  required bool production,
+}) {
   final validLength = switch (kind) {
     QuizQuestionKind.singleChoice => items.length == 1,
-    QuizQuestionKind.multipleChoice => items.isNotEmpty && items.length <= 4,
-    QuizQuestionKind.matching => _quizMatchingSizes.contains(items.length),
-    QuizQuestionKind.ordering => items.length == 4,
+    QuizQuestionKind.multipleChoice =>
+      items.isNotEmpty && items.length <= (production ? _nativeOptionLimit : 4),
+    QuizQuestionKind.matching =>
+      production
+          ? items.length >= 2 && items.length <= _nativeOptionLimit
+          : _quizMatchingSizes.contains(items.length),
+    QuizQuestionKind.ordering =>
+      production
+          ? items.length >= 2 && items.length <= _nativeOptionLimit
+          : items.length == 4,
   };
   if (!validLength) throw const FormatException();
   return List.unmodifiable(

@@ -132,6 +132,10 @@ android {
         }
     }
 
+    if (localDevelopmentTarget) {
+        sourceSets.getByName("debug").res.srcDir("src/localwp/res")
+    }
+
     buildTypes {
         debug {
             if (localDevelopmentTarget) applicationIdSuffix = ".local"

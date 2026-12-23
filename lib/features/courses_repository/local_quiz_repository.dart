@@ -4,6 +4,7 @@ import 'dart:io';
 
 import '../../shared/debug_local_https_transport.dart';
 import '../../shared/json_client.dart';
+import '../../shared/protected_reading_format.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_local/controlled_accounts_repository.dart'
     show localQuizStudentId;
@@ -37,6 +38,11 @@ final class LocalQuizRepository {
     this.courseId = localQuizCourseId,
     this.academic = false,
   }) : _request = request,
+       production = false,
+       _productionAccess = null,
+       _productionOverview = null,
+       _ownerScope = null,
+       _origin = Uri.https(localCoursesHost),
        _courses = SessionCoursesRepository(
          session: session,
          origin: Uri.https(localCoursesHost),
@@ -49,10 +55,49 @@ final class LocalQuizRepository {
     _sessionChanged();
   }
 
+  LocalQuizRepository.production({
+    required this.session,
+    required JsonRequest request,
+    required this.quizId,
+    required this.courseId,
+    required Future<bool> Function() verifyAccess,
+    required Future<AccountsResult<QuizOverview>?> Function() readOverview,
+    required this.invalidateLearning,
+  }) : production = true,
+       academic = false,
+       attemptRoutesEnabled = true,
+       reviewRoutesEnabled = true,
+       fullCurriculum = false,
+       expiryDevelopmentEnabled = false,
+       clearDraft = null,
+       _request = request,
+       _origin = Uri.https(protectedReadingProductionHost),
+       _ownerScope = session.accountScope,
+       _productionAccess = verifyAccess,
+       _productionOverview = readOverview,
+       _courses = null;
+
   final FixtureSessionController session;
   final JsonRequest _request;
-  final SessionCoursesRepository _courses;
+  final SessionCoursesRepository? _courses;
+  final Uri _origin;
+  final int? _ownerScope;
+  final Future<bool> Function()? _productionAccess;
+  final Future<AccountsResult<QuizOverview>?> Function()? _productionOverview;
+  final bool production;
+  bool get preservesPending => academic || production;
+  bool get expiryEnabled => expiryDevelopmentEnabled || production;
+  bool _disposed = false;
+  static final _mutations = Expando<Set<(int, int, int)>>();
+  ({({int scope, int revision}) authorization, QuizHistory history})?
+  _productionHistory;
   final void Function()? invalidateLearning;
+  bool learningChanged = false;
+  void markLearningChanged() {
+    learningChanged = true;
+    invalidateLearning?.call();
+  }
+
   final Future<void> Function()? clearDraft;
   bool _ownedSession = false;
   final bool attemptRoutesEnabled;
@@ -67,15 +112,37 @@ final class LocalQuizRepository {
   QuizOverview? get _currentSettings =>
       _settingsScope == session.accountScope ? _overviewSettings : null;
   num get _totalMarks => _currentSettings?.totalMarks ?? 5;
-  QuizAttempt _decodeAttempt(Map<String, Object?> data) => QuizAttempt.parse(
-    data,
-    timeLimitSeconds: _currentSettings?.timeLimitSeconds ?? quizDurationSeconds,
-    totalMarks: _totalMarks,
-  );
+  QuizAttempt _decodeAttempt(Map<String, Object?> data) {
+    final listing = _productionHistory;
+    final settings = listing?.authorization == session.authorizationContext
+        ? listing?.history.nativeSettings
+        : null;
+    final attempt = QuizAttempt.parse(
+      data,
+      timeLimitSeconds: production
+          ? settings?.timeLimitSeconds ?? 604800
+          : _currentSettings?.timeLimitSeconds ?? quizDurationSeconds,
+      totalMarks: _totalMarks,
+      questionCount: settings?.questionCount,
+      production: production,
+    );
+    if (production &&
+        attempt is ActiveQuizAttempt &&
+        attempt.canSubmit &&
+        (settings == null || attempt.timerVisible != settings.timerVisible)) {
+      throw const FormatException();
+    }
+    return attempt;
+  }
+
   QuizResult _decodeResult(Map<String, Object?> data) =>
-      QuizResult.parse(data, totalMarks: _totalMarks);
+      QuizResult.parse(data, totalMarks: _totalMarks, production: production);
   CoursesRequest<QuizOverview> get _selectedOverview =>
-      CoursesRequests.quizOverview(courseId, quizId, academic: academic);
+      CoursesRequests.quizOverview(
+        courseId,
+        quizId,
+        academic: academic || production,
+      );
   String get _selectedAttempts => '${_selectedOverview.route}/attempts';
   static final _overview = CoursesRequests.quizOverview(
     localQuizCourseId,
@@ -112,9 +179,11 @@ final class LocalQuizRepository {
 
   Future<AccountsResult<LearningResponse>?> learning() async {
     final scope = session.accountScope;
-    if (!(attemptRoutesEnabled || fullCurriculum) || !_isCurrent(scope))
+    if (production ||
+        !(attemptRoutesEnabled || fullCurriculum) ||
+        !_isCurrent(scope))
       return null;
-    final result = await _courses.learning(force: false);
+    final result = await _courses!.learning(force: false);
     return _isCurrent(scope) ? result : null;
   }
 
@@ -161,9 +230,10 @@ final class LocalQuizRepository {
       !route.body &&
       (route.path == '$_attempts/history' || _reviewPath.hasMatch(route.path));
 
-  bool get isApprovedStudent =>
-      session.presentation.identity?.id ==
-      (academic ? academicPhysicalActorId : localQuizStudentId);
+  bool get isApprovedStudent => production
+      ? _ownerScope != null && session.accountScope == _ownerScope
+      : session.presentation.identity?.id ==
+            (academic ? academicPhysicalActorId : localQuizStudentId);
 
   void _sessionChanged() {
     if (!academic && _ownedSession && !isApprovedStudent)
@@ -173,9 +243,11 @@ final class LocalQuizRepository {
 
   Future<AccountsResult<LocalCurriculumResponse>?> curriculum() async {
     final scope = session.accountScope;
-    if (!(attemptRoutesEnabled || fullCurriculum) || !_isCurrent(scope))
+    if (production ||
+        !(attemptRoutesEnabled || fullCurriculum) ||
+        !_isCurrent(scope))
       return null;
-    final result = await _courses.readProtected(
+    final result = await _courses!.readProtected(
       fullCurriculum
           ? CoursesRequests.localCurriculum(courseId, full: true)
           : CoursesRequests.localCurriculum(courseId),
@@ -186,8 +258,9 @@ final class LocalQuizRepository {
 
   Future<AccountsResult<QuizOverview>?> overview() async {
     final scope = session.accountScope;
-    if (!isApprovedStudent || session.authorizationContext == null) return null;
-    final result = await _courses.readProtected(
+    if (!_isCurrent(scope)) return null;
+    if (production) return _productionOverview!();
+    final result = await _courses!.readProtected(
       _selectedOverview,
       reportDependencyFailure: false,
     );
@@ -199,18 +272,50 @@ final class LocalQuizRepository {
     return result;
   }
 
-  Future<AccountsResult<QuizHistory>?> history() => _send(
-    _selectedAttempts,
-    (data) => QuizHistory.parse(data, quizId: quizId, courseId: courseId),
-  );
+  Future<AccountsResult<QuizHistory>?> history() async {
+    final result = await _send(
+      _selectedAttempts,
+      (data) => QuizHistory.parse(
+        data,
+        quizId: quizId,
+        courseId: courseId,
+        production: production,
+      ),
+    );
+    if (production) {
+      final authorization = session.authorizationContext;
+      _productionHistory =
+          authorization != null && result is AccountsSuccess<QuizHistory>
+          ? (authorization: authorization, history: result.data)
+          : null;
+    }
+    return result;
+  }
 
-  Future<AccountsResult<QuizReviewHistory>?> reviewHistory() => _send(
+  ({Object? authorization, Future<AccountsResult<QuizReviewHistory>?> request})?
+  _reviewRead;
+
+  Future<AccountsResult<QuizReviewHistory>?> reviewHistory() {
+    final authorization = session.authorizationContext;
+    final pending = _reviewRead;
+    if (pending != null && pending.authorization == authorization)
+      return pending.request;
+    late final Future<AccountsResult<QuizReviewHistory>?> request;
+    request = _readReviewHistory().whenComplete(() {
+      if (identical(_reviewRead?.request, request)) _reviewRead = null;
+    });
+    _reviewRead = (authorization: authorization, request: request);
+    return request;
+  }
+
+  Future<AccountsResult<QuizReviewHistory>?> _readReviewHistory() => _send(
     '$_selectedAttempts/history',
     (data) => QuizReviewHistory.parse(
       data,
       quizId: quizId,
       courseId: courseId,
       totalMarks: _totalMarks,
+      production: production,
     ),
   );
 
@@ -221,12 +326,28 @@ final class LocalQuizRepository {
           quizId: quizId,
           courseId: courseId,
           totalMarks: _totalMarks,
+          production: production,
         );
         _owned(review.result, id);
         return review;
       });
 
   Future<AccountsResult<QuizAttempt>?> start(String requestId) async {
+    if (production) {
+      return _productionMutation(() async {
+        final operation = _operation(requestId);
+        final state = await history();
+        if (state is! AccountsSuccess<QuizHistory> || !state.data.canStart) {
+          return const AccountsMutationNotDispatched();
+        }
+        return _send(
+          _selectedAttempts,
+          _decodeAttempt,
+          body: operation,
+          authorization: _productionHistory?.authorization,
+        );
+      });
+    }
     final authorization = session.authorizationContext;
     if (academic) {
       final discovery = await overview();
@@ -259,8 +380,47 @@ final class LocalQuizRepository {
   Future<AccountsResult<QuizResult>?> submit(
     ActiveQuizAttempt attempt,
     String requestId,
-    Map<int, Object> answers,
-  ) async {
+    Map<int, Object> answers, {
+    String? savedPayload,
+  }) async {
+    if (production) {
+      return _productionMutation(() async {
+        final state = await history();
+        final authorization = _productionHistory?.authorization;
+        if (state is! AccountsSuccess<QuizHistory> ||
+            !state.data.interactive ||
+            state.data.reconciliationRequired ||
+            state.data.activeId != attempt.id) {
+          return const AccountsMutationNotDispatched();
+        }
+        final clock = Stopwatch()..start();
+        final response = await this.attempt(attempt.id);
+        final active = response is AccountsSuccess<QuizAttempt>
+            ? response.data
+            : null;
+        if (active is! ActiveQuizAttempt ||
+            !active.canSubmit ||
+            active.deadline != attempt.deadline ||
+            jsonEncode(quizSnapshot(active)) !=
+                jsonEncode(quizSnapshot(attempt)) ||
+            authorization != session.authorizationContext) {
+          return const AccountsMutationNotDispatched();
+        }
+        final payload = quizSubmitPayload(active, requestId, answers);
+        if (savedPayload == null || savedPayload != jsonEncode(payload)) {
+          return const AccountsMutationNotDispatched();
+        }
+        return _send(
+          '$_selectedAttempts/${attempt.id}/submit',
+          (data) => _owned(_decodeResult(data), attempt.id),
+          body: payload,
+          authorization: authorization,
+          nativeEligible: () =>
+              clock.elapsed < Duration(seconds: active.remainingSeconds) &&
+              active.serverNow.add(clock.elapsed).isBefore(active.deadline),
+        );
+      });
+    }
     bool Function() eligible = () => true;
     if (academic) {
       final authorization = session.authorizationContext;
@@ -294,6 +454,34 @@ final class LocalQuizRepository {
     ExpiredQuizAttempt attempt,
     String requestId,
   ) async {
+    if (production) {
+      return _productionMutation(() async {
+        final operation = _operation(requestId);
+        final listing = await history();
+        final authorization = _productionHistory?.authorization;
+        if (listing is! AccountsSuccess<QuizHistory> ||
+            !listing.data.interactive ||
+            listing.data.reconciliationRequired ||
+            listing.data.activeId != attempt.id) {
+          return const AccountsMutationNotDispatched();
+        }
+        final state = await this.attempt(attempt.id);
+        final expired = state is AccountsSuccess<QuizAttempt>
+            ? state.data
+            : null;
+        if (expired is! ExpiredQuizAttempt ||
+            !expired.canExpire ||
+            expired.deadline != attempt.deadline) {
+          return const AccountsMutationNotDispatched();
+        }
+        return _send(
+          '$_selectedAttempts/${attempt.id}/expire',
+          (data) => _owned(_decodeResult(data), attempt.id),
+          body: operation,
+          authorization: authorization,
+        );
+      });
+    }
     if (academic) {
       final authorization = session.authorizationContext;
       final state = await this.attempt(attempt.id);
@@ -315,6 +503,22 @@ final class LocalQuizRepository {
     return {'request_id': id};
   }
 
+  Future<AccountsResult<T>?> _productionMutation<T>(
+    Future<AccountsResult<T>?> Function() mutation,
+  ) async {
+    final scope = session.accountScope;
+    if (scope == null || !_isCurrent(scope))
+      return const AccountsMutationNotDispatched();
+    final pending = _mutations[session] ??= {};
+    final key = (scope, courseId, quizId);
+    if (!pending.add(key)) return const AccountsMutationNotDispatched();
+    try {
+      return await mutation();
+    } finally {
+      pending.remove(key);
+    }
+  }
+
   T _owned<T extends QuizAttempt>(T attempt, int expected) {
     if (attempt.id != expected) throw const FormatException();
     return attempt;
@@ -322,6 +526,7 @@ final class LocalQuizRepository {
 
   bool _isCurrent(int? scope) =>
       scope != null &&
+      !_disposed &&
       session.accountScope == scope &&
       isApprovedStudent &&
       session.authorizationContext != null;
@@ -331,6 +536,7 @@ final class LocalQuizRepository {
     T Function(Map<String, Object?>) decode, {
     Map<String, Object?>? body,
     bool Function()? nativeEligible,
+    ({int scope, int revision})? authorization,
   }) async {
     final scope = session.accountScope;
     final method = body == null ? 'GET' : 'POST';
@@ -341,7 +547,7 @@ final class LocalQuizRepository {
       bearer: true,
       body: body != null,
     );
-    final selectedPath = academic
+    final selectedPath = academic || production
         ? route.path.replaceFirst(_selectedAttempts, _attempts)
         : route.path;
     final policyRoute = (
@@ -354,13 +560,21 @@ final class LocalQuizRepository {
     if (!_isCurrent(scope) ||
         !(reviewRoutesEnabled && allowsReviewRoute(policyRoute) ||
             attemptRoutesEnabled &&
-                allowsAttemptRoute(
-                  policyRoute,
-                  allowExpiry: expiryDevelopmentEnabled,
-                ))) {
+                allowsAttemptRoute(policyRoute, allowExpiry: expiryEnabled))) {
       return null;
     }
-    if (body != null && utf8.encode(jsonEncode(body)).length > 16384) {
+    if (production &&
+        (!_validProductionId(quizId) ||
+            !_validProductionId(courseId) ||
+            path
+                .split('/')
+                .map(int.tryParse)
+                .whereType<int>()
+                .any((id) => !_validProductionId(id)))) {
+      return null;
+    }
+    if (body != null &&
+        utf8.encode(jsonEncode(body)).length > (production ? 131072 : 16384)) {
       throw ArgumentError('Quiz request is too large');
     }
 
@@ -369,7 +583,7 @@ final class LocalQuizRepository {
       try {
         final response = await _request(
           method,
-          Uri.https(localCoursesHost, path),
+          _origin.replace(path: path),
           bearer: bearer,
           body: body,
           onResponse: (value, _) => status = value,
@@ -397,8 +611,13 @@ final class LocalQuizRepository {
     }
 
     final result = await (body == null
-        ? session.readWithSession(send, reportDependencyFailure: false)
-        : session.writeWithSession(
+        ? session.readWithSession<T>((bearer) async {
+            if (production && !await _productionAccess!()) {
+              return const AccountsMutationNotDispatched();
+            }
+            return send(bearer);
+          }, reportDependencyFailure: false)
+        : session.writeWithSession<T>(
             (bearer) => academic
                 ? withAcademicWriteAuthorization(
                     session: session,
@@ -410,6 +629,11 @@ final class LocalQuizRepository {
                     stillCurrent: () => _isCurrent(scope),
                     dispatch: () => send(bearer),
                   )
+                : production &&
+                      (authorization == null ||
+                          authorization != session.authorizationContext ||
+                          (nativeEligible != null && !nativeEligible()))
+                ? Future.value(const AccountsMutationNotDispatched())
                 : send(bearer),
             reportDependencyFailure: false,
           ));
@@ -417,7 +641,10 @@ final class LocalQuizRepository {
   }
 
   void dispose() {
-    session.removeListener(_sessionChanged);
-    _courses.dispose();
+    _disposed = true;
+    if (!production) session.removeListener(_sessionChanged);
+    _courses?.dispose();
   }
+
+  static bool _validProductionId(int id) => id > 0 && id <= 9999999999;
 }

@@ -25,15 +25,21 @@ final class GuestThumbnailCache {
   GuestThumbnailCache({
     required Future<Directory> Function() directory,
     Future<Uint8List> Function(Uri)? download,
+    Future<PublicImageResponse> Function(Uri)? downloadResponse,
     DateTime Function()? clock,
     this.failureCooldown,
   }) : _directory = directory,
-       _download = download ?? const JsonClient().getPublicImage,
+       _download =
+           downloadResponse ??
+           (download == null
+               ? const JsonClient().getPublicImage
+               : ((uri) async =>
+                     (bytes: await download(uri), freshness: freshness))),
        _clock = clock ?? DateTime.now;
 
   static const freshness = Duration(days: 7);
   final Future<Directory> Function() _directory;
-  final Future<Uint8List> Function(Uri) _download;
+  final Future<PublicImageResponse> Function(Uri) _download;
   final DateTime Function() _clock;
   final Duration? failureCooldown;
   final _inFlight = <Uri, Future<Uint8List?>>{};
@@ -67,17 +73,18 @@ final class GuestThumbnailCache {
 
   Future<Uint8List?> _load(Uri url, String path) async {
     File? target;
-    Uint8List? stale;
+    File? expiry;
     try {
       final directory = await _directory();
-      target = File('${directory.path}/$path');
+      target = File('${directory.path}/http-images-v2/$path');
+      expiry = File('${target.path}.expires');
       final stat = await target.stat();
       if (stat.type == FileSystemEntityType.file &&
           stat.size > 0 &&
           stat.size <= JsonClient.maxImageBytes) {
-        stale = await target.readAsBytes();
-        final age = _clock().difference(stat.modified);
-        if (!age.isNegative && age < freshness) return stale;
+        final expires = DateTime.tryParse(await expiry.readAsString());
+        if (expires != null && _clock().isBefore(expires))
+          return await target.readAsBytes();
       }
     } on Exception {
       // Unreadable cache entries are treated as misses.
@@ -87,21 +94,29 @@ final class GuestThumbnailCache {
     if (lastFailure != null) {
       final cooldown = failureCooldown;
       if (cooldown == null || _clock().difference(lastFailure) < cooldown) {
-        return stale;
+        return null;
       }
       _unavailable.remove(url);
     }
     try {
-      final bytes = await _download(url);
+      final (bytes: bytes, freshness: allowedFreshness) = await _download(url);
       if (bytes.isEmpty || bytes.length > JsonClient.maxImageBytes) {
         throw const FormatException('Invalid public image length');
       }
-      if (target != null) {
+      if (target != null && expiry != null) {
         try {
-          await target.parent.create(recursive: true);
-          final temporary = File('${target.path}.tmp');
-          await temporary.writeAsBytes(bytes, flush: true);
-          await temporary.rename(target.path);
+          if (await expiry.exists()) await expiry.delete();
+          if (allowedFreshness != null) {
+            await target.parent.create(recursive: true);
+            final temporary = File('${target.path}.tmp');
+            await temporary.writeAsBytes(bytes, flush: true);
+            await temporary.rename(target.path);
+            await expiry.writeAsString(
+              _clock().toUtc().add(allowedFreshness).toIso8601String(),
+            );
+          } else if (await target.exists()) {
+            await target.delete();
+          }
         } on Exception {
           // A cache failure should not hide a successfully downloaded image.
           _unavailable[url] = _clock();
@@ -112,7 +127,7 @@ final class GuestThumbnailCache {
       return bytes;
     } on Exception {
       _unavailable[url] = _clock();
-      return stale;
+      return null;
     }
   }
 }

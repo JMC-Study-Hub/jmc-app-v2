@@ -134,6 +134,7 @@ class _LocalFixture {
   JsonResponse? lessonWriteFailure;
   Completer<void>? pendingWrite;
   Completer<void>? pendingCompletionRead;
+  bool deferCompletionUntilWrite = false;
   bool nativeAcknowledgments = false;
   bool unlockSecondOnFirst = false;
   bool loseLessonAcknowledgment = false;
@@ -252,7 +253,8 @@ class _LocalFixture {
         });
       case ('GET', 'completion'):
         completionReads++;
-        await pendingCompletionRead?.future;
+        if (!deferCompletionUntilWrite || submissions.isNotEmpty)
+          await pendingCompletionRead?.future;
         return _completion();
       case ('GET', final segment):
         final id = int.parse(segment);
@@ -316,6 +318,25 @@ class _LocalFixture {
     'completed': formallyCompleted,
     'can_complete': eligible && done.length == 2 && !formallyCompleted,
     'progress': _progress(),
+    if (alreadyCompleted == null) ...{
+      'reconciliation_required': false,
+      'next_item_id': noNextItem
+          ? null
+          : [firstLesson, secondLesson]
+                .where((id) => !done.contains(id) && !locked.contains(id))
+                .firstOrNull,
+      'lessons': [
+        for (final id in [firstLesson, secondLesson])
+          {
+            'lesson_id': id,
+            'completed': done.contains(id),
+            'can_complete':
+                !formallyCompleted &&
+                !done.contains(id) &&
+                !locked.contains(id),
+          },
+      ],
+    },
     if (alreadyCompleted != null) 'already_completed': alreadyCompleted,
   });
 }
@@ -711,7 +732,7 @@ void main() {
         fixture.curriculumReads - outlines,
         2,
       ); // Preflight plus reconciliation.
-      expect(fixture.completionReads - statusReads, 1);
+      expect(fixture.completionReads - statusReads, 2);
       expect(fixture.lessonReads, [_first]);
       await controller.completeLesson();
       expect(fixture.submissions, hasLength(1));
@@ -837,10 +858,8 @@ void main() {
       expect(controller.completion?.completed, isTrue);
       expect(fixture.submissions, hasLength(1));
       fixture.loseCourseAcknowledgment = false;
-      expect(
-        await fixture.repository.completeCourse(),
-        isA<AccountsSuccess<LocalCourseCompletion>>(),
-      );
+      expect(await fixture.repository.completeCourse(), isNull);
+      expect(fixture.submissions, hasLength(1));
     },
   );
 
@@ -1153,7 +1172,7 @@ void main() {
       fixture.pendingWrite!.complete();
       await second;
       expect(fixture.curriculumReads - beforeCurriculum, 2);
-      expect(fixture.completionReads - beforeStatus, 1);
+      expect(fixture.completionReads - beforeStatus, 2);
       expect(controller.curriculum, isNull);
       expect(controller.completion?.progress.percent, 100);
       expect(controller.completion?.completed, false);
@@ -1186,12 +1205,8 @@ void main() {
       await controller.completeCourse();
       expect(controller.completion?.completed, true);
       expect(controller.canCompleteCourse, isFalse);
-      final repeated = await fixture.repository.completeCourse();
-      expect(
-        (repeated as AccountsSuccess<LocalCourseCompletion>).data,
-        controller.completion,
-      );
-      expect(fixture.submissions, hasLength(2));
+      expect(await fixture.repository.completeCourse(), isNull);
+      expect(fixture.submissions, hasLength(1));
     },
   );
 
@@ -1249,7 +1264,8 @@ void main() {
     'ambiguous HTTP 503 checks once and retains manual status verification',
     (tester) async {
       final fixture = _LocalFixture()
-        ..lessonWriteFailure = _error(503, 'DEPENDENCY_UNAVAILABLE');
+        ..lessonWriteFailure = _error(503, 'DEPENDENCY_UNAVAILABLE')
+        ..deferCompletionUntilWrite = true;
       addTearDown(fixture.session.dispose);
       await fixture.login();
       await tester.pumpWidget(
@@ -1280,9 +1296,35 @@ void main() {
       expect(find.text('Mark as Complete'), findsNothing);
       await tester.tap(find.text('Check completion status'));
       await tester.pumpAndSettle();
-      expect(find.text('This lesson is incomplete.'), findsOneWidget);
+      expect(find.textContaining('This lesson is incomplete.'), findsOneWidget);
+      expect(find.text('Mark as Complete'), findsNothing);
       expect(fixture.submissions, hasLength(1));
       await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  test(
+    'an incomplete reconciliation still blocks a second completion after reopening',
+    () async {
+      final fixture = _LocalFixture()
+        ..lessonWriteFailure = _error(503, 'DEPENDENCY_UNAVAILABLE');
+      addTearDown(fixture.session.dispose);
+      await fixture.login();
+      final first = LocalLearningController(fixture.repository);
+      addTearDown(first.dispose);
+      await first.openLesson(_first);
+      expect(first.canCompleteLesson, true);
+      await first.completeLesson();
+      expect(first.lesson?.completed, false);
+      final reopened = LocalLearningController(fixture.repository);
+      addTearDown(reopened.dispose);
+      await reopened.openLesson(_first);
+      expect(reopened.canCompleteLesson, false);
+      expect(reopened.canCheckLessonCompletion, true);
+      await reopened.checkLessonCompletion();
+      expect(reopened.lesson?.completed, false);
+      expect(await fixture.repository.completeLesson(_first), isNull);
+      expect(fixture.submissions, hasLength(1));
     },
   );
 

@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../../shared/jmc_theme.dart';
+import '../../shared/pilot_diagnostics.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../accounts_session/fixture_session_controller.dart';
 import '../courses_contract/video_grant.dart';
@@ -76,6 +77,7 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
   double? _resumePosition;
   String? _failureMessage;
   bool _grantDenied = false;
+  Stopwatch? _startup;
 
   bool get _authorized =>
       _authorization != null &&
@@ -95,7 +97,10 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     _session.addListener(_checkAuthorization);
     _redemption?.changes.addListener(_checkAuthorization);
     _checkAuthorization();
-    if (!_closed && _started) _startDeadline();
+    if (!_closed && _started) {
+      _startup = pilotTimer();
+      _startDeadline();
+    }
   }
 
   @override
@@ -225,6 +230,7 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
       _attempt++;
     });
     _checkAuthorization();
+    _startup = pilotTimer();
     _startDeadline();
   }
 
@@ -287,6 +293,7 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
               _close();
             } else if (_tracker.ready && !wasReady) {
               _initialization?.cancel();
+              pilotResult(_startup, 'video.ready');
               if (_resumePosition case final position?) {
                 unawaited(_send(channel, 'seekPlayback', position));
               }
@@ -315,6 +322,12 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
       return;
     }
     final type = (event as Map)['type'];
+    if (type == 'timeupdate' &&
+        _tracker.position > previousPosition &&
+        _startup != null) {
+      pilotResult(_startup, 'video.first_progress');
+      _startup = null;
+    }
     if (_playbackProgress == null ||
         type == 'seeked' ||
         (type == 'timeupdate' && _tracker.position > previousPosition)) {
@@ -333,23 +346,30 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
     VideoGrant? grant;
     bool current() => _channel == channel && _authorized;
     try {
-      final prepared = await channel.invokeMethod<bool>('prepare');
+      // Prepare the blank WebView while the explicitly requested access check
+      // runs. Issue a single-use grant only after both have succeeded.
+      final prepare = channel
+          .invokeMethod<bool>('prepare')
+          .then((value) => value == true);
+      final revalidate = widget.revalidateBeforeGrant;
+      final (prepared, eligible) = await (
+        prepare,
+        revalidate == null ? Future.value(true) : Future.sync(revalidate),
+      ).wait;
       if (!current()) return;
+      pilotResult(_startup, 'video.prepared');
       if (prepared != true) {
         _close(playbackError: true);
         return;
       }
-      if (widget.revalidateBeforeGrant case final revalidate?) {
-        final eligible = await revalidate();
-        if (!current()) return;
-        if (!eligible) {
-          _failureMessage =
-              'Video access could not be checked. Check your connection and try again.';
-          _close(playbackError: true, refreshEligibility: false);
-          return;
-        }
+      if (!eligible) {
+        _failureMessage =
+            'Video access could not be checked. Check your connection and try again.';
+        _close(playbackError: true, refreshEligibility: false);
+        return;
       }
       final result = await redemption.issue();
+      pilotResult(_startup, 'video.grant', status: result?.status);
       if (result case AccountsSuccess<VideoGrant>(:final data)) grant = data;
       if (!current()) return;
       if (result?.status == 403) {
@@ -483,29 +503,31 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
       );
     }
     if (!_started) {
-      return AspectRatio(
-        aspectRatio: 16 / 9,
-        child: Material(
-          color: JmcColors.navy,
-          borderRadius: BorderRadius.circular(12),
-          clipBehavior: Clip.antiAlias,
-          child: Center(
-            child: FilledButton.icon(
-              onPressed: _start,
-              style: FilledButton.styleFrom(
-                backgroundColor: JmcColors.yellow,
-                foregroundColor: JmcColors.navy,
-                minimumSize: const Size(48, 48),
+      return _withPlayerHint(
+        AspectRatio(
+          aspectRatio: 16 / 9,
+          child: Material(
+            color: JmcColors.navy,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: Center(
+              child: FilledButton.icon(
+                onPressed: _start,
+                style: FilledButton.styleFrom(
+                  backgroundColor: JmcColors.yellow,
+                  foregroundColor: JmcColors.navy,
+                  minimumSize: const Size(48, 48),
+                ),
+                icon: const Icon(Icons.play_arrow_rounded),
+                label: const Text('Play video'),
               ),
-              icon: const Icon(Icons.play_arrow_rounded),
-              label: const Text('Play video'),
             ),
           ),
         ),
       );
     }
     final attempt = _attempt;
-    return PopScope(
+    final player = PopScope(
       canPop: !_fullscreen,
       onPopInvokedWithResult: (didPop, _) {
         if (_channel case final channel? when !didPop && _fullscreen) {
@@ -542,6 +564,24 @@ class _ProtectedVimeoViewState extends State<ProtectedVimeoView>
           ],
         ),
       ),
+    );
+    return _withPlayerHint(player);
+  }
+
+  Widget _withPlayerHint(Widget player) {
+    if (!widget.startManually) return player;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        player,
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 8),
+          child: Text(
+            'If needed, tap Play in the player. Scroll inside Settings → Quality for more options.',
+            style: Theme.of(context).textTheme.bodySmall,
+          ),
+        ),
+      ],
     );
   }
 

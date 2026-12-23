@@ -110,6 +110,9 @@ typedef LocalCourseCompletion = ({
   bool completed,
   bool canComplete,
   LearningProgress progress,
+  int? nextItemId,
+  bool? reconciliationRequired,
+  Map<int, ({bool completed, bool canComplete})> lessons,
 });
 
 bool isAccessibleReading(CurriculumItem item) =>

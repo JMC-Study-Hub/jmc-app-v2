@@ -1,3 +1,4 @@
+// ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
 import '../../shared/jmc_theme.dart';
@@ -33,7 +34,11 @@ class CurriculumLessonCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final text = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final text = theme.textTheme;
+    final colors = theme.colorScheme;
+    final dark = theme.brightness == Brightness.dark;
+    final success = dark ? colors.onTertiaryContainer : JmcColors.success;
     final action = locked || !available || !lesson.accessible ? null : onTap;
     final completed = !locked && lesson.completed == true;
     final (icon, iconBackground, iconColor) = switch ((
@@ -41,11 +46,15 @@ class CurriculumLessonCard extends StatelessWidget {
       completed,
       media,
     )) {
-      (true, _, _) => (Icons.lock_outline, _lockedIcon, JmcColors.muted),
+      (true, _, _) => (
+        Icons.lock_outline,
+        dark ? colors.surfaceContainerHighest : _lockedIcon,
+        colors.onSurfaceVariant,
+      ),
       (_, true, _) => (
         Icons.check_circle_outline,
-        JmcColors.successSurface,
-        JmcColors.success,
+        dark ? colors.tertiaryContainer : JmcColors.successSurface,
+        success,
       ),
       (_, _, CurriculumLessonMedia.video) => (
         Icons.play_circle_fill,
@@ -76,11 +85,13 @@ class CurriculumLessonCard extends StatelessWidget {
         : [availability, if (mediaLabel != null) mediaLabel].join(' · ');
     return Card(
       margin: const EdgeInsets.only(bottom: 12),
-      color: locked ? _lockedSurface : JmcColors.white,
+      color: locked
+          ? (dark ? colors.surfaceContainerHigh : _lockedSurface)
+          : colors.surface,
       elevation: 0,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.all(Radius.circular(14)),
-        side: BorderSide(color: JmcColors.divider),
+      shape: RoundedRectangleBorder(
+        borderRadius: const BorderRadius.all(Radius.circular(14)),
+        side: BorderSide(color: colors.outlineVariant),
       ),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
@@ -112,14 +123,18 @@ class CurriculumLessonCard extends StatelessWidget {
                     if (!_numberedTitle.hasMatch(lesson.title.trimLeft())) ...[
                       Text(
                         'Lesson ${number.toString().padLeft(2, '0')}',
-                        style: text.labelLarge?.copyWith(color: JmcColors.navy),
+                        style: text.labelLarge?.copyWith(
+                          color: colors.onSurface,
+                        ),
                       ),
                       const SizedBox(height: 4),
                     ],
                     Text(
                       lesson.title,
                       style: text.bodyLarge?.copyWith(
-                        color: locked ? JmcColors.muted : JmcColors.navy,
+                        color: locked
+                            ? colors.onSurfaceVariant
+                            : colors.onSurface,
                       ),
                     ),
                     const SizedBox(height: 4),
@@ -127,8 +142,8 @@ class CurriculumLessonCard extends StatelessWidget {
                       status,
                       style: text.bodySmall?.copyWith(
                         color: locked || availability == 'Unavailable'
-                            ? JmcColors.muted
-                            : JmcColors.success,
+                            ? colors.onSurfaceVariant
+                            : success,
                       ),
                     ),
                   ],
@@ -136,11 +151,7 @@ class CurriculumLessonCard extends StatelessWidget {
               ),
               if (action != null) ...[
                 const SizedBox(width: 8),
-                const Icon(
-                  Icons.chevron_right,
-                  color: JmcColors.navy,
-                  size: 20,
-                ),
+                Icon(Icons.chevron_right, color: colors.onSurface, size: 20),
               ],
             ],
           ),

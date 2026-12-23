@@ -346,6 +346,10 @@ class _PreviewBackend {
         _ok(stageACurriculumOverride!),
       ('GET', 'courses/26580/curriculum/full') => _ok(stageACurriculum),
       ('GET', 'quizzes/26583') => _ok(stageAQuiz),
+      ('GET', 'quizzes/26583/attempts') => (
+        status: 404,
+        payload: {'code': 'rest_no_route'},
+      ),
       ('GET', final resource) when resource == 'courses/$course/entitlement' =>
         _ok({'course_id': course, 'entitled': true, 'reason': null}),
       ('GET', final resource) when resource == 'courses/$course/curriculum' =>
@@ -449,6 +453,15 @@ class _PreviewBackend {
     'completed': courseCompleted,
     'can_complete': (courseEligibility ?? lessonCompleted) && !courseCompleted,
     'progress': _progress(),
+    'reconciliation_required': false,
+    'next_item_id': lessonCompleted ? null : lesson,
+    'lessons': [
+      {
+        'lesson_id': lesson,
+        'completed': lessonCompleted,
+        'can_complete': lessonWrite && !lessonCompleted && !courseCompleted,
+      },
+    ],
   });
 
   JsonResponse _completeLesson() {
@@ -900,7 +913,10 @@ void main() {
       final beforeQuiz = server.calls.length;
       await tester.tap(quiz);
       await tester.pumpAndSettle();
-      expect(server.calls.skip(beforeQuiz), [('GET', 'quizzes/26583')]);
+      expect(server.calls.skip(beforeQuiz), [
+        ('GET', 'quizzes/26583'),
+        ('GET', 'quizzes/26583/attempts'),
+      ]);
       expect(find.text('Attempt 77'), findsOneWidget);
       expect(find.text('10 / 10'), findsOneWidget);
       expect(find.textContaining('read-only'), findsOneWidget);
@@ -3023,10 +3039,7 @@ void main() {
       expect(controller.lesson?.completed, isTrue);
       expect(controller.progress, isNull);
       expect(controller.canCompleteCourse, isFalse);
-      expect(
-        server.calls,
-        isNot(contains(('GET', 'courses/$_course/completion'))),
-      );
+      expect(server.calls, contains(('GET', 'courses/$_course/completion')));
       expect(server.calls.where((call) => call.$1 == 'POST'), [
         ('POST', 'auth/login'),
         ('POST', 'lessons/$_lesson/complete'),

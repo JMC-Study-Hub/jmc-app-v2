@@ -1,18 +1,23 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_endpoints.dart';
 import 'package:jmc_app_v2/features/accounts_contract/accounts_requests.dart';
+import 'package:jmc_app_v2/features/accounts_contract/accounts_responses.dart';
 import 'package:jmc_app_v2/features/accounts_local/controlled_accounts_repository.dart';
+import 'package:jmc_app_v2/features/accounts_session/android_secure_session_storage.dart';
 import 'package:jmc_app_v2/features/accounts_session/fixture_session_controller.dart';
 import 'package:jmc_app_v2/features/mock_tests/mock_draft_storage.dart';
 import 'package:jmc_app_v2/features/mock_tests/mock_examination.dart';
 import 'package:jmc_app_v2/features/mock_tests/mock_test_models.dart';
 import 'package:jmc_app_v2/features/mock_tests/mock_test_pages.dart';
 import 'package:jmc_app_v2/features/mock_tests/mock_test_repository.dart';
+import 'package:jmc_app_v2/shared/debug_local_https_transport.dart';
 import 'package:jmc_app_v2/shared/json_client.dart';
 
 import 'fixtures/accounts_contract_fixtures.dart' as fixture;
@@ -115,6 +120,10 @@ class MemoryDraft implements MockDraftStorage {
 class _LoopbackHttpOverrides extends HttpOverrides {}
 
 class MockServer {
+  MockServer({this.dynamicLocalDemo = false, this.production = false});
+  final bool dynamicLocalDemo;
+  final bool production;
+  Completer<void>? saveGate;
   int section = 41, sequence = 1, current = 0;
   String activeLanguage = 'en';
   bool active = false, ended = false, expired = false, deniedRelease = false;
@@ -153,6 +162,8 @@ class MockServer {
     session,
     request,
     mutationsEnabled: true,
+    dynamicLocalDemo: dynamicLocalDemo,
+    production: production,
   );
   Future<void> login([String user = _name]) => session.login(
     LoginRequest(identifier: user, password: fixture.fixturePassword),
@@ -219,7 +230,10 @@ class MockServer {
     String bearer,
     String? bytes,
   ) async {
-    expectSync(uri.origin, 'https://jmc-dev.local');
+    expectSync(
+      uri.origin,
+      production ? 'https://jmcstudyhub.com' : 'https://jmc-dev.local',
+    );
     expectSync(uri.hasQuery, false);
     expectSync((method == 'GET'), bytes == null);
     final path = uri.path.substring(_root.length);
@@ -269,6 +283,7 @@ class MockServer {
       return ok(state());
     }
     if (path.endsWith('/save')) {
+      await saveGate?.future;
       if (saveError == 'MTP_WRITE_DISABLED') {
         return failure(403, 'MTP_WRITE_DISABLED');
       }
@@ -358,6 +373,293 @@ class MockServer {
 }
 
 void main() {
+  test(
+    'production requests use the canonical origin and server-owned entitlement',
+    () async {
+      final server = MockServer(production: true);
+      addTearDown(server.dispose);
+      await server.login();
+      final first = server.repository.catalogue();
+      final second = server.repository.catalogue();
+      expect(
+        (await first).where((test) => test.operations).map((test) => test.id),
+        [3],
+      );
+      expect((await second).length, 3);
+      expect(server.repository.debugRequestCounts, {'GET ': 1});
+      await server.session.signOut();
+      await server.login(
+        approvedLocalStudents.entries
+            .singleWhere((entry) => entry.value == 8991)
+            .key,
+      );
+      expect(await server.repository.catalogue(), isEmpty);
+      await expectLater(
+        server.repository.overview(3),
+        throwsA(isA<MockFailure>()),
+      );
+      expect(server.calls.where((call) => call.$1 == 'POST'), isEmpty);
+    },
+  );
+
+  testWidgets(
+    'rapid selection and routine navigation use two requests instead of eight',
+    (tester) async {
+      final baseline = MockServer();
+      final candidate = MockServer(dynamicLocalDemo: true);
+      addTearDown(baseline.dispose);
+      addTearDown(candidate.dispose);
+      await baseline.login();
+      await candidate.login();
+      final old = baseline.flow();
+      final flow = candidate.flow();
+      addTearDown(old.dispose);
+      addTearDown(flow.dispose);
+      await old.open(resume: false);
+      await flow.open(resume: false);
+      baseline.calls.clear();
+      candidate.calls.clear();
+      for (final selection in [
+        [91],
+        [91, 88],
+        [88],
+      ]) {
+        await old.save(101, [
+          {'test_question_id': 101, 'selected': selection},
+        ]);
+        flow.queueEdit(101, {'selected': selection});
+      }
+      await old.save(102, [
+        {'test_question_id': 102, 'visited': true},
+      ]);
+      flow.selectQuestion(102);
+      expect(flow.selectedQuestion, 102);
+      expect(flow.presentationResponse(101)?.selected, [88]);
+      expect(candidate.calls, isEmpty);
+      await tester.pump(MockExamination.saveDebounce);
+      await flow.settled;
+      expect(baseline.calls.map((call) => call.$1), [
+        'POST',
+        'GET',
+        'POST',
+        'GET',
+        'POST',
+        'GET',
+        'POST',
+        'GET',
+      ]);
+      expect(candidate.calls.map((call) => call.$1), ['POST', 'GET']);
+      expect(candidate.ledger.keys, [1]);
+      expect(flow.state?.responses[101]?.selected, [88]);
+      flow.queueEdit(101, {
+        'selected': [88],
+      });
+      flow.selectQuestion(100);
+      candidate.elapsed += const Duration(seconds: 20);
+      expect(flow.overall, 1780);
+      await tester.pump(const Duration(seconds: 2));
+      expect(candidate.calls.length, 2);
+    },
+  );
+
+  testWidgets(
+    'new answers survive a delayed save and the transition waits for both sequences',
+    (tester) async {
+      final server = MockServer(dynamicLocalDemo: true);
+      addTearDown(server.dispose);
+      await server.login();
+      final flow = server.flow();
+      await flow.open(resume: false);
+      final gate = server.saveGate = Completer<void>();
+      flow.queueEdit(101, {
+        'selected': [91],
+      });
+      await tester.pump(MockExamination.saveDebounce);
+      final first = server.calls.last.$3;
+      expect(first, isNotNull);
+      flow.queueEdit(101, {
+        'selected': [88],
+      });
+      expect(flow.presentationResponse(101)?.selected, [88]);
+      await tester.pump();
+      final journal = object(jsonDecode(server.draft.data!));
+      expect(object(journal['pending'])['bytes'], first);
+      expect(object(object(journal['drafts'])['101'])['selected'], [88]);
+      final finish = flow.finish(submit: false);
+      final duplicate = flow.finish(submit: false);
+      expect(server.section, 41);
+      gate.complete();
+      await Future.wait([finish, duplicate]);
+      expect(server.ledger.keys, [1, 2]);
+      expect(server.ledger[1], first);
+      expect(server.section, 85);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/next-section')).length,
+        1,
+      );
+      flow.dispose();
+    },
+  );
+
+  test(
+    'dynamic demo keeps ambiguous saves until explicit reconciliation',
+    () async {
+      final server = MockServer(dynamicLocalDemo: true)
+        ..saveError = 'SAVE_OUTCOME_UNKNOWN';
+      addTearDown(server.dispose);
+      await server.login();
+      final flow = server.flow();
+      addTearDown(flow.dispose);
+      await flow.open(resume: false);
+      await flow.save(100, [
+        {
+          'test_question_id': 100,
+          'selected': [91],
+        },
+      ]);
+      final pending = object(object(jsonDecode(server.draft.data!))['pending']);
+      final exact = pending['bytes'];
+      server.saveError = null;
+      await flow.refresh(allowSaveReplay: false);
+      expect(flow.awaitingReconciliation, isTrue);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/save')),
+        hasLength(1),
+      );
+      await flow.refresh();
+      expect(flow.awaitingReconciliation, isFalse);
+      expect(
+        server.calls
+            .where((call) => call.$2.endsWith('/save'))
+            .map((call) => call.$3),
+        [exact, exact],
+      );
+    },
+  );
+  test('MTP lab routing accepts only the five canonical auth requests', () {
+    bool tagged(
+      String method,
+      String route, {
+      bool bearer = false,
+      bool body = false,
+      String? query,
+    }) => isLocalMtpAuthRoute((
+      method: method,
+      path: '/wp-json/jmc-mobile/v1$route',
+      bearer: bearer,
+      body: body,
+      query: query,
+    ));
+    expect(tagged('GET', '/auth/login/options'), isTrue);
+    expect(tagged('POST', '/auth/login', body: true), isTrue);
+    expect(tagged('GET', '/auth/me', bearer: true), isTrue);
+    expect(tagged('POST', '/auth/refresh', body: true), isTrue);
+    expect(tagged('POST', '/auth/logout', bearer: true), isTrue);
+    expect(tagged('GET', '/auth/me'), isFalse);
+    expect(tagged('GET', '/auth/login/options', query: ''), isFalse);
+    expect(tagged('POST', '/auth/logout-all', bearer: true), isFalse);
+    expect(tagged('GET', '/courses/11/curriculum/full', bearer: true), isFalse);
+    expect(tagged('GET', '/mock-tests', bearer: true), isFalse);
+  });
+
+  testWidgets(
+    'local MTP realm restores, rotates and removes its own token slot',
+    (tester) async {
+      const channel = MethodChannel('jmc/secure_session');
+      final stored = <String, String>{};
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = Map<String, Object?>.from(call.arguments as Map);
+        final key = '${args['environment']}|${args['origin']}';
+        if (call.method == 'read') return stored[key];
+        if (call.method == 'write') stored[key] = args['payload'] as String;
+        if (call.method == 'remove') stored.remove(key);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final origin = Uri.https('jmc-dev.local');
+      const academic = AndroidSecureSessionStorage(
+        SecureSessionEnvironment.controlledLocal,
+      );
+      const mtp = AndroidSecureSessionStorage(
+        SecureSessionEnvironment.localMtp,
+      );
+      final expiry = DateTime.utc(2030);
+      final first = SessionPair(
+        accessToken: 'a' * 64,
+        refreshToken: 'b' * 64,
+        tokenType: SessionTokenType.bearer,
+        expiresIn: 900,
+        sessionExpiresAt: expiry,
+        user: const AccountIdentity(id: 101, displayName: 'Fixture'),
+      );
+      await academic.write(origin, first, expiry);
+      expect(await mtp.read(origin), isNull);
+      await mtp.write(origin, first, expiry);
+      await mtp.writeRefreshPending(origin, (
+        session: first,
+        accessExpiresAt: expiry,
+      ));
+      expect((await mtp.readRefreshState(origin)).refreshPending, isTrue);
+      expect((await academic.readRefreshState(origin)).refreshPending, isFalse);
+      final rotated = SessionPair(
+        accessToken: 'c' * 64,
+        refreshToken: 'd' * 64,
+        tokenType: SessionTokenType.bearer,
+        expiresIn: 900,
+        sessionExpiresAt: expiry,
+        user: first.user,
+      );
+      await mtp.write(origin, rotated, expiry);
+      final restored = await mtp.readRefreshState(origin);
+      expect(restored.refreshPending, isFalse);
+      expect(restored.stored?.session.accessToken, rotated.accessToken);
+      expect(restored.stored?.session.refreshToken, rotated.refreshToken);
+      await mtp.remove(origin);
+      expect(await mtp.read(origin), isNull);
+      expect(
+        (await academic.read(origin))?.session.accessToken,
+        first.accessToken,
+      );
+    },
+  );
+
+  test(
+    'overall state exposes all questions and terminal state may omit them',
+    () {
+      final server = MockServer();
+      addTearDown(server.dispose);
+      final full = MockAttempt(
+        server.state()
+          ..remove('section_remaining')
+          ..['next_section_enabled'] = false
+          ..['sections'] = [
+            ...rows(server.state(), 'sections', (data) => data),
+            {
+              'id': 85,
+              'name': 'Final section',
+              'questions': [question(103, 'numerical')],
+            },
+          ],
+      );
+      expect(full.questions.map((question) => question.id), [
+        100,
+        101,
+        102,
+        103,
+      ]);
+      expect(full.sectionRemaining, isNull);
+      final terminal = MockAttempt(
+        (server..ended = true).state()
+          ..remove('sections')
+          ..remove('responses'),
+      );
+      expect(terminal.finished, isTrue);
+      expect(terminal.questions, isEmpty);
+      expect(terminal.responses, isEmpty);
+    },
+  );
   test(
     'lost start reply recovers the owned attempt without another start',
     () async {
@@ -1076,7 +1378,7 @@ void main() {
               find.widgetWithText(OutlinedButton, 'Previous'),
             )
             .onPressed,
-        isNull,
+        isNotNull,
       );
       expect(
         tester
@@ -1084,7 +1386,7 @@ void main() {
               find.widgetWithText(FilledButton, 'Submit examination'),
             )
             .onPressed,
-        isNull,
+        isNotNull,
       );
       await tester.pump(const Duration(milliseconds: 500));
       await tester.pumpAndSettle();

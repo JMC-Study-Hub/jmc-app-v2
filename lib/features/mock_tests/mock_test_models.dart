@@ -182,16 +182,27 @@ final class MockAttempt {
       nextEnabled = data['next_section_enabled'] == true,
       submitEnabled = data['submit_enabled'] == true,
       remaining = data['remaining'] as int? ?? 0,
-      sectionRemaining = data['section_remaining'] as int? ?? 0,
+      sectionRemaining = data['section_remaining'] as int?,
       sectionId = data['current_section_id'] as int?,
       nextSequence = data['next_save_sequence'] as int?,
       language = data['language'] as String? ?? 'en',
       languages = (data['languages'] as List?)?.cast<String>() ?? const [],
       currentQuestion = data['current_question_id'] as int? ?? 0,
-      sections = rows(data, 'sections', MockSection.new),
-      responses = object(data['responses']).map(
-        (key, value) => MapEntry(int.parse(key), MockResponse(object(value))),
-      ) {
+      sections =
+          !data.containsKey('sections') &&
+              (data['finished'] == true || data['refresh_required'] == true)
+          ? const []
+          : rows(data, 'sections', MockSection.new),
+      responses =
+          (!data.containsKey('responses') &&
+                  (data['finished'] == true ||
+                      data['refresh_required'] == true) ||
+              data['responses'] is List && (data['responses'] as List).isEmpty)
+          ? const {}
+          : object(data['responses']).map(
+              (key, value) =>
+                  MapEntry(int.parse(key), MockResponse(object(value))),
+            ) {
     if (!serverTime.isUtc ||
         !const {
           'in_progress',
@@ -200,8 +211,8 @@ final class MockAttempt {
         }.contains(status) ||
         finished != (status != 'in_progress') ||
         remaining < 0 ||
-        sectionRemaining < 0 ||
-        sectionRemaining > remaining ||
+        (sectionRemaining != null &&
+            (sectionRemaining! < 0 || sectionRemaining! > remaining)) ||
         (finished || refreshRequired) &&
             (sections.isNotEmpty ||
                 responses.isNotEmpty ||
@@ -210,23 +221,36 @@ final class MockAttempt {
                 submitEnabled)) {
       throw const FormatException('Invalid examination state');
     }
-    if (sections.isNotEmpty &&
-        (sections.length != 1 ||
-            sections.single.id != sectionId ||
-            sections.single.questions.length > 3 ||
-            sections.single.questions.map((q) => q.id).toSet().length !=
-                sections.single.questions.length)) {
+    if (!finished &&
+        !refreshRequired &&
+        (sections.isEmpty ||
+            sections.map((section) => section.id).toSet().length !=
+                sections.length ||
+            !sections.any((section) => section.id == sectionId) ||
+            (nextEnabled && sections.length != 1) ||
+            questions.isEmpty ||
+            questions.map((question) => question.id).toSet().length !=
+                questions.length ||
+            (currentQuestion != 0 &&
+                !questions.any((question) => question.id == currentQuestion)) ||
+            (saveEnabled &&
+                (nextSequence == null ||
+                    nextSequence! < 1 ||
+                    nextSequence! > 10000)))) {
       throw const FormatException('Invalid active section');
     }
   }
-  final int id, testId, number, remaining, sectionRemaining, currentQuestion;
-  final int? sectionId, nextSequence;
+  final int id, testId, number, remaining, currentQuestion;
+  final int? sectionId, nextSequence, sectionRemaining;
   final DateTime serverTime;
   final String status, language;
   final List<String> languages;
   final bool finished, refreshRequired, saveEnabled, nextEnabled, submitEnabled;
   final List<MockSection> sections;
   final Map<int, MockResponse> responses;
+  List<MockQuestion> get questions => [
+    for (final section in sections) ...section.questions,
+  ];
 }
 
 typedef MockAck = ({int attemptId, int sequence, bool replayed});

@@ -1,9 +1,10 @@
 part of 'catalogue_page.dart';
 
 class _LiveCourses extends ChangeNotifier {
-  _LiveCourses(this.get);
+  _LiveCourses(this.get, this.production);
 
-  final LocalCourseGet get;
+  final LocalCourseGet? get;
+  final ProductionCourseCatalogue? production;
   final items = <int, Course>{};
   final categories = <int, CourseTerm>{};
   final tags = <int, CourseTerm>{};
@@ -25,7 +26,7 @@ class _LiveCourses extends ChangeNotifier {
     searchFor(search);
   }
 
-  void searchFor(String search, {bool debounce = false}) {
+  Future<void> searchFor(String search, {bool debounce = false}) async {
     _debounce?.cancel();
     final generation = ++_generation;
     query = search.trim();
@@ -46,14 +47,23 @@ class _LiveCourses extends ChangeNotifier {
         () => _load(1, generation),
       );
     } else {
-      unawaited(_load(1, generation));
+      await _load(1, generation);
     }
   }
 
-  void reload() => searchFor(query);
+  Future<void> reload() {
+    production?.invalidateTaxonomy();
+    return searchFor(query);
+  }
+
+  bool get hasMore =>
+      pagination != null &&
+      pagination!.page < pagination!.totalPages &&
+      (production != null || pagination!.page < 500);
 
   void loadMore() {
-    if (loading || validation != null) return;
+    if (loading || validation != null || (failedPage == null && !hasMore))
+      return;
     final page = failedPage ?? (pagination?.page ?? 0) + 1;
     loading = true;
     failedPage = null;
@@ -63,13 +73,51 @@ class _LiveCourses extends ChangeNotifier {
 
   Future<void> _load(int page, int generation) async {
     try {
+      if (production case final catalogue?) {
+        final result = await catalogue.courses(
+          page,
+          search: query,
+          category: category?.id,
+          tag: tag?.id,
+        );
+        if (generation != _generation) return;
+        final terms = await catalogue.taxonomy();
+        if (generation != _generation) return;
+        categories
+          ..clear()
+          ..addAll(terms.categories);
+        tags
+          ..clear()
+          ..addAll(terms.tags);
+        if (category case final selected?) {
+          category =
+              taxonomyChoices(
+                categories.values,
+                isTag: false,
+              ).where((term) => term.id == selected.id).firstOrNull ??
+              selected;
+        }
+        if (tag case final selected?) {
+          tag =
+              taxonomyChoices(
+                tags.values,
+                isTag: true,
+              ).where((term) => term.id == selected.id).firstOrNull ??
+              selected;
+        }
+        pagination = result.pagination;
+        for (final course in result.courses) {
+          items[course.id] = course;
+        }
+        return;
+      }
       final route = LocalPublicCataloguePage.routeFor(
         page,
         search: query,
         category: category?.id,
         tag: tag?.id,
       );
-      final payload = await get(
+      final payload = await get!(
         Uri(
           scheme: 'https',
           host: localCoursesHost,
@@ -109,7 +157,8 @@ class _LiveCourses extends ChangeNotifier {
           tags[term.id] = term;
         }
       }
-    } on Exception {
+    } catch (error) {
+      if (error is! Exception && error is! ParallelWaitError) rethrow;
       if (generation != _generation) return;
       failedPage = page;
     } finally {
@@ -132,9 +181,17 @@ extension on CataloguePageState {
   Widget _liveResults() {
     final live = _live;
     final fallback = live.failedPage == 1;
-    if (!fallback) return _liveGrid(live.items.values.toList());
+    if (!fallback ||
+        (_productionDiscovery != null &&
+            (live.query.isNotEmpty ||
+                live.category != null ||
+                live.tag != null))) {
+      return _liveGrid(live.items.values.toList());
+    }
     return FutureBuilder<CourseCatalogue>(
-      future: _savedFallback,
+      future: _productionDiscovery != null
+          ? _productionFallback
+          : _savedFallback,
       builder: (_, snapshot) {
         if (snapshot.hasError) {
           return ListView(
@@ -162,8 +219,11 @@ extension on CataloguePageState {
           ? 2
           : 1;
       final rows = (courses.length + columns - 1) ~/ columns;
-      return ListView.builder(
+      final list = ListView.builder(
         controller: _resultsScroll,
+        physics: _productionDiscovery == null
+            ? null
+            : const AlwaysScrollableScrollPhysics(),
         keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
         padding: const EdgeInsets.all(16),
         itemCount: rows + 2,
@@ -183,7 +243,7 @@ extension on CataloguePageState {
                         ? _courseCard(
                             context,
                             courses[offset + col],
-                            fromLocal: !saved,
+                            fromLocal: !saved && _productionDiscovery == null,
                             savedFallback: saved,
                           )
                         : const SizedBox.shrink(),
@@ -194,6 +254,9 @@ extension on CataloguePageState {
           );
         },
       );
+      return _productionDiscovery == null
+          ? list
+          : RefreshIndicator(onRefresh: _live.reload, child: list);
     },
   );
 
@@ -227,13 +290,17 @@ extension on CataloguePageState {
           errorText: _live.validation,
         ),
       ),
-      if (_live.categories.isNotEmpty || _live.tags.isNotEmpty)
+      if (_live.categories.isNotEmpty ||
+          _live.tags.isNotEmpty ||
+          _live.category != null ||
+          _live.tag != null)
         Wrap(
           spacing: 10,
           runSpacing: 4,
           children: [
-            if (_live.categories.isNotEmpty) _facet(false),
-            if (_live.tags.isNotEmpty) _facet(true),
+            if (_live.categories.isNotEmpty || _live.category != null)
+              _facet(false),
+            if (_live.tags.isNotEmpty || _live.tag != null) _facet(true),
           ],
         ),
       if (saved)
@@ -315,12 +382,13 @@ extension on CataloguePageState {
     }
     if (_live.failedPage != null) {
       return RecoveryStatus(
-        message: 'Could not load more courses.',
+        message: _live.failedPage == 1
+            ? 'Could not load courses. Your search and filters are still selected.'
+            : 'Could not load more courses.',
         onRetry: _live.loadMore,
       );
     }
-    final pagination = _live.pagination!;
-    if (pagination.page < pagination.totalPages && pagination.page < 500) {
+    if (_live.hasMore) {
       return OutlinedButton(
         onPressed: _live.loadMore,
         child: const Text('Load more courses'),

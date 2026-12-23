@@ -74,18 +74,25 @@ Future<void> main() async {
     const videoEnabled = bool.fromEnvironment('JMC_LOCAL_VIDEO');
     const quizAttempts = bool.fromEnvironment('JMC_LOCAL_QUIZ_ATTEMPTS');
     const stageA = bool.fromEnvironment('JMC_AUTH_STAGE_A_READ');
-    final enableQuiz = check == 'unified' && quizAttempts && !completionEnabled;
+    const mockTests = bool.fromEnvironment('JMC_LOCAL_MOCK_TESTS');
+    final enableMockTests =
+        check == 'unified' && mockTests && !completionEnabled;
+    final enableQuiz =
+        check == 'unified' &&
+        quizAttempts &&
+        !completionEnabled &&
+        !enableMockTests;
     const quizReview = bool.fromEnvironment('JMC_LOCAL_QUIZ_REVIEW');
     const fullCurriculum = bool.fromEnvironment('JMC_LOCAL_FULL_CURRICULUM');
     const catalogueFilters = bool.fromEnvironment(
       'JMC_LOCAL_CATALOGUE_FILTERS',
     );
-    const mockTests = bool.fromEnvironment('JMC_LOCAL_MOCK_TESTS');
-    final enableMockTests =
-        check == 'unified' && mockTests && !completionEnabled;
     const mockWrites = bool.fromEnvironment('JMC_LOCAL_MOCK_TEST_WRITES');
     final enableQuizReview =
-        check == 'unified' && quizReview && !completionEnabled && !mockWrites;
+        check == 'unified' &&
+        quizReview &&
+        !completionEnabled &&
+        !enableMockTests;
     if (mockWrites && (!enableMockTests || quizAttempts || videoEnabled)) {
       throw ArgumentError(
         'Writable mock tests require Unified MTP without other write or video options.',
@@ -123,12 +130,11 @@ Future<void> main() async {
         check == 'unified' &&
         !completionEnabled &&
         !quizAttempts &&
-        !mockWrites &&
+        !enableMockTests &&
         !mockReadiness &&
         !videoEnabled &&
         GoogleOAuthConfiguration.local.serverClientId == approvedAudience;
-    final acceptedLifecycle =
-        check == 'unified' && !stageA && !mockWrites && !mockReadiness
+    final acceptedLifecycle = check == 'unified' && !stageA && !enableMockTests
         ? _acceptedLifecycle
         : const <AccountLifecycle>{};
     final authorizedPaths = switch (check) {
@@ -191,8 +197,11 @@ Future<void> main() async {
               catalogueFilters &&
               check == 'unified' &&
               LocalPublicCataloguePage.allowsFilteredRoute(route)) ||
-          (enableMockTests && mockTestReadRoute(route)) ||
-          (mockWrites && mockTestWriteRoute(route)),
+          (enableMockTests &&
+              mockTestReadRoute(route, anonymousCatalogue: true)) ||
+          (mockWrites &&
+              academicSession?.authorizationContext != null &&
+              mockTestWriteRoute(route, dynamicLocalDemo: true)),
       authorizedRoutes: check == 'integration' || check == 'unified'
           ? stageA
                 ? ControlledAccountsRepository.routesFor(const {})
@@ -227,10 +236,26 @@ Future<void> main() async {
     );
     if (check == 'unified') {
       final accounts = ControlledAccountsRepository(
-        transport.requestResponse,
-        account1: !stageA,
-        account3: !stageA,
+        (method, uri, {body, bearer, onResponse}) => transport.requestResponse(
+          method,
+          uri,
+          body: body,
+          bearer: bearer,
+          onResponse: onResponse,
+          localMtpAuth:
+              enableMockTests &&
+              isLocalMtpAuthRoute((
+                method: method,
+                path: uri.path,
+                query: uri.hasQuery ? uri.query : null,
+                bearer: bearer != null,
+                body: body != null,
+              )),
+        ),
+        account1: !stageA && !enableMockTests,
+        account3: !stageA && !enableMockTests,
         stageARead: stageA,
+        localMtp: enableMockTests,
         googleVerificationEmail: unifiedGoogle
             ? const String.fromEnvironment(
                 'JMC_LOCAL_GOOGLE_VERIFICATION_EMAIL',
@@ -248,9 +273,12 @@ Future<void> main() async {
       final session = FixtureSessionController(
         repository: accounts,
         clock: DateTime.now,
+        coordinateProductionSession: enableMockTests,
         persistence: (
-          storage: const AndroidSecureSessionStorage(
-            SecureSessionEnvironment.controlledLocal,
+          storage: AndroidSecureSessionStorage(
+            enableMockTests
+                ? SecureSessionEnvironment.localMtp
+                : SecureSessionEnvironment.controlledLocal,
           ),
           origin: origin,
         ),
@@ -351,16 +379,9 @@ Future<void> main() async {
                 return response;
               },
               mutationsEnabled: mockWrites,
-              writeScope: localMockWriteScope,
-              clearDraft: (student) async {
-                await Future.wait([
-                  AndroidMockDraftStorage(student, 3).clear(),
-                  AndroidMockDraftStorage(
-                    student,
-                    localMockWriteScope.test,
-                  ).clear(),
-                ]);
-              },
+              dynamicLocalDemo: true,
+              clearTestDraft: (student, test) =>
+                  AndroidMockDraftStorage(student, test).clear(),
             )
           : null;
       if (mockRepository != null && mockReadiness) {
@@ -376,8 +397,8 @@ Future<void> main() async {
               exchange: google?.exchange,
             ),
             session: session,
-            courses: courses,
-            localQuiz: stageA ? null : quiz,
+            courses: enableMockTests ? null : courses,
+            localQuiz: stageA || enableMockTests ? null : quiz,
             localStageACourses: stageA ? stageALocalCourses : const {},
             academicLearning: stageA
                 ? (courseId) => stageALocalCourses.containsKey(courseId)
@@ -420,7 +441,7 @@ Future<void> main() async {
                 : null,
             localServerCatalogue: catalogueFilters ? transport.get : null,
             mockTests: mockRepository,
-            localLearning: stageA
+            localLearning: stageA || enableMockTests
                 ? null
                 : LocalLearningRepository(
                     courses,
@@ -431,7 +452,7 @@ Future<void> main() async {
                         : null,
                     fullCurriculum: fullCurriculum,
                   ),
-            additionalLocalLearning: stageA
+            additionalLocalLearning: stageA || enableMockTests
                 ? const []
                 : [
                     LocalLearningRepository.progressAcceptance(
@@ -444,7 +465,37 @@ Future<void> main() async {
                     ),
                   ],
             bootstrap: () async {
-              await transport.verifyHttps();
+              try {
+                await transport.verifyHttps();
+              } on Exception catch (error) {
+                if (enableMockTests) {
+                  debugPrint(
+                    'JMC_LOCAL_MTP HTTPS check failed: ${error.runtimeType}',
+                  );
+                }
+                rethrow;
+              }
+              if (enableMockTests) {
+                final probe = await transport.requestResponse(
+                  'GET',
+                  origin.replace(path: '/wp-json/jmc-mobile/v1/mock-tests'),
+                  onResponse: (status, _) => debugPrint(
+                    'JMC_LOCAL_MTP anonymous catalogue HTTP=$status',
+                  ),
+                );
+                final result = parseAccountsEnvelope(
+                  probe.status,
+                  probe.payload,
+                  (_) => null,
+                );
+                if (result is! AccountsApiFailure<Null> ||
+                    result.status != 401 ||
+                    result.wireCode != 'AUTH_REQUIRED') {
+                  throw const FormatException(
+                    'LocalWP MTP discovery did not return AUTH_REQUIRED.',
+                  );
+                }
+              }
               final response = await accounts.send(
                 AccountsEndpoints.bootstrap,
                 const NoAccountsBody(),
@@ -456,7 +507,7 @@ Future<void> main() async {
             validateIdentifier: accounts.validateIdentifier,
             acceptedLifecycle: acceptedLifecycle,
             accountMutationStudent: approvedLocalAccountMutationStudent,
-            account1: !stageA,
+            account1: !stageA && !enableMockTests,
             isDisposableAccount: accounts.isDisposableAccount,
             isProfileOnlyAccount: accounts.isGoogleProfileStudent,
           ),

@@ -1,7 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../shared/jmc_theme.dart';
 import '../catalogue/course.dart';
 import '../catalogue/course_discovery_tile.dart';
 import '../learner/learner_presentation.dart';
@@ -66,7 +65,7 @@ class HomePage extends StatelessWidget {
           children: [
             Card(
               margin: EdgeInsets.zero,
-              color: JmcColors.paleLemon,
+              color: Theme.of(context).colorScheme.primaryContainer,
               child: Padding(
                 padding: const EdgeInsets.all(16),
                 child: Column(

@@ -6,6 +6,7 @@ import 'protected_rich_reading.dart';
 
 import 'course_responses.dart';
 import 'quiz_overview.dart';
+import 'quiz_attempt.dart';
 import 'video_grant.dart';
 
 final class CoursesIdentityMismatch extends FormatException {
@@ -238,6 +239,7 @@ class CoursesFixtureAdapter {
     required int courseId,
     bool full = false,
     bool stageA = false,
+    bool nativeQuizNavigation = false,
   }) => _parse((data) {
     if (stageA && !full) {
       throw const FormatException('Stage A requires a full curriculum');
@@ -267,6 +269,7 @@ class CoursesFixtureAdapter {
             id,
             full: full,
             stageA: stageA,
+            nativeQuizNavigation: nativeQuizNavigation,
           );
           if (full) {
             final progress = item.nullableObject(
@@ -374,16 +377,68 @@ class CoursesFixtureAdapter {
     required int courseId,
     bool confirmedWrite = false,
   }) => _parse((data) {
+    if (confirmedWrite && data.has('state')) {
+      data.read<bool>('already_completed');
+      final state = data.object('state');
+      final id = state.matchId('course_id', courseId);
+      final formal = state.id('formal_id');
+      state.fixed('can_complete', false, false);
+      final progress = _localProgress(state.object('progress'));
+      final next = _completionNext(state);
+      state.read<List<Object?>>('items');
+      state.check();
+      return (
+        courseId: id,
+        completed: formal > 0,
+        canComplete: false,
+        progress: progress,
+        nextItemId: next,
+        reconciliationRequired: null,
+        lessons: const <int, ({bool completed, bool canComplete})>{},
+      );
+    }
+    final id = data.matchId('course_id', courseId);
+    final done = data.read<bool>('completed');
+    final allowed = data.read<bool>('can_complete');
+    final enhanced =
+        data.has('reconciliation_required') ||
+        data.has('lessons') ||
+        data.has('next_item_id');
+    final recovery = enhanced
+        ? data.read<bool>('reconciliation_required')
+        : null;
+    final next = enhanced ? _completionNext(data) : null;
+    final lessons = <int, ({bool completed, bool canComplete})>{};
+    if (enhanced) {
+      for (final (lesson, completed, eligible) in data.list(
+        'lessons',
+        (row) => (
+          row.id('lesson_id'),
+          row.read<bool>('completed'),
+          row.read<bool>('can_complete'),
+        ),
+      )) {
+        if (lessons.containsKey(lesson) ||
+            eligible && (completed || done || recovery == true))
+          throw const FormatException('Contradictory lesson completion');
+        lessons[lesson] = (completed: completed, canComplete: eligible);
+      }
+    }
     final result = (
-      courseId: data.matchId('course_id', courseId),
-      completed: data.read<bool>('completed'),
-      canComplete: data.read<bool>('can_complete'),
+      courseId: id,
+      completed: done,
+      canComplete: allowed && recovery == false && !confirmedWrite,
       progress: _localProgress(data.object('progress')),
+      nextItemId: next,
+      reconciliationRequired: recovery,
+      lessons: Map<int, ({bool completed, bool canComplete})>.unmodifiable(
+        lessons,
+      ),
     );
     if (confirmedWrite && data.has('already_completed')) {
       data.read<bool>('already_completed');
     }
-    if ((result.completed && result.canComplete) ||
+    if ((allowed && (done || recovery == true)) ||
         (confirmedWrite && !result.completed)) {
       throw const FormatException('Contradictory native completion');
     }
@@ -419,11 +474,25 @@ class CoursesFixtureAdapter {
     required int quizId,
     bool academic = false,
     bool stageAReadOnly = false,
+    bool stageCOverview = false,
   }) => _parse((data) {
     if (stageAReadOnly && !academic) {
       throw const FormatException('Stage A requires academic metadata');
     }
-    if (stageAReadOnly) {
+    final qualified = stageCOverview && data.has('reconciliation_required');
+    if (qualified) {
+      QuizHistory.parse(
+        Map.of(data._remaining),
+        quizId: quizId,
+        courseId: courseId,
+        production: true,
+      );
+      data.read<String>('mode');
+      data.read<int?>('active_attempt_id');
+      data.read<bool>('reconciliation_required');
+      data.fixed('answer_reveal', false, true);
+      data.read<bool>('can_start');
+    } else if (stageAReadOnly) {
       data.fixed('mode', 'read_only', true);
     } else if (academic) {
       final mode = data.read<String>('mode');
@@ -445,6 +514,12 @@ class CoursesFixtureAdapter {
     final duration = settings.read<int>('time_limit_seconds');
     final passingGrade = settings.finiteNumber('passing_grade');
     final limit = settings.read<int>('attempt_limit');
+    if (qualified) {
+      settings.read<String>('question_order');
+      settings.read<int>('max_questions');
+      settings.read<bool>('pass_required');
+      settings.read<bool>('timer_visible');
+    }
     settings.check();
     final types = data.object('question_types');
     final counts = <QuizQuestionKind, int>{};
@@ -462,7 +537,8 @@ class CoursesFixtureAdapter {
     final active = data.read<bool>('active_attempt_exists');
     final history = data.list(
       'attempt_history',
-      (attempt) => _quizAttempt(attempt, stageA: stageAReadOnly),
+      (attempt) =>
+          _quizAttempt(attempt, stageA: stageAReadOnly, qualified: qualified),
     );
     final activeCount = history.where((attempt) => attempt.active).length;
     final title = data.read<String>('title').trim();
@@ -478,7 +554,9 @@ class CoursesFixtureAdapter {
             questionCount ||
         used < 0 ||
         remaining < 0 ||
-        used + remaining != limit ||
+        (qualified
+            ? remaining != (used >= limit ? 0 : limit - used)
+            : used + remaining != limit) ||
         used != history.length ||
         history.map((attempt) => attempt.id).toSet().length != history.length ||
         activeCount != (active ? 1 : 0)) {
@@ -497,7 +575,9 @@ class CoursesFixtureAdapter {
       questionTypes: Map.unmodifiable(counts),
       activeAttemptExists: active,
       attemptHistory: List.unmodifiable(history),
-      canStart: stageAReadOnly
+      canStart: qualified
+          ? false
+          : stageAReadOnly
           ? data.fixed('can_start', false, false)
           : academic
           ? (data.has('can_start') && data.read<bool>('can_start'))
@@ -556,6 +636,26 @@ class CoursesFixtureAdapter {
     required int courseId,
     required int lessonId,
   }) => _parse((data) {
+    if (data.has('state')) {
+      data.read<bool>('already_completed');
+      final state = data.object('state');
+      state.matchId('course_id', courseId);
+      _localProgress(state.object('progress'));
+      _completionNext(state);
+      final formal = state.read<int>('formal_id');
+      state.read<bool>('can_complete');
+      final matches = state
+          .read<List<Object?>>('items')
+          .where((item) => item is Map && item['id'] == lessonId);
+      state.check();
+      if (formal < 0 ||
+          matches.length != 1 ||
+          (matches.single as Map)['type'] != 'lesson' ||
+          (matches.single as Map)['completed'] != true) {
+        throw const FormatException('Lesson completion was not verified');
+      }
+      return (lessonId: lessonId, courseId: courseId, completed: true);
+    }
     final native = data.has('id');
     final result = (
       lessonId: data.matchId(native ? 'id' : 'lesson_id', lessonId),
@@ -663,10 +763,14 @@ CourseTerm _term(_Fields fields) => (
   slug: fields.read<String>('slug'),
 );
 
-QuizAttemptSummary _quizAttempt(_Fields fields, {required bool stageA}) {
+QuizAttemptSummary _quizAttempt(
+  _Fields fields, {
+  required bool stageA,
+  required bool qualified,
+}) {
   final id = fields.id('attempt_id');
   final status = fields.read<String>('status');
-  if (status == 'attempt_started') {
+  if (status == 'attempt_started' || qualified && status == 'expired_pending') {
     return (
       id: id,
       status: status,
@@ -679,6 +783,16 @@ QuizAttemptSummary _quizAttempt(_Fields fields, {required bool stageA}) {
   final result = fields.read<String?>('result');
   final totalMarks = fields.finiteNumber('total_marks');
   final earnedMarks = fields.finiteNumber('earned_marks');
+  if (qualified) {
+    fields.finiteNumber('percent');
+    fields.read<int>('answered');
+    fields.read<int>('total_questions');
+    fields.read<String>('started_at');
+    fields.read<String>('ended_at');
+    fields.read<int>('duration_seconds');
+    fields.read<String?>('deadline');
+    fields.fixed('answer_reveal', false, true);
+  }
   if (stageA &&
       (totalMarks < 0 || earnedMarks < 0 || earnedMarks > totalMarks)) {
     throw const FormatException('Invalid Stage A attempt marks');
@@ -784,6 +898,7 @@ CurriculumItem _localCurriculumItem(
   int topicId, {
   bool full = false,
   bool stageA = false,
+  bool nativeQuizNavigation = false,
 }) {
   final type = switch (fields.read<String>('type')) {
     'lesson' => CourseItemType.lesson,
@@ -817,11 +932,15 @@ CurriculumItem _localCurriculumItem(
   final mobileAvailable = full
       ? fields.read<bool>('mobile_available')
       : type == CourseItemType.lesson && lessonType == 'reading';
+  final supportedMobileType =
+      type == CourseItemType.lesson && lessonType == 'reading' ||
+      nativeQuizNavigation &&
+          type == CourseItemType.quiz &&
+          lessonType == null &&
+          completed != null;
   if (stageA &&
       (mobileAvailable
-          ? access != 'available' ||
-                type != CourseItemType.lesson ||
-                lessonType != 'reading'
+          ? access != 'available' || !supportedMobileType
           : lessonType != null)) {
     throw const FormatException('Contradictory Stage A mobile availability');
   }
@@ -892,6 +1011,13 @@ LearningProgress _localProgress(_Fields fields) {
     throw const FormatException('Invalid native progress');
   }
   return (completedItems: completed, totalItems: total, percent: percent);
+}
+
+int? _completionNext(_Fields fields) {
+  final next = fields.read<int?>('next_item_id');
+  if (next != null && (next < 1 || next > 9999999999))
+    throw const FormatException('Invalid next item');
+  return next;
 }
 
 /// Reads required fields, including explicitly nullable keys, and rejects

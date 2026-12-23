@@ -8,6 +8,7 @@ import '../../shared/json_client.dart';
 import 'catalogue_snapshot.dart';
 import 'catalogue_storage.dart';
 import 'course.dart';
+import 'production_course_catalogue.dart';
 import 'repository.dart';
 
 /// The connected demo uses its own cache and attempt history.
@@ -18,7 +19,10 @@ final class ConnectedGuestCatalogueRepository extends ChangeNotifier
     required CourseRepository offlineCatalogue,
     Future<Object?> Function(Uri)? get,
     DateTime Function()? clock,
+    this.enableProductionDiscovery = false,
+    ProductionCourseCatalogue? productionDiscovery,
   }) : _storage = storage,
+       _productionDiscovery = productionDiscovery,
        _offlineCatalogue = offlineCatalogue,
        _get = get ?? const JsonClient().get,
        _clock = clock ?? DateTime.now;
@@ -30,6 +34,18 @@ final class ConnectedGuestCatalogueRepository extends ChangeNotifier
   final CourseRepository _offlineCatalogue;
   final Future<Object?> Function(Uri) _get;
   final DateTime Function() _clock;
+  final bool enableProductionDiscovery;
+  final ProductionCourseCatalogue? _productionDiscovery;
+  late final ProductionCourseCatalogue? discovery =
+      _productionDiscovery ??
+      (enableProductionDiscovery
+          ? ProductionCourseCatalogue(
+              ratings: (id) => _snapshot?.courses
+                  .where((course) => course.id == id)
+                  .firstOrNull
+                  ?.ratings,
+            )
+          : null);
   CourseCatalogue? _snapshot;
   CourseCatalogue? get snapshot => _snapshot;
   bool initialUnavailable = false;
@@ -40,7 +56,11 @@ final class ConnectedGuestCatalogueRepository extends ChangeNotifier
   @override
   Future<CourseCatalogue> fetch() {
     final saved = _snapshot;
-    return saved == null ? _request(force: false) : Future.value(saved);
+    if (saved != null) return Future.value(saved);
+    final startup = _startup;
+    return startup == null
+        ? _request(force: false)
+        : startup.then((_) => _snapshot ?? _request(force: false));
   }
 
   Future<void> start() => _startup ??= _showSaved();

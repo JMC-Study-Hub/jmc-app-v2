@@ -6,7 +6,7 @@ import '../accounts_contract/accounts_requests.dart';
 import '../accounts_contract/accounts_responses.dart';
 import 'secure_session_storage.dart';
 
-enum SecureSessionEnvironment { controlledLocal, remoteAuthenticated }
+enum SecureSessionEnvironment { controlledLocal, remoteAuthenticated, localMtp }
 
 final class AndroidSecureSessionStorage implements RefreshAwareSessionStorage {
   const AndroidSecureSessionStorage(this.environment);

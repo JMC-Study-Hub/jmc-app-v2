@@ -383,8 +383,8 @@ class _GoogleConfirmationState extends State<_GoogleConfirmation> {
                       if (run.destination case final uri?)
                         TextSpan(
                           text: run.text,
-                          style: const TextStyle(
-                            color: JmcColors.navy,
+                          style: TextStyle(
+                            color: theme.colorScheme.primary,
                             decoration: TextDecoration.underline,
                             fontWeight: FontWeight.w700,
                           ),
@@ -450,7 +450,7 @@ class _GoogleConfirmationState extends State<_GoogleConfirmation> {
     };
     return Dialog(
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
-      backgroundColor: JmcColors.white,
+      backgroundColor: theme.colorScheme.surface,
       shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(22)),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 440),
@@ -499,7 +499,7 @@ class _GoogleConfirmationState extends State<_GoogleConfirmation> {
                     ? 'Enter your JMC password to link this Google account and sign in.'
                     : 'Review these notices before signing in with Google.',
                 style: theme.textTheme.bodyMedium?.copyWith(
-                  color: JmcColors.muted,
+                  color: theme.colorScheme.onSurfaceVariant,
                   height: 1.5,
                 ),
               ),

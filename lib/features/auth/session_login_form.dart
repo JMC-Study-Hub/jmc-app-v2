@@ -236,7 +236,9 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
                     ? FloatingLabelBehavior.always
                     : null,
                 filled: widget.stableLayout ? true : null,
-                fillColor: widget.stableLayout ? JmcColors.white : null,
+                fillColor: widget.stableLayout
+                    ? Theme.of(context).colorScheme.surface
+                    : null,
                 border: widget.stableLayout
                     ? OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),
@@ -266,7 +268,9 @@ class _SessionLoginFormState extends State<SessionLoginForm> {
                     ? FloatingLabelBehavior.always
                     : null,
                 filled: widget.stableLayout ? true : null,
-                fillColor: widget.stableLayout ? JmcColors.white : null,
+                fillColor: widget.stableLayout
+                    ? Theme.of(context).colorScheme.surface
+                    : null,
                 border: widget.stableLayout
                     ? OutlineInputBorder(
                         borderRadius: BorderRadius.circular(14),

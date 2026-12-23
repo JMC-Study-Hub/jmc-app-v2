@@ -30,17 +30,19 @@ class LocalQuizOverview extends StatelessWidget {
       builder: (context, _) {
         final authorization = session.authorizationContext;
         if (session.accountScope == null || !repository.isApprovedStudent) {
-          return const StatusPanel(
+          return StatusPanel(
             icon: Icons.lock_outline,
             title: 'Quiz access unavailable',
-            message: 'Sign in with an account that has access to this quiz.',
+            message: repository.production
+                ? 'Quiz access is no longer available. Reopen the quiz from the curriculum.'
+                : 'Sign in with an account that has access to this quiz.',
           );
         }
         return _QuizRequest(
           key: ValueKey(session.accountScope),
           repository: repository,
           drafts: drafts,
-          authorized: authorization != null,
+          authorization: authorization,
         );
       },
     );
@@ -52,12 +54,13 @@ class _QuizRequest extends StatefulWidget {
     super.key,
     required this.repository,
     required this.drafts,
-    required this.authorized,
+    required this.authorization,
   });
 
   final LocalQuizRepository repository;
   final QuizDraftStore drafts;
-  final bool authorized;
+  final ({int scope, int revision})? authorization;
+  bool get authorized => authorization != null;
 
   @override
   State<_QuizRequest> createState() => _QuizRequestState();
@@ -87,7 +90,9 @@ class _QuizRequestState extends State<_QuizRequest> {
   void didUpdateWidget(_QuizRequest oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.repository != widget.repository ||
-        !oldWidget.authorized && widget.authorized) {
+        (!oldWidget.authorized && widget.authorized) ||
+        (widget.repository.production &&
+            oldWidget.authorization != widget.authorization)) {
       _result = widget.repository.overview();
       if (_hasFlow) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -109,12 +114,7 @@ class _QuizRequestState extends State<_QuizRequest> {
           future: _result,
           builder: (context, snapshot) {
             if (snapshot.connectionState != ConnectionState.done) {
-              return const StatusPanel(
-                message: 'Loading quiz details…',
-                action: LinearProgressIndicator(
-                  semanticsLabel: 'Loading quiz details',
-                ),
-              );
+              return const JmcCardSkeleton(label: 'Loading quiz details…');
             }
             final result = snapshot.data;
             if (result is AccountsSuccess<QuizOverview>) {
@@ -135,12 +135,25 @@ class _QuizRequestState extends State<_QuizRequest> {
               }
               return ListenableBuilder(
                 listenable: _flow,
-                builder: (context, _) => QuizOverviewPanel(
-                  quiz: result.data,
-                  interactive: true,
-                  history: _flow.history,
-                  actions: _actions(result.data),
-                ),
+                builder: (context, _) {
+                  final production = widget.repository.production;
+                  final history = _flow.historyVerified ? _flow.history : null;
+                  final interactive =
+                      !production || history?.interactive == true;
+                  return QuizOverviewPanel(
+                    quiz: result.data,
+                    interactive: interactive,
+                    summaryOnly: production,
+                    history: history,
+                    actions:
+                        production &&
+                            history == null &&
+                            _flow.notice == null &&
+                            !_flow.needsReconciliation
+                        ? null
+                        : _actions(result.data),
+                  );
+                },
               );
             }
             final code = result is AccountsApiFailure<QuizOverview>
@@ -185,12 +198,14 @@ class _QuizRequestState extends State<_QuizRequest> {
         );
 
   Widget _actions(QuizOverview quiz) {
-    final history = _flow.history;
+    final history = _flow.historyVerified ? _flow.history : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       spacing: 8,
       children: [
-        if (widget.repository.reviewRoutesEnabled) _reviewAction(quiz),
+        if (widget.repository.reviewRoutesEnabled &&
+            (!widget.repository.production || history != null))
+          _reviewAction(quiz),
         if (_flow.busy)
           const LinearProgressIndicator(semanticsLabel: 'Checking quiz status'),
         if (history != null)
@@ -203,7 +218,7 @@ class _QuizRequestState extends State<_QuizRequest> {
             child: const Text('Start Quiz'),
           ),
         if (history?.activeId case final id?)
-          if (!_flow.needsReconciliation)
+          if (!_flow.needsReconciliation && history?.interactive == true)
             FilledButton(
               onPressed: _flow.busy || _opening
                   ? null
@@ -241,6 +256,9 @@ class _QuizRequestState extends State<_QuizRequest> {
                     switch (entry.outcome) {
                       'pass' => 'Passed',
                       'fail' => 'Did not pass',
+                      'pending' => 'Awaiting review',
+                      _ when entry.status == 'review_required' =>
+                        'Awaiting review',
                       _ =>
                         entry.status == 'attempt_timeout'
                             ? 'Time expired'
@@ -354,7 +372,7 @@ class QuizOverviewPanel extends StatelessWidget {
           children: [
             Card(
               margin: EdgeInsets.zero,
-              color: JmcColors.paleLemon,
+              color: Theme.of(context).colorScheme.primaryContainer,
               child: Padding(
                 padding: const EdgeInsets.all(20),
                 child: Column(
@@ -465,7 +483,7 @@ class _Metric extends StatelessWidget {
     child: Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Icon(icon, size: 20, color: JmcColors.navy),
+        Icon(icon, size: 20, color: Theme.of(context).colorScheme.onSurface),
         const SizedBox(width: 10),
         Expanded(child: Text(label)),
         const SizedBox(width: 8),

@@ -24,6 +24,7 @@ import 'course_discovery_tile.dart';
 import 'dynamic_catalogue_repository.dart';
 import 'dynamic_catalogue_status.dart';
 import 'public_course_details_repository.dart';
+import 'production_course_catalogue.dart';
 import 'repository.dart';
 import 'local_public_catalogue_page.dart';
 import 'local_course_client.dart' show LocalCourseGet;
@@ -217,6 +218,9 @@ class CataloguePage extends StatefulWidget {
       guestDemo: guestDemo,
       nativeMetadata: details,
       wordpressDescription: description,
+      reloadDetails: loadDetails && publicDetails != null
+          ? () => publicDetails!.open(course)
+          : null,
       contract: presentation,
       fixtureAccess: savedOnly
           ? const Text(
@@ -306,14 +310,22 @@ class CataloguePageState extends State<CataloguePage> {
   final _resultsScroll = ScrollController();
   CourseTaxonomyFilter? _taxonomy;
   late final _LiveCourses _live = _LiveCourses(
-    widget.learner!.localServerCatalogue!,
+    widget.learner?.localServerCatalogue,
+    _productionDiscovery,
   );
-  bool get _usesLive => widget.learner?.localServerCatalogue != null;
+  ProductionCourseCatalogue? get _productionDiscovery =>
+      widget.learner?.localServerCatalogue == null
+      ? _connected?.discovery
+      : null;
+  bool get _usesLive =>
+      widget.learner?.localServerCatalogue != null ||
+      _productionDiscovery != null;
   late final _savedFallback =
       (widget.repository is CachedCatalogueRepository
               ? widget.repository
               : CachedCatalogueRepository.bundled())
           .fetch();
+  late final _productionFallback = widget.repository.fetch();
   bool get _controlled => widget.source == CatalogueSource.controlledLive;
   bool get _cached => widget.source == CatalogueSource.cached;
   ConnectedGuestCatalogueRepository? get _connected =>
@@ -352,7 +364,11 @@ class CataloguePageState extends State<CataloguePage> {
     _searchFocus.unfocus();
     if (_resultsScroll.hasClients) _resultsScroll.jumpTo(0);
     if (_usesLive) {
-      focusSearch();
+      if (_productionDiscovery != null) {
+        _live.select(filter, _search.text);
+      } else {
+        focusSearch();
+      }
       return;
     }
     setState(() {

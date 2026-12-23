@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'protected_reading_format.dart';
 
 typedef JsonResponse = ({int status, Object? payload});
+typedef PublicImageResponse = ({Uint8List bytes, Duration? freshness});
 
 typedef JsonRequest =
     Future<JsonResponse> Function(
@@ -44,7 +45,7 @@ class JsonClient {
   static const maxResponseBytes = 1024 * 1024;
   static const maxImageBytes = 2 * 1024 * 1024;
 
-  Future<Uint8List> getPublicImage(Uri uri) {
+  Future<PublicImageResponse> getPublicImage(Uri uri) {
     if (uri.scheme != 'https' ||
         !uri.hasAuthority ||
         uri.authority.contains('@')) {
@@ -69,7 +70,49 @@ class JsonClient {
       if (!formats.contains(response.headers.contentType?.mimeType)) {
         throw const FormatException('Unexpected public image content type');
       }
-      return _readBytes(response, maxImageBytes, 'Image');
+      final directives =
+          (response.headers[HttpHeaders.cacheControlHeader] ?? const <String>[])
+              .join(',')
+              .toLowerCase()
+              .split(',')
+              .map((directive) => directive.trim())
+              .toList();
+      final prohibited = directives.any(
+        (directive) => const {
+          'no-store',
+          'no-cache',
+          'private',
+        }.contains(directive.split('=').first.trim()),
+      );
+      final maxAges = directives
+          .where((directive) => directive.startsWith('max-age='))
+          .toList();
+      final maxAge = maxAges.length == 1
+          ? int.tryParse(maxAges.single.substring(8))
+          : null;
+      final age = int.tryParse(response.headers.value('age') ?? '0');
+      final varies =
+          response.headers[HttpHeaders.varyHeader]
+              ?.join(',')
+              .toLowerCase()
+              .split(',')
+              .map((field) => field.trim()) ??
+          const <String>[];
+      final reusable =
+          !prohibited &&
+          maxAge != null &&
+          age != null &&
+          age >= 0 &&
+          maxAge > age &&
+          varies.every(
+            (field) => field == 'accept-encoding' || field == 'accept',
+          );
+      return (
+        bytes: await _readBytes(response, maxImageBytes, 'Image'),
+        freshness: reusable
+            ? Duration(seconds: (maxAge - age).clamp(0, 604800))
+            : null,
+      );
     });
   }
 
@@ -79,15 +122,27 @@ class JsonClient {
   }) async => (await _get(uri, onResponse: onResponse)).payload;
 
   Future<({Object? payload, int? totalPages})> getWordPressPage(Uri uri) async {
+    final page = await getWordPressCollection(uri);
+    return (payload: page.payload, totalPages: page.totalPages);
+  }
+
+  Future<({Object? payload, int? totalPages, int? totalItems})>
+  getWordPressCollection(Uri uri) async {
     int? totalPages;
+    int? totalItems;
     final response = await _get(
       uri,
       onResponse: null,
       onHeaders: (headers) {
         totalPages = int.tryParse(headers.value('x-wp-totalpages') ?? '');
+        totalItems = int.tryParse(headers.value('x-wp-total') ?? '');
       },
     );
-    return (payload: response.payload, totalPages: totalPages);
+    return (
+      payload: response.payload,
+      totalPages: totalPages,
+      totalItems: totalItems,
+    );
   }
 
   Future<JsonResponse> getResponse(
@@ -134,6 +189,7 @@ class JsonClient {
     int successStatus = HttpStatus.ok,
     Map<String, Object?>? body,
     String? bearer,
+    Map<String, String> headers = const {},
     void Function(int status, Duration elapsed)? onResponse,
   }) => _get(
     uri,
@@ -141,6 +197,7 @@ class JsonClient {
     successStatus: successStatus,
     body: body,
     bearer: bearer,
+    headers: headers,
     onResponse: onResponse,
     readHttpErrors: true,
   );

@@ -1,7 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../shared/jmc_theme.dart';
 import '../../shared/recovery_status.dart';
 import '../accounts_contract/accounts_endpoints.dart';
 import '../courses_contract/quiz_attempt.dart';
@@ -45,7 +44,7 @@ Future<void> openQuizReviewHistory(
           const StatusPanel(
             message: 'Your completed attempts will appear here.',
           ),
-        for (final (index, entry) in history.entries.indexed)
+        for (final entry in history.entries)
           Card(
             child: Padding(
               padding: const EdgeInsets.all(16),
@@ -54,7 +53,7 @@ Future<void> openQuizReviewHistory(
                 spacing: 8,
                 children: [
                   Text(
-                    'Attempt ${history.entries.length - index}',
+                    'Attempt ${entry.result.id}',
                     style: Theme.of(context).textTheme.titleMedium,
                   ),
                   Text(
@@ -66,10 +65,10 @@ Future<void> openQuizReviewHistory(
                     _resultText(entry.result),
                     style: Theme.of(context).textTheme.bodyLarge,
                   ),
-                  if (entry.reviewAvailable)
+                  if (entry.reviewAvailable == true)
                     FilledButton(
                       onPressed: () async {
-                        await _openAnswers(
+                        await openQuizAnswers(
                           context,
                           repository,
                           entry.result.id,
@@ -80,8 +79,10 @@ Future<void> openQuizReviewHistory(
                       child: const Text('Review answers'),
                     )
                   else if (history.activeId == null)
-                    const Text(
-                      'Answer review is unavailable for this attempt.',
+                    Text(
+                      entry.reviewAvailable == null
+                          ? 'Review availability could not be verified.'
+                          : 'Answer review is unavailable for this attempt.',
                     ),
                 ],
               ),
@@ -92,7 +93,7 @@ Future<void> openQuizReviewHistory(
   ),
 );
 
-Future<void> _openAnswers(
+Future<void> openQuizAnswers(
   BuildContext context,
   LocalQuizRepository repository,
   int attemptId,
@@ -112,9 +113,88 @@ String _resultText(QuizResult result) {
   final outcome = switch (result.outcome) {
     'pass' => 'Passed',
     'fail' => 'Did not pass',
-    _ => 'Time expired',
+    _ when result.status == 'attempt_timeout' => 'Time expired',
+    _ => 'Awaiting review',
   };
   return '$outcome · ${result.earned} / ${result.total} marks · ${result.percent}%';
+}
+
+class QuizResultReview extends StatefulWidget {
+  const QuizResultReview({
+    super.key,
+    required this.repository,
+    required this.attemptId,
+    required this.quizTitle,
+  });
+
+  final LocalQuizRepository repository;
+  final int attemptId;
+  final String quizTitle;
+
+  @override
+  State<QuizResultReview> createState() => _QuizResultReviewState();
+}
+
+class _QuizResultReviewState extends State<QuizResultReview> {
+  late final _authorization = widget.repository.session.authorizationContext;
+  late var _history = widget.repository.reviewHistory();
+
+  void _retry() => setState(() => _history = widget.repository.reviewHistory());
+
+  @override
+  Widget build(
+    BuildContext context,
+  ) => FutureBuilder<AccountsResult<QuizReviewHistory>?>(
+    future: _history,
+    builder: (context, snapshot) {
+      if (_authorization == null ||
+          _authorization != widget.repository.session.authorizationContext) {
+        return const SizedBox.shrink();
+      }
+      if (snapshot.connectionState != ConnectionState.done) {
+        return const LinearProgressIndicator(
+          semanticsLabel: 'Checking answer review availability',
+        );
+      }
+      final reply = snapshot.data;
+      if (reply is AccountsSuccess<QuizReviewHistory>) {
+        final entry = reply.data.entries
+            .where((row) => row.result.id == widget.attemptId)
+            .firstOrNull;
+        if (entry?.reviewAvailable == true && reply.data.activeId == null) {
+          return OutlinedButton.icon(
+            icon: const Icon(Icons.fact_check_outlined),
+            onPressed: () => openQuizAnswers(
+              context,
+              widget.repository,
+              widget.attemptId,
+              widget.quizTitle,
+            ),
+            label: const Text('Review answers'),
+          );
+        }
+        if (entry?.reviewAvailable == false) {
+          return const Text('Answer review is unavailable for this attempt.');
+        }
+      }
+      if (reply?.status == 401 || reply?.status == 403) {
+        return const Text('This session cannot access answer review.');
+      }
+      if (reply?.status == 404)
+        return const Text('Answer review is unavailable.');
+      final code = reply is AccountsApiFailure<QuizReviewHistory>
+          ? reply.wireCode
+          : null;
+      return RecoveryStatus(
+        message:
+            code == 'QUIZ_RECONCILIATION_REQUIRED' ||
+                code == 'COURSE_RECONCILIATION_REQUIRED'
+            ? 'This attempt needs verification before it can be reviewed.'
+            : 'Review availability could not be verified.',
+        onRetry: _retry,
+      );
+    },
+  );
 }
 
 bool _hasText(String? value) => value != null && value.trim().isNotEmpty;
@@ -142,6 +222,7 @@ class _QuizReviewReadState<T> extends State<_QuizReviewRead<T>>
     with WidgetsBindingObserver {
   late final _scope = widget.repository.session.accountScope;
   Future<AccountsResult<T>?>? _request;
+  ({int scope, int revision})? _authorization;
 
   bool get _authorized =>
       _scope != null &&
@@ -172,6 +253,11 @@ class _QuizReviewReadState<T> extends State<_QuizReviewRead<T>>
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: widget.repository.session,
     builder: (context, _) {
+      final authorization = widget.repository.session.authorizationContext;
+      if (_authorization != authorization) {
+        _request = null;
+        _authorization = authorization;
+      }
       if (!_authorized) {
         _request = null;
         return ResourcePage(
@@ -235,7 +321,7 @@ class _ReviewSummary extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => Card(
-    color: JmcColors.paleLemon,
+    color: Theme.of(context).colorScheme.primaryContainer,
     margin: EdgeInsets.zero,
     child: Padding(
       padding: const EdgeInsets.all(16),
@@ -243,7 +329,7 @@ class _ReviewSummary extends StatelessWidget {
         crossAxisAlignment: CrossAxisAlignment.start,
         spacing: 8,
         children: [
-          Icon(icon, color: JmcColors.navy),
+          Icon(icon, color: Theme.of(context).colorScheme.onPrimaryContainer),
           Semantics(
             header: true,
             child: Text(title, style: Theme.of(context).textTheme.titleLarge),
@@ -369,10 +455,13 @@ class _QuestionReview extends StatelessWidget {
       QuizReviewStatus.incorrect => Icons.cancel_outlined,
       QuizReviewStatus.skipped => Icons.remove_circle_outline,
     };
+    final colors = Theme.of(context).colorScheme;
+    final dark = colors.brightness == Brightness.dark;
     final statusColor = partial
-        ? const Color(0xFF795400)
+        ? (dark ? colors.primary : const Color(0xFF795400))
         : switch (question.status) {
-            QuizReviewStatus.correct => const Color(0xFF246341),
+            QuizReviewStatus.correct =>
+              dark ? colors.onTertiaryContainer : const Color(0xFF246341),
             QuizReviewStatus.incorrect => Theme.of(context).colorScheme.error,
             QuizReviewStatus.skipped => Theme.of(
               context,
@@ -420,7 +509,7 @@ class _QuestionReview extends StatelessWidget {
               if (_hasText(question.explanation))
                 DecoratedBox(
                   decoration: BoxDecoration(
-                    color: JmcColors.paleLemon,
+                    color: Theme.of(context).colorScheme.primaryContainer,
                     borderRadius: BorderRadius.circular(12),
                   ),
                   child: Padding(

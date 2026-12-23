@@ -1,7 +1,10 @@
 import 'dart:convert' show utf8;
 
+import '../../shared/appearance.dart';
+
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
+import '../../shared/jmc_logo.dart';
 
 import '../auth/connected_login.dart';
 import 'package:flutter/services.dart';

@@ -1088,7 +1088,7 @@ void main() {
       'opens history and shows native answers, marks and teacher text',
       (tester) async {
         final server = await openHistory(tester);
-        expect(find.text('Attempt 1'), findsOneWidget);
+        expect(find.text('Attempt 68'), findsOneWidget);
         expect(server.startCalls, 0);
         await captureRefinement(tester, 'quiz-review-history');
         await tester.tap(find.text('Review answers'));
@@ -1801,12 +1801,7 @@ void main() {
       );
       expect(find.text(label), findsOneWidget);
       expect(find.text('$marks / 5'), findsNWidgets(2));
-      expect(
-        find.text(
-          'Answer review is unavailable according to the quiz settings.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Review answers'), findsNothing);
       if (outcome == null) {
         expect(find.text('06:15'), findsOneWidget);
         expect(find.text('Did not pass'), findsNothing);
@@ -1921,7 +1916,15 @@ void main() {
       final reads = server.attemptReads;
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
       await tester.pump();
-      expect(find.text('Question 2 of 5'), findsNothing);
+      expect(find.text('Question 2 of 5'), findsOneWidget);
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.widgetWithText(FilledButton, 'Submit Quiz'),
+            )
+            .onPressed,
+        isNull,
+      );
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.hidden);
       tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
       server.serverElapsed = 42;
@@ -1950,6 +1953,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(server.startCalls, 1);
       expect(find.text('1 answered'), findsOneWidget);
+      expect(find.text('Question 2 of 5'), findsOneWidget);
 
       Future<void> next() async {
         final button = find.widgetWithText(FilledButton, 'Next');
@@ -1959,7 +1963,6 @@ void main() {
         await tester.pumpAndSettle();
       }
 
-      await next();
       await tester.tap(find.text('Field notes'));
       await tester.pump();
       await tester.tap(find.text('Interview transcript'));
@@ -1998,12 +2001,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Quiz completed'), findsOneWidget);
       expect(find.text('100%'), findsOneWidget);
-      expect(
-        find.text(
-          'Answer review is unavailable according to the quiz settings.',
-        ),
-        findsOneWidget,
-      );
+      expect(find.text('Review answers'), findsNothing);
       expect(find.text('Survey'), findsNothing);
       await captureRefinement(tester, 'quiz-interactive-result-fixture');
       await tester.tap(find.text('Return to Quiz Overview'));

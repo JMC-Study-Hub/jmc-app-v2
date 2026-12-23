@@ -124,7 +124,10 @@ DebugLocalRoute _route(CoursesRequest<Object?> request) => (
 
 final class LocalLearningRepository
     with RichLearningAccess, VerifiedVideoLearning
-    implements VideoLearningRepository, ReadOnlyQuizDiscovery {
+    implements
+        VideoLearningRepository,
+        ReadOnlyQuizDiscovery,
+        CompletionRecovery {
   LocalLearningRepository(
     SessionCoursesRepository courses, {
     required bool completionEnabled,
@@ -245,10 +248,13 @@ final class LocalLearningRepository
             !mockTestStudents.contains(_student) &&
             approvedLocalStudents.containsValue(_student);
   bool get canReadProgress => true;
-  bool get canReadCompletion => !academic;
+  bool get canReadCompletion => canRead;
   bool get canSubmitLesson =>
       academic ? canRead && completionEnabled : canSubmit;
   bool get canSubmitCourse => !academic && canSubmit;
+  @override
+  bool completionNeedsReconciliation([int? lessonId]) =>
+      courses.completionNeedsReconciliation(courseId, lessonId);
   bool supportsLesson(int id) =>
       !stageA &&
       (academic
@@ -419,38 +425,14 @@ final class LocalLearningRepository
   Future<AccountsResult<LessonCompletionResponse>?> completeLesson(
     int id,
   ) async {
-    if (!academic) {
-      return _submit(CoursesRequests.completeLesson(courseId, _approved(id)));
-    }
-    if (!canSubmitLesson || _submitting) return null;
-    _submitting = true;
-    try {
-      final scope = courses.session.authorizationContext;
-      final native = await curriculum();
-      if (native is! AccountsSuccess<LocalCurriculumResponse> ||
-          !supportsLesson(id))
-        return null;
-      final reading = await lesson(id);
-      bool eligible() =>
-          scope != null &&
-          courses.session.authorizationContext == scope &&
-          canSubmitLesson &&
-          supportsLesson(id) &&
-          reading is AccountsSuccess<ProtectedLessonResponse> &&
-          reading.data.completed == false;
-      if (!eligible()) return null;
-      return await courses.submitCompletion(
-        CoursesRequests.completeLesson(courseId, id),
-        academicEligible: eligible,
-      );
-    } finally {
-      _submitting = false;
-    }
+    if (!canSubmitLesson || !supportsLesson(id)) return null;
+    return _submit(CoursesRequests.completeLesson(courseId, id), lessonId: id);
   }
 
-  Future<AccountsResult<LocalCourseCompletion>?> completeCourse() => academic
-      ? Future.value(null)
-      : _submit(CoursesRequests.localCompletion(courseId, submit: true));
+  Future<AccountsResult<LocalCourseCompletion>?> completeCourse() =>
+      canSubmitCourse
+      ? _submit(CoursesRequests.localCompletion(courseId, submit: true))
+      : Future.value(null);
 
   int _approved(int id) {
     if (!supportsLesson(id))
@@ -458,12 +440,41 @@ final class LocalLearningRepository
     return id;
   }
 
-  Future<AccountsResult<T>?> _submit<T>(CoursesRequest<T> request) async {
-    if (!canSubmit || courses.session.accessTokenExpired || _submitting)
-      return null;
+  Future<AccountsResult<T>?> _submit<T>(
+    CoursesRequest<T> request, {
+    int? lessonId,
+  }) async {
+    if (courses.session.accessTokenExpired || _submitting) return null;
     _submitting = true;
     try {
-      return await courses.submitCompletion(request);
+      final scope = courses.session.authorizationContext;
+      final status = await completion();
+      if (scope == null ||
+          courses.session.authorizationContext != scope ||
+          status is! AccountsSuccess<LocalCourseCompletion> ||
+          !(lessonId == null
+              ? canSubmitCourse && status.data.canComplete
+              : canSubmitLesson &&
+                    status.data.lessons[lessonId]?.canComplete == true))
+        return null;
+      if (!academic || lessonId == null)
+        return await courses.submitCompletion(request);
+      final outline = await curriculum();
+      if (outline is! AccountsSuccess<LocalCurriculumResponse> ||
+          !supportsLesson(lessonId))
+        return null;
+      final reading = await lesson(lessonId);
+      bool eligible() =>
+          courses.session.authorizationContext == scope &&
+          canSubmitLesson &&
+          supportsLesson(lessonId) &&
+          reading is AccountsSuccess<ProtectedLessonResponse> &&
+          !reading.data.completed;
+      if (!eligible()) return null;
+      return await courses.submitCompletion(
+        request,
+        academicEligible: eligible,
+      );
     } finally {
       _submitting = false;
     }

@@ -1,7 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../shared/jmc_theme.dart';
 import '../courses_contract/quiz_attempt.dart';
 import '../courses_contract/quiz_overview.dart';
 
@@ -43,6 +42,7 @@ class _QuizPracticeQuestionCardState extends State<QuizPracticeQuestionCard> {
     return QuizQuestionCard(
       question: (
         id: 0,
+        required: false,
         kind: question.kind,
         title: question.prompt,
         description: '',
@@ -99,7 +99,7 @@ class QuizQuestionCard extends StatelessWidget {
           spacing: 12,
           children: [
             Card(
-              color: JmcColors.paleLemon,
+              color: Theme.of(context).colorScheme.primaryContainer,
               margin: EdgeInsets.zero,
               child: Padding(
                 padding: const EdgeInsets.all(16),
@@ -200,8 +200,34 @@ class QuizQuestionCard extends StatelessWidget {
             key: ValueKey((left.id, pairs[left.id])),
             initialValue: pairs[left.id],
             isExpanded: true,
+            itemHeight: null,
+            selectedItemBuilder: (context) => [
+              for (final option in question.options)
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    option.text,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+            ],
             decoration: InputDecoration(
-              labelText: left.text,
+              label: Text(
+                left.text,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+              ),
+              suffixIcon: pairs.containsKey(left.id) && onChanged != null
+                  ? IconButton(
+                      tooltip: 'Clear match for ${left.text}',
+                      icon: const Icon(Icons.close),
+                      onPressed: () {
+                        final updated = {...pairs}..remove(left.id);
+                        onChanged!(updated.isEmpty ? null : updated);
+                      },
+                    )
+                  : null,
               floatingLabelBehavior: FloatingLabelBehavior.always,
             ),
             hint: const Text('Choose a match'),
@@ -212,7 +238,10 @@ class QuizQuestionCard extends StatelessWidget {
                   enabled:
                       pairs[left.id] == option.id ||
                       !pairs.containsValue(option.id),
-                  child: Text(option.text),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                    child: Text(option.text),
+                  ),
                 ),
             ],
             onChanged: onChanged == null
@@ -313,7 +342,7 @@ class _ChoiceCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Card(
     margin: EdgeInsets.zero,
-    color: selected ? JmcColors.paleLemon : JmcColors.white,
+    color: selected ? Theme.of(context).colorScheme.primaryContainer : null,
     child: child,
   );
 }

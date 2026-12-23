@@ -19,7 +19,6 @@ import '../courses_repository/local_quiz_repository.dart';
 import '../courses_repository/protected_learning_repository.dart';
 import '../quiz/local_quiz_overview.dart';
 import '../quiz/quiz_draft.dart';
-import '../courses_contract/academic_write_authorization.dart';
 import '../courses_repository/local_learning_repository.dart';
 import 'guarded_fixture_lesson.dart';
 import 'curriculum_lesson_card.dart';
@@ -201,6 +200,11 @@ class _CurriculumLayout extends StatelessWidget {
                 onPressed: openProgress,
                 child: const Text('Learning progress'),
               ),
+            if (openProgress != null &&
+                local &&
+                showContinue &&
+                !(localCurriculum?.progress.percent == 100 && resume == null))
+              const SizedBox(height: 10),
             if (local &&
                 showContinue &&
                 !(localCurriculum?.progress.percent == 100 && resume == null))

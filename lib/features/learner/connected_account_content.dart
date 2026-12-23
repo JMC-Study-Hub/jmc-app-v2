@@ -297,6 +297,7 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
               ),
             ],
           ] else if (_settings) ...[
+            const AppearanceSettings(),
             if (identity != null)
               _AccountIdentity(
                 name: identity.displayName,
@@ -337,18 +338,19 @@ class _ConnectedAccountContentState extends State<_ConnectedAccountContent> {
                     title: const Text('Request account deletion'),
                     onTap: _busy ? null : _requestDeletion,
                   ),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.shield_outlined),
-                  title: const Text('Sign out all sessions'),
-                  subtitle: const Text(
-                    'Sign out of the JMC app on every device',
+                if (widget.learner.mockTests?.dynamicLocalDemo != true)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.shield_outlined),
+                    title: const Text('Sign out all sessions'),
+                    subtitle: const Text(
+                      'Sign out of the JMC app on every device',
+                    ),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: _busy || widget.onSignOut == null
+                        ? null
+                        : () => _signOut(true),
                   ),
-                  trailing: const Icon(Icons.chevron_right),
-                  onTap: _busy || widget.onSignOut == null
-                      ? null
-                      : () => _signOut(true),
-                ),
               ],
             ),
             OutlinedButton.icon(
@@ -476,17 +478,15 @@ class _AccountIdentity extends StatelessWidget {
   final String detail;
 
   @override
-  Widget build(BuildContext context) => Card(
-    margin: const EdgeInsets.only(bottom: 12),
-    child: ListTile(
-      contentPadding: const EdgeInsets.all(16),
-      leading: CircleAvatar(
-        backgroundColor: Theme.of(context).colorScheme.primaryContainer,
-        foregroundColor: Theme.of(context).colorScheme.primary,
-        child: const Icon(Icons.person_outline),
+  Widget build(BuildContext context) => JmcReveal(
+    child: Card(
+      margin: const EdgeInsets.only(bottom: 12),
+      child: ListTile(
+        contentPadding: const EdgeInsets.all(16),
+        leading: JmcAccountAvatar(name: name),
+        title: Text(name, style: Theme.of(context).textTheme.titleMedium),
+        subtitle: Text(detail),
       ),
-      title: Text(name, style: Theme.of(context).textTheme.titleMedium),
-      subtitle: Text(detail),
     ),
   );
 }

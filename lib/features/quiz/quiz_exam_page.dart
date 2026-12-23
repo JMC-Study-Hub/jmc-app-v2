@@ -9,6 +9,8 @@ import '../courses_contract/quiz_attempt.dart';
 import '../courses_contract/quiz_overview.dart';
 import 'quiz_attempt_flow.dart';
 import 'quiz_practice_question.dart';
+import 'quiz_review_page.dart';
+import '../courses_repository/local_quiz_repository.dart';
 
 Future<bool> confirmQuizAction(
   BuildContext context, {
@@ -53,14 +55,24 @@ class _QuizExamPageState extends State<QuizExamPage>
   bool _dialogOpen = false;
   int? _elapsedAttempt;
   int _index = 0;
-  final _scroll = ScrollController();
+  late final _scroll = ScrollController(
+    initialScrollOffset: flow.journal.scrollOffset,
+  );
   QuizAttemptFlow get flow => widget.flow;
+  bool get _canEdit =>
+      flow.canEdit && !_background && !_refreshNeeded && !_resyncing;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     flow.addListener(_flowChanged);
+    if (flow.current case ActiveQuizAttempt(:final questions)) {
+      final savedIndex = questions.indexWhere(
+        (question) => question.id == flow.journal.questionId,
+      );
+      if (savedIndex >= 0) _index = savedIndex;
+    }
     _ticks = Timer.periodic(const Duration(seconds: 1), (_) {
       if (!_background &&
           flow.authorized &&
@@ -72,13 +84,22 @@ class _QuizExamPageState extends State<QuizExamPage>
   }
 
   void _flowChanged() {
+    if (flow.repository.production &&
+        !flow.attemptVerified &&
+        flow.current != null &&
+        !_resyncing) {
+      _refreshNeeded = true;
+    }
     if (_refreshNeeded && !_background && flow.authorized && !flow.busy) {
       _refreshNeeded = false;
       _resyncing = true;
       scheduleMicrotask(() async {
         if (!mounted) return;
-        await flow.refreshAttempt();
-        if (mounted) setState(() => _resyncing = false);
+        try {
+          await flow.refreshAttempt();
+        } finally {
+          if (mounted) setState(() => _resyncing = false);
+        }
       });
     }
   }
@@ -100,6 +121,7 @@ class _QuizExamPageState extends State<QuizExamPage>
     if (state == AppLifecycleState.inactive ||
         state == AppLifecycleState.hidden ||
         state == AppLifecycleState.paused) {
+      if (!_background) _rememberPosition();
       _background = true;
       _refreshNeeded = true;
     } else if (state == AppLifecycleState.resumed && _background) {
@@ -123,14 +145,18 @@ class _QuizExamPageState extends State<QuizExamPage>
     listenable: flow,
     builder: (context, _) {
       final visible =
-          flow.authorized && !_background && !_refreshNeeded && !_resyncing;
+          flow.authorized && (flow.attemptVerified || flow.current == null);
       final attempt = visible ? flow.current : null;
       final active = attempt is ActiveQuizAttempt && !flow.needsReconciliation;
       return Scaffold(
         appBar: AppBar(
-          title: Text(widget.quiz.title),
+          title: Text(
+            widget.quiz.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
           actions: [
-            if (active)
+            if (active && attempt.timerVisible)
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Row(
@@ -148,54 +174,65 @@ class _QuizExamPageState extends State<QuizExamPage>
           ],
         ),
         body: SafeArea(
-          child: ListView(
-            controller: _scroll,
-            padding: const EdgeInsets.all(16),
-            children: [
-              if (!visible)
-                const StatusPanel(
-                  icon: Icons.lock_outline,
-                  title: 'Quiz access unavailable',
-                  message:
-                      'Quiz state will only appear after your access is verified.',
-                )
-              else if (flow.needsReconciliation)
-                _statusPanel(
-                  'Quiz status needs verification',
-                  flow.notice ?? 'Check the latest quiz status.',
-                )
-              else if (attempt is QuizResult)
-                QuizResultPanel(
-                  quiz: widget.quiz,
-                  result: attempt,
-                  history: flow.history,
-                  onReturn: () => Navigator.pop(context),
-                )
-              else if (attempt is ExpiredQuizAttempt ||
-                  (active && flow.remainingSeconds == 0))
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    _statusPanel(
-                      'Time is up',
-                      'This attempt can no longer accept answers. Check its status for updates.',
-                    ),
-                    if (attempt is ExpiredQuizAttempt &&
-                        flow.repository.expiryDevelopmentEnabled)
-                      OutlinedButton(
-                        onPressed: flow.busy ? null : flow.expireForDevelopment,
-                        child: const Text('Finalize expired attempt'),
+          child: NotificationListener<ScrollEndNotification>(
+            onNotification: (notification) {
+              if (notification.depth == 0) _rememberPosition();
+              return false;
+            },
+            child: ListView(
+              controller: _scroll,
+              padding: const EdgeInsets.all(16),
+              children: [
+                if (!visible)
+                  const StatusPanel(
+                    icon: Icons.lock_outline,
+                    title: 'Quiz access unavailable',
+                    message:
+                        'Quiz state will only appear after your access is verified.',
+                  )
+                else if (flow.needsReconciliation)
+                  _statusPanel(
+                    'Quiz status needs verification',
+                    flow.notice ?? 'Check the latest quiz status.',
+                  )
+                else if (attempt is QuizResult)
+                  QuizResultPanel(
+                    quiz: widget.quiz,
+                    result: attempt,
+                    history: flow.history,
+                    repository: flow.repository.reviewRoutesEnabled
+                        ? flow.repository
+                        : null,
+                    onReturn: () => Navigator.pop(context),
+                  )
+                else if (attempt is ExpiredQuizAttempt ||
+                    (active && flow.remainingSeconds == 0))
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _statusPanel(
+                        'Time is up',
+                        'This attempt can no longer accept answers. Check its status for updates.',
                       ),
-                  ],
-                )
-              else if (active)
-                _question(attempt)
-              else
-                _statusPanel(
-                  'Quiz unavailable',
-                  flow.notice ?? 'Check the latest quiz status.',
-                ),
-            ],
+                      if (attempt is ExpiredQuizAttempt &&
+                          flow.canFinalizeExpiry)
+                        OutlinedButton(
+                          onPressed: flow.busy
+                              ? null
+                              : flow.expireForDevelopment,
+                          child: const Text('Finalize expired attempt'),
+                        ),
+                    ],
+                  )
+                else if (active)
+                  _question(attempt)
+                else
+                  _statusPanel(
+                    'Quiz unavailable',
+                    flow.notice ?? 'Check the latest quiz status.',
+                  ),
+              ],
+            ),
           ),
         ),
       );
@@ -215,9 +252,21 @@ class _QuizExamPageState extends State<QuizExamPage>
   void _go(int index) {
     setState(() => _index = index);
     if (_scroll.hasClients) _scroll.jumpTo(0);
+    _rememberPosition();
+  }
+
+  void _rememberPosition() {
+    final current = flow.current;
+    if (current is ActiveQuizAttempt && _index < current.questions.length) {
+      flow.rememberQuestion(
+        current.questions[_index].id,
+        _scroll.hasClients ? _scroll.offset.clamp(0.0, double.infinity) : 0,
+      );
+    }
   }
 
   Widget _question(ActiveQuizAttempt attempt) {
+    if (_index >= attempt.questions.length) _index = 0;
     final question = attempt.questions[_index];
     final states = [
       for (final item in attempt.questions)
@@ -235,18 +284,23 @@ class _QuizExamPageState extends State<QuizExamPage>
           spacing: 12,
           children: [
             Text('Question ${_index + 1} of ${states.length}'),
+            Text(question.required ? 'Required' : 'Optional'),
             Text('$answered answered'),
           ],
         ),
         LinearProgressIndicator(
-          value: (_index + 1) / states.length,
-          semanticsLabel: 'Question position',
+          value: answered / states.length,
+          semanticsLabel: '$answered of ${states.length} questions answered',
         ),
+        if (_resyncing)
+          const LinearProgressIndicator(
+            semanticsLabel: 'Checking attempt status',
+          ),
         QuizQuestionCard(
           key: ValueKey(question.id),
           question: question,
           answer: flow.journal.answers[question.id],
-          onChanged: flow.canEdit
+          onChanged: _canEdit
               ? (answer) => flow.answer(question, answer)
               : null,
         ),
@@ -255,13 +309,13 @@ class _QuizExamPageState extends State<QuizExamPage>
           children: [
             TextButton(
               onPressed:
-                  flow.canEdit && flow.journal.answers.containsKey(question.id)
+                  _canEdit && flow.journal.answers.containsKey(question.id)
                   ? () => flow.answer(question, null)
                   : null,
               child: const Text('Clear answer'),
             ),
             TextButton.icon(
-              onPressed: flow.canEdit
+              onPressed: _canEdit
                   ? () => flow.markForReview(question.id)
                   : null,
               icon: Icon(
@@ -320,14 +374,17 @@ class _QuizExamPageState extends State<QuizExamPage>
         ),
         if (flow.notice case final notice?)
           Semantics(liveRegion: true, child: Text(notice)),
+        if (flow.notice != null && !_canEdit)
+          OutlinedButton(
+            onPressed: flow.busy ? null : flow.refreshAttempt,
+            child: const Text('Check status'),
+          ),
         FilledButton(
           style: FilledButton.styleFrom(
             backgroundColor: JmcColors.yellow,
             foregroundColor: JmcColors.navy,
           ),
-          onPressed: flow.canEdit && !_dialogOpen
-              ? () => _confirm(states)
-              : null,
+          onPressed: _canEdit && !_dialogOpen ? () => _confirm(states) : null,
           child: Text(flow.busy ? 'Submitting…' : 'Submit Quiz'),
         ),
       ],
@@ -335,9 +392,14 @@ class _QuizExamPageState extends State<QuizExamPage>
   }
 
   Future<void> _confirm(List<QuizAnswerState> states) async {
+    final attempt = flow.current;
+    if (attempt is! ActiveQuizAttempt) return;
     final incomplete = [
       for (var i = 0; i < states.length; i++)
-        if (states[i] == QuizAnswerState.partial) i + 1,
+        if (states[i] == QuizAnswerState.partial ||
+            (states[i] == QuizAnswerState.unanswered &&
+                attempt.questions[i].required))
+          i + 1,
     ];
     if (incomplete.isNotEmpty) {
       await showDialog<void>(
@@ -345,7 +407,7 @@ class _QuizExamPageState extends State<QuizExamPage>
         builder: (context) => AlertDialog(
           title: const Text('Incomplete answers'),
           content: Text(
-            'Complete or clear questions ${incomplete.join(', ')} before submitting.',
+            'Complete required questions and complete or clear partial answers. Check questions ${incomplete.join(', ')}.',
           ),
           actions: [
             TextButton(
@@ -365,9 +427,11 @@ class _QuizExamPageState extends State<QuizExamPage>
     final confirm = await confirmQuizAction(
       context,
       title: 'Submit quiz?',
-      message: skipped.isEmpty
-          ? 'All questions are answered. Submit your answers for grading?'
-          : 'Unanswered questions: ${skipped.join(', ')}. Submit without answers for these questions?',
+      message:
+          '${skipped.isEmpty ? 'All questions are answered. ' : ''}'
+          '${states.length - skipped.length} of ${states.length} answered.'
+          '${skipped.isEmpty ? '' : '\n\nUnanswered questions: ${skipped.join(', ')}.'}'
+          '\n\nSubmit your answers for grading?',
       action: 'Submit Quiz',
     );
     if (!mounted) return;
@@ -437,18 +501,24 @@ class QuizResultPanel extends StatelessWidget {
     required this.result,
     required this.history,
     required this.onReturn,
+    this.repository,
   });
 
   final QuizOverview quiz;
   final QuizResult result;
   final QuizHistory? history;
   final VoidCallback onReturn;
+  final LocalQuizRepository? repository;
 
   @override
   Widget build(BuildContext context) {
     final passed = result.outcome == 'pass';
-    final color = passed ? const Color(0xFF208049) : JmcColors.navy;
     final theme = Theme.of(context);
+    final color = passed
+        ? (theme.brightness == Brightness.dark
+              ? theme.colorScheme.onTertiaryContainer
+              : const Color(0xFF208049))
+        : theme.colorScheme.onSurface;
     final metrics = [
       ('Marks obtained', '${result.earned} / ${result.total}'),
       ('Questions answered', '${result.answered} / ${result.questionCount}'),
@@ -475,15 +545,17 @@ class QuizResultPanel extends StatelessWidget {
                   color: color,
                   size: 30,
                 ),
-                Text(
-                  result.outcome == null ? 'Time expired' : 'Quiz completed',
-                  style: theme.textTheme.titleLarge,
-                ),
+                Text(switch (result.status) {
+                  'attempt_timeout' => 'Time expired',
+                  'review_required' => 'Awaiting review',
+                  _ when result.outcome == 'pending' => 'Awaiting review',
+                  _ => 'Quiz completed',
+                }, style: theme.textTheme.titleLarge),
                 Text(
                   '${result.percent}%',
                   style: theme.textTheme.headlineSmall?.copyWith(color: color),
                 ),
-                if (result.outcome != null)
+                if (result.outcome == 'pass' || result.outcome == 'fail')
                   Text(
                     passed ? 'Passed' : 'Did not pass',
                     style: TextStyle(color: color),
@@ -527,16 +599,13 @@ class QuizResultPanel extends StatelessWidget {
             );
           },
         ),
-        const Card(
-          color: JmcColors.paleLemon,
-          margin: EdgeInsets.zero,
-          child: ListTile(
-            leading: Icon(Icons.info_outline),
-            title: Text(
-              'Answer review is unavailable according to the quiz settings.',
-            ),
+        if (repository case final source?)
+          QuizResultReview(
+            key: ValueKey((result.id, source.session.authorizationContext)),
+            repository: source,
+            attemptId: result.id,
+            quizTitle: quiz.title,
           ),
-        ),
         FilledButton(
           onPressed: onReturn,
           child: const Text('Return to Quiz Overview'),

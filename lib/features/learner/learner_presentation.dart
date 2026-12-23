@@ -2,6 +2,7 @@
 import 'package:flutter/material.dart';
 
 import '../accounts_session/fixture_session_controller.dart';
+import '../../shared/jmc_logo.dart';
 import 'account_support_page.dart';
 
 /// Offline display scenarios. These do not carry identity or permissions.
@@ -135,10 +136,14 @@ class AccountContent extends StatelessWidget {
         if (guestDemo)
           const Text('Account actions are unavailable in Guest Mode.')
         else ...[
-          Text(
-            fixtureSession == null
-                ? 'Guest account. Sign-in and registration are currently unavailable.'
-                : 'Guest account',
+          ListTile(
+            contentPadding: EdgeInsets.zero,
+            leading: const JmcAccountAvatar(),
+            title: Text(
+              fixtureSession == null
+                  ? 'Guest account. Sign-in and registration are currently unavailable.'
+                  : 'Guest account',
+            ),
           ),
           const SizedBox(height: 12),
           SizedBox(
@@ -161,18 +166,24 @@ class AccountContent extends StatelessWidget {
           const SizedBox(height: 12),
         ],
       ] else if (fixtureSession?.identity case final identity?) ...[
-        Text(
-          connected
-              ? (!identityVerified &&
-                        fixtureSession?.status != FixtureSessionStatus.expired
-                    ? accessRecoveryMessage ??
-                          'Your account needs to be verified.'
-                    : fixtureSession?.status == FixtureSessionStatus.expired
-                    ? 'Session expired'
-                    : identity.displayName)
-              : controlledLocal
-              ? '${identity.displayName} (ID ${identity.id})'
-              : 'Simulated account: ${identity.displayName}',
+        ListTile(
+          contentPadding: EdgeInsets.zero,
+          leading: JmcAccountAvatar(
+            name: identityVerified ? identity.displayName : null,
+          ),
+          title: Text(
+            connected
+                ? (!identityVerified &&
+                          fixtureSession?.status != FixtureSessionStatus.expired
+                      ? accessRecoveryMessage ??
+                            'Your account needs to be verified.'
+                      : fixtureSession?.status == FixtureSessionStatus.expired
+                      ? 'Session expired'
+                      : identity.displayName)
+                : controlledLocal
+                ? '${identity.displayName} (ID ${identity.id})'
+                : 'Simulated account: ${identity.displayName}',
+          ),
         ),
         const SizedBox(height: 12),
         _AccountSessionActions(

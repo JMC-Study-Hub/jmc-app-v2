@@ -35,8 +35,30 @@ internal object SecureSessionStore {
             messenger.makeBackgroundTaskQueue()
         ).setMethodCallHandler { call, result ->
             try {
+                if (call.method == "appearanceRead" || call.method == "appearanceWrite") {
+                    val settings = context.getSharedPreferences("jmc_appearance", Context.MODE_PRIVATE)
+                    if (call.method == "appearanceWrite") {
+                        val value = call.argument<String>("mode")
+                        require(value in setOf("system", "light", "dark"))
+                        check(settings.edit().putString("mode", value).commit())
+                        result.success(null)
+                    } else {
+                        val value = settings.getString("mode", null) ?: run {
+                            val install = context.packageManager.getPackageInfo(context.packageName, 0)
+                            val initial = if (install.lastUpdateTime > install.firstInstallTime) "light" else "system"
+                            check(settings.edit().putString("mode", initial).commit())
+                            initial
+                        }
+                        result.success(value)
+                    }
+                    return@setMethodCallHandler
+                }
                 val quiz = call.method.startsWith("quiz")
-                val slot = if (quiz) quizSlot(
+                val slot = if (quiz && call.argument<String>("environment") == "productionQuiz") productionQuizSlot(
+                    context,
+                    call.argument<Number>("student")?.toLong(),
+                    call.argument<Number>("quiz")?.toLong()
+                ) else if (quiz) quizSlot(
                     context,
                     call.argument<Int>("student"),
                     call.argument<Int>("quiz"),
@@ -45,7 +67,8 @@ internal object SecureSessionStore {
                     context,
                     call.argument<Int>("student"),
                     call.argument<Int>("test"),
-                    call.argument<Boolean>("readinessFixture") == true
+                    call.argument<Boolean>("readinessFixture") == true,
+                    call.argument<String>("environment")
                 ) else slot(
                     context,
                     call.argument<String>("environment"),
@@ -53,6 +76,11 @@ internal object SecureSessionStore {
                 )
                 when (call.method) {
                     "read", "quizRead", "mtpRead" -> result.success(read(slot))
+                    "mtpInspect" -> {
+                        require(call.argument<String>("environment") == null &&
+                            call.argument<Boolean>("readinessFixture") != true)
+                        result.success(read(slot, inspect = true))
+                    }
                     "write", "quizWrite", "mtpWrite" -> {
                         write(slot, requireNotNull(call.argument<String>("payload")))
                         result.success(null)
@@ -71,12 +99,30 @@ internal object SecureSessionStore {
 
     private data class Slot(val alias: String, val file: AtomicFile, val maxBytes: Int = maxPayloadBytes)
 
-    private fun mtpSlot(context: Context, student: Int?, test: Int?, readinessFixture: Boolean): Slot {
-        require(context.packageName.endsWith(".local") &&
-            (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
-            (student == 8990 || student == 8991) && (test == 3 || test == 4))
+    private fun productionQuizSlot(context: Context, student: Long?, quiz: Long?): Slot {
+        require(context.packageName == "com.jmcstudyhub.jmc_app_v2.authenticated" &&
+            student != null && student > 0 &&
+            quiz != null && quiz in 1L..9999999999L)
+        val alias = "jmc.quiz.v2.production.jmcstudyhub.com.$student.$quiz"
+        return Slot(alias, AtomicFile(File(context.noBackupFilesDir, alias)), 393216)
+    }
+
+    private fun mtpSlot(context: Context, student: Int?, test: Int?, readinessFixture: Boolean, environment: String?): Slot {
+        require(student != null && student > 0 && test != null && test > 0)
+        val realm = when (environment) {
+            "productionMtp" -> {
+                require(context.packageName == "com.jmcstudyhub.jmc_app_v2.authenticated" && !readinessFixture)
+                "production.jmcstudyhub.com"
+            }
+            null -> {
+                require(context.packageName.endsWith(".local") &&
+                    (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0)
+                "controlledLocal.jmc-dev.local"
+            }
+            else -> throw IllegalArgumentException("Unknown examination environment.")
+        }
         val suffix = if (readinessFixture) ".readiness-fixture" else ""
-        val alias = "jmc.mtp.v1.controlledLocal.jmc-dev.local.$student.$test$suffix"
+        val alias = "jmc.mtp.v1.$realm.$student.$test$suffix"
         return Slot(alias, AtomicFile(File(context.noBackupFilesDir, alias)), 131072)
     }
 
@@ -98,6 +144,9 @@ internal object SecureSessionStore {
             (endpoint.port == -1 || endpoint.port in 1..65535))
         require(when (environment) {
             "controlledLocal" -> context.packageName.endsWith(".local") &&
+                origin == "https://jmc-dev.local"
+            "localMtp" -> context.packageName.endsWith(".local") &&
+                (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
                 origin == "https://jmc-dev.local"
             "remoteAuthenticated" -> (context.packageName.endsWith(".authenticated") ||
                 context.packageName == richPilotPackage) &&
@@ -134,9 +183,13 @@ internal object SecureSessionStore {
         }.generateKey()
 
     @Synchronized
-    private fun read(slot: Slot): String? {
+    private fun read(slot: Slot, inspect: Boolean = false): String? {
+        val base = slot.file.baseFile
+        if (inspect && (File("${base.path}.bak").exists() || File("${base.path}.new").exists())) {
+            throw IOException("Secure session has an incomplete atomic write.")
+        }
         val encrypted = try {
-            slot.file.openRead().use { input ->
+            (if (inspect) base.inputStream() else slot.file.openRead()).use { input ->
                 val size = input.channel.size()
                 if (size !in (ivBytes + tagBytes + 1).toLong()..
                     (ivBytes + tagBytes + slot.maxBytes).toLong()
@@ -146,7 +199,7 @@ internal object SecureSessionStore {
                 }
             }
         } catch (failure: FileNotFoundException) {
-            if (slot.file.baseFile.exists()) throw failure
+            if (base.exists()) throw failure
             return null
         }
         val key = existingKey(slot) ?: throw IOException("Secure session key unavailable.")

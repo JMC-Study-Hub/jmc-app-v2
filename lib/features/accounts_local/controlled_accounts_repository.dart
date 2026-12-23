@@ -50,13 +50,15 @@ final class ControlledAccountsRepository implements AccountsRepository {
     this.account1 = false,
     this.account3 = false,
     this.stageARead = false,
+    this.localMtp = false,
     this.googleVerificationEmail = '',
     Set<AccountLifecycle> acceptedLifecycle = const {},
-  }) : _acceptedLifecycle = stageARead
+  }) : _acceptedLifecycle = stageARead || localMtp
            ? const {}
            : Set.unmodifiable(acceptedLifecycle);
 
   final bool stageARead;
+  final bool localMtp;
 
   static const _endpoints = <_Endpoint>{
     AccountsEndpoints.bootstrap,
@@ -264,7 +266,9 @@ final class ControlledAccountsRepository implements AccountsRepository {
   }
 
   String? validateIdentifier(String identifier) =>
-      _approvedLogin(identifier) == null && !_canTryDisposableLogin(identifier)
+      !localMtp &&
+          _approvedLogin(identifier) == null &&
+          !_canTryDisposableLogin(identifier)
       ? 'Enter an approved LocalWP synthetic username or email.'
       : null;
 
@@ -334,6 +338,11 @@ final class ControlledAccountsRepository implements AccountsRepository {
     String? accessToken,
   }) async {
     final lifecycle = _lifecycleEndpoints[endpoint];
+    if (localMtp &&
+        (!_endpoints.contains(endpoint) ||
+            endpoint == AccountsEndpoints.logoutAll)) {
+      throw ArgumentError('Operation is outside the LocalWP MTP realm.');
+    }
     if ((!_endpoints.contains(endpoint) &&
             !(_googleAvailable && _googleEndpoints.contains(endpoint)) &&
             lifecycle?.available(_acceptedLifecycle, _bootstrap) != true) ||
@@ -342,16 +351,18 @@ final class ControlledAccountsRepository implements AccountsRepository {
         !_approvedRequest(request)) {
       throw ArgumentError('Unauthorized controlled Accounts operation.');
     }
-    final expectedId = request is LoginRequest
+    final expectedId = !localMtp && request is LoginRequest
         ? _approvedLogin(request.identifier)
         : null;
     final disposableLogin =
-        request is LoginRequest &&
+        !localMtp &&
+            request is LoginRequest &&
             expectedId == null &&
             _canTryDisposableLogin(request.identifier)
         ? request.identifier
         : null;
-    if (request is LoginRequest &&
+    if (!localMtp &&
+        request is LoginRequest &&
         expectedId == null &&
         disposableLogin == null) {
       throw ArgumentError('Only approved synthetic usernames are permitted.');
@@ -409,7 +420,8 @@ final class ControlledAccountsRepository implements AccountsRepository {
         onResponse: (status, _) => onStatus?.call(endpoint.route, status),
       );
       final result =
-          (account1 || stageARead) && endpoint == AccountsEndpoints.bootstrap
+          (account1 || stageARead || localMtp) &&
+              endpoint == AccountsEndpoints.bootstrap
           ? AccountsEndpoints.bootstrapForOrigin(
                   Uri.https(localCoursesHost),
                 ).parseDecoded(
@@ -449,7 +461,9 @@ final class ControlledAccountsRepository implements AccountsRepository {
       };
       if (pair != null) {
         final id = pair.user.id;
-        final approved = stageARead
+        final approved = localMtp
+            ? true
+            : stageARead
             ? stageALocalStudents.containsValue(id)
             : _googleEndpoints.contains(endpoint)
             ? _googleSessionAllowed(endpoint, request, id)

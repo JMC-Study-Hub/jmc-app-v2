@@ -162,7 +162,7 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
       return Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
         child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             if (_controller.progress case final progress?) ...[
               _EnrolledCourseProgress(progress: progress),
@@ -194,18 +194,22 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
                   const SizedBox(height: 12),
                   continueButton,
                   if (!widget.resumeOnly && !review) ...[
-                    const SizedBox(height: 8),
+                    const SizedBox(height: 10),
                     curriculumButton,
                   ],
                 ],
               )
             else
-              Wrap(
-                spacing: 8,
-                children: [
-                  if (!widget.resumeOnly && !review) curriculumButton,
-                  continueButton,
-                ],
+              Padding(
+                padding: const EdgeInsets.only(top: 10),
+                child: Column(
+                  spacing: 10,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    if (!widget.resumeOnly && !review) curriculumButton,
+                    continueButton,
+                  ],
+                ),
               ),
           ],
         ),
@@ -340,7 +344,7 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
     summary: controller.repository.courses.productionRichReading,
   );
 
-  Future<void> _open(Widget page) async {
+  Future<void> _open(Widget page, {bool refreshOnReturn = true}) async {
     if (_navigating || controller.busy || !controller.sameAccount) return;
     setState(() => _navigating = true);
     await Navigator.of(
@@ -357,7 +361,8 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         valid: () => mounted,
       );
       await controller.afterReading();
-    } else if (!controller.repository.courses.productionRichReading &&
+    } else if (refreshOnReturn &&
+        !controller.repository.courses.productionRichReading &&
         !controller.repository.controlledLocal) {
       await controller.refresh();
     }
@@ -376,7 +381,14 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
   Future<void> _openAcademicQuiz(int id) async {
     final quiz = _academicQuiz?.call(id);
     if (quiz == null) return;
+    await _openNativeQuiz(quiz);
+    if (mounted) await _refresh();
+  }
+
+  Future<void> _openNativeQuiz(LocalQuizRepository quiz) async {
+    final student = controller.session.presentation.identity?.id;
     try {
+      if (student == null) return;
       await _open(
         Scaffold(
           appBar: AppBar(title: const Text('Quiz overview')),
@@ -387,19 +399,20 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
                 LocalQuizOverview(
                   repository: quiz,
                   drafts: AndroidQuizDraftStore(
-                    student: academicPhysicalActorId,
-                    quiz: id,
+                    student: student,
+                    quiz: quiz.quizId,
+                    production: quiz.production,
                   ),
                 ),
               ],
             ),
           ),
         ),
+        refreshOnReturn: !quiz.production,
       );
     } finally {
       quiz.dispose();
     }
-    if (mounted) await _refresh();
   }
 
   Future<void> _openReadOnlyQuiz(
@@ -409,6 +422,14 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
     final session = controller.session;
     final authorization = session.authorizationContext;
     if (authorization == null || !repository.canDiscoverQuiz(id)) return;
+    if (repository is NativeQuizDiscovery) {
+      final quiz = (repository as NativeQuizDiscovery).nativeQuiz(id);
+      if (quiz != null) {
+        await _openNativeQuiz(quiz);
+        if (mounted && quiz.learningChanged) await _refresh();
+        return;
+      }
+    }
     final request = repository.quizOverview(id);
     await _open(
       Scaffold(
@@ -463,6 +484,24 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
       item.accessible &&
       item.mobileAvailable;
 
+  bool _canOpenNextQuiz(CurriculumItem item) =>
+      _canOpenAcademicQuiz(item) ||
+      (item.type == CourseItemType.quiz &&
+          item.accessible &&
+          item.mobileAvailable &&
+          controller.repository is NativeQuizDiscovery &&
+          (controller.repository as ReadOnlyQuizDiscovery).canDiscoverQuiz(
+            item.id,
+          ));
+
+  Future<void> _openNextQuiz(int id) {
+    final repository = controller.repository;
+    return repository is NativeQuizDiscovery &&
+            repository is ReadOnlyQuizDiscovery
+        ? _openReadOnlyQuiz(repository as ReadOnlyQuizDiscovery, id)
+        : _openAcademicQuiz(id);
+  }
+
   @override
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: controller,
@@ -473,7 +512,7 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
       final nextQuiz = curriculum?.curriculum.items
           .where(
             (item) =>
-                item.id == curriculum.nextItemId && _canOpenAcademicQuiz(item),
+                item.id == controller.nextItemId && _canOpenNextQuiz(item),
           )
           .firstOrNull;
       return _CurriculumLayout(
@@ -540,7 +579,7 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
         resume: !ready
             ? null
             : nextQuiz != null
-            ? () => _openAcademicQuiz(nextQuiz.id)
+            ? () => _openNextQuiz(nextQuiz.id)
             : next != null
             ? () => _read(next, resume: true)
             : null,
@@ -769,11 +808,20 @@ class _LessonPageState extends State<_LessonPage> {
           : videoUnavailable
           ? Semantics(
               liveRegion: true,
-              child: const Card(
+              child: Card(
                 margin: EdgeInsets.zero,
                 child: ListTile(
-                  leading: Icon(Icons.videocam_off_outlined),
-                  title: Text('Video is currently unavailable.'),
+                  leading: const Icon(Icons.videocam_off_outlined),
+                  title: const Text('Video is currently unavailable.'),
+                  subtitle: Align(
+                    alignment: AlignmentDirectional.centerStart,
+                    child: TextButton(
+                      onPressed: controller.busy
+                          ? null
+                          : () => controller.refreshVideoEligibility(lesson.id),
+                      child: const Text('Retry video'),
+                    ),
+                  ),
                 ),
               ),
             )

@@ -31,6 +31,7 @@ import 'features/student_resources/article_repository.dart';
 import 'navigation_shell.dart';
 import 'features/catalogue/course.dart' show CourseTaxonomyFilter;
 import 'shared/branded_startup.dart';
+import 'shared/appearance.dart';
 import 'shared/jmc_theme.dart';
 import 'shared/json_client.dart';
 import 'shared/recovery_status.dart';
@@ -206,9 +207,14 @@ class JmcApp extends StatelessWidget {
 }
 
 Widget buildJmcApplication(Widget home, {bool localEnvironment = false}) =>
-    Builder(
-      builder: (context) => MaterialApp(
+    JmcAppearance(
+      builder: (context, mode) => MaterialApp(
         title: localEnvironment ? 'JMC LocalWP' : 'JMC Study Hub',
+        themeMode: mode,
+        darkTheme: jmcTheme(
+          reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
+          brightness: Brightness.dark,
+        ),
         theme: jmcTheme(
           reduceMotion: MediaQuery.maybeDisableAnimationsOf(context) ?? false,
         ),

@@ -18,7 +18,7 @@ void registerMockTestReadiness(MockTestRepository repository) {
     final id = identity is AccountsSuccess<CurrentUserResponse>
         ? identity.data.user.id
         : null;
-    if (!mockTestStudents.contains(id))
+    if (id == null || !repository.available)
       return _report({'approvedSession': false});
     final scope = repository.session.accountScope;
     final report = <String, Object?>{
@@ -27,54 +27,10 @@ void registerMockTestReadiness(MockTestRepository repository) {
         repository.catalogue,
         (tests) => {'ids': tests.map((test) => test.id).toList()},
       ),
-      'test4Overview': await _read(
-        () => repository.overview(localMockWriteScope.test),
-        (test) => {
-          'id': test.id,
-          'title': test.title,
-          'minutes': test.minutes,
-          'marks': test.marks,
-          'sections': test.sectionCount,
-          'languages': test.languages,
-          'used': test.used,
-          'maximumAttempts': test.maxAttempts,
-          'remaining': test.remaining,
-          'active': test.active,
-          'serverCanStart': test.canStart,
-          'startDenialCode': test.denial,
-          'operations': test.operations,
-          'startAvailable':
-              test.operations &&
-              test.canStart &&
-              !test.active &&
-              repository.canWriteTest(test.id),
-        },
+      'history': await _read(
+        repository.history,
+        (entries) => {'count': entries.length},
       ),
-      if (id == localMockWriteScope.student) ...{
-        'history': await _read(
-          repository.history,
-          (entries) => {
-            'test3Attempts': [
-              for (final entry in entries)
-                if (entry.testId == 3)
-                  {'id': entry.id, 'released': entry.released},
-            ],
-            'test4Attempts': entries
-                .where((entry) => entry.testId == localMockWriteScope.test)
-                .length,
-          },
-        ),
-        'test4Draft': await _draftStatus(),
-        'test3ReleasedResult': await _read(
-          () => repository.result(7),
-          (result) => {
-            'testId': result.testId,
-            'score': result.summary.score,
-            'maximum': result.summary.maximum,
-            'sections': result.sections.length,
-          },
-        ),
-      },
     };
     return _report(
       scope == repository.session.accountScope
@@ -94,24 +50,6 @@ void registerMockTestReadiness(MockTestRepository repository) {
       return _report({'completed': false});
     }
   });
-}
-
-Future<Json> _draftStatus() async {
-  try {
-    final raw = await AndroidMockDraftStorage(
-      localMockWriteScope.student,
-      localMockWriteScope.test,
-    ).read();
-    if (raw == null) return {'readable': true, 'empty': true};
-    final journal = object(jsonDecode(raw));
-    return {
-      'readable': true,
-      'empty': false,
-      'pending': journal['pending'] != null || journal['begin'] != null,
-    };
-  } on Exception {
-    return {'readable': false};
-  }
 }
 
 Future<Json> _read<T>(

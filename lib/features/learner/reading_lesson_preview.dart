@@ -1,7 +1,6 @@
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 
-import '../../shared/jmc_theme.dart';
 import '../../shared/plain_fixture_text.dart';
 import '../../shared/rich_content.dart';
 import '../courses_contract/course_fixture_adapter.dart';
@@ -227,10 +226,10 @@ class ReadingLessonPreview extends StatelessWidget {
             header: true,
             child: Row(
               children: [
-                const Icon(
+                Icon(
                   Icons.menu_book_outlined,
                   size: 18,
-                  color: JmcColors.navy,
+                  color: Theme.of(context).colorScheme.primary,
                 ),
                 const SizedBox(width: 8),
                 Expanded(
@@ -391,8 +390,10 @@ class _LessonCompletionStatus extends StatelessWidget {
     liveRegion: true,
     child: DecoratedBox(
       decoration: BoxDecoration(
-        color: completed ? JmcColors.successSurface : JmcColors.paleLemon,
-        border: Border.all(color: JmcColors.divider),
+        color: completed
+            ? Theme.of(context).colorScheme.tertiaryContainer
+            : Theme.of(context).colorScheme.primaryContainer,
+        border: Border.all(color: Theme.of(context).colorScheme.outlineVariant),
         borderRadius: BorderRadius.circular(14),
       ),
       child: Padding(
@@ -405,7 +406,9 @@ class _LessonCompletionStatus extends StatelessWidget {
                   ? Icons.check_circle_outline
                   : Icons.radio_button_unchecked,
               size: 18,
-              color: completed ? JmcColors.success : JmcColors.navy,
+              color: completed
+                  ? Theme.of(context).colorScheme.onTertiaryContainer
+                  : Theme.of(context).colorScheme.onPrimaryContainer,
             ),
             const SizedBox(width: 8),
             Flexible(child: Text(completed ? 'Completed' : 'Incomplete')),

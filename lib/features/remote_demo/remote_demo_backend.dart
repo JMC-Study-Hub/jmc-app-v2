@@ -15,6 +15,7 @@ import '../accounts_session/secure_session_storage.dart';
 import '../courses_contract/course_requests.dart';
 import '../courses_contract/course_responses.dart';
 import '../courses_contract/quiz_overview.dart';
+import '../courses_repository/local_quiz_repository.dart';
 import '../courses_repository/protected_learning_repository.dart';
 import '../courses_repository/protected_reading_repository.dart';
 import '../courses_repository/session_courses_repository.dart';
@@ -239,7 +240,9 @@ final class RemoteDemoBackend extends ChangeNotifier
           : _advertised(learningFlags?.progress));
   // The same accepted GET supplies numeric progress and formal eligibility.
   bool get _completionStatusAvailable =>
-      _progressAvailable || _courseCompletionAvailable;
+      _progressAvailable ||
+      _courseCompletionAvailable ||
+      _lessonCompletionAvailable;
   bool get _lessonCompletionAvailable =>
       !designatedPreview &&
       _readingAvailable &&
@@ -757,7 +760,8 @@ final class _RemoteLearningRepository
     implements
         VideoLearningRepository,
         PilotCurriculumNavigation,
-        ReadOnlyQuizDiscovery {
+        ReadOnlyQuizDiscovery,
+        NativeQuizDiscovery {
   _RemoteLearningRepository(this.backend, this.courses, this.courseId)
     : accountScope = courses.session.accountScope!;
 
@@ -781,10 +785,10 @@ final class _RemoteLearningRepository
   Set<int> _readingLessons = {};
   Set<int> _incompleteReadingLessons = {};
   int? _verifiedIncompleteLesson;
-  bool _courseEligible = false;
   AccountsSuccess<LocalCurriculumResponse>? _previewCurriculum;
   DateTime? _previewVerifiedAt;
   int _curriculumRequest = 0;
+  int _curriculumReadRevision = 0;
 
   void invalidateAccess({bool retainReader = false}) {
     _curriculumRequest++;
@@ -798,7 +802,6 @@ final class _RemoteLearningRepository
     _readingLessons = {};
     _incompleteReadingLessons = {};
     _verifiedIncompleteLesson = null;
-    _courseEligible = false;
     _previewCurriculum = null;
     _previewVerifiedAt = null;
   }
@@ -841,17 +844,94 @@ final class _RemoteLearningRepository
           false);
 
   @override
-  Future<AccountsResult<QuizOverview>?> quizOverview(int id) async {
+  Future<AccountsResult<QuizOverview>?> quizOverview(int id) =>
+      _quizOverview(id);
+
+  Future<AccountsResult<QuizOverview>?> _quizOverview(
+    int id, {
+    bool native = false,
+  }) async {
     if (!canDiscoverQuiz(id)) return null;
     final authorization = courses.session.authorizationContext;
     final result = await courses.readProtected(
-      CoursesRequests.stageAQuizOverview(courseId, id),
+      native
+          ? CoursesRequests.quizOverview(
+              courseId,
+              id,
+              academic: true,
+              stageAReadOnly: true,
+              stageCOverview: true,
+            )
+          : CoursesRequests.stageAQuizOverview(courseId, id),
       reportDependencyFailure: false,
     );
     return authorization == courses.session.authorizationContext &&
             canDiscoverQuiz(id)
         ? result
         : null;
+  }
+
+  @override
+  LocalQuizRepository? nativeQuiz(int id) {
+    if (!canDiscoverQuiz(id) || !backend.canSignIn) return null;
+    final listingPage = backend._listedPages.entries
+        .where((page) => page.value.contains(courseId))
+        .map((page) => page.key)
+        .firstOrNull;
+    if (listingPage == null) return null;
+    final quizPath = '${CoursesRequest.namespace}/quizzes/$id/attempts';
+    Future<bool> verifyAccess() async {
+      final authorization = courses.session.authorizationContext;
+      if (authorization?.scope != accountScope || !backend._stageARead) {
+        return false;
+      }
+      if (!backend._listed(courseId)) {
+        await courses.learning(page: listingPage);
+      }
+      if (canRead && !_entitled) await _verifyEntitlement();
+      return authorization == courses.session.authorizationContext &&
+          canDiscoverQuiz(id);
+    }
+
+    return LocalQuizRepository.production(
+      session: courses.session,
+      quizId: id,
+      courseId: courseId,
+      verifyAccess: verifyAccess,
+      readOverview: () async {
+        if (!await verifyAccess()) return null;
+        return _quizOverview(id, native: true);
+      },
+      request: (method, uri, {body, bearer, onResponse}) {
+        if (!backend.canSignIn ||
+            !canDiscoverQuiz(id) ||
+            uri.origin != backend._base?.origin ||
+            uri.hasQuery ||
+            uri.hasFragment ||
+            uri.userInfo.isNotEmpty ||
+            bearer == null ||
+            !isAccountsHex64(bearer) ||
+            !(uri.path == quizPath || uri.path.startsWith('$quizPath/'))) {
+          throw const HttpException('Unauthorized native quiz request.');
+        }
+        return backend._request(
+          method,
+          uri,
+          body: body,
+          bearer: bearer,
+          onResponse: onResponse,
+        );
+      },
+      invalidateLearning: () {
+        if (accountScope != courses.session.accountScope) return;
+        // Supersede an older curriculum request and force the next entry to
+        // fetch the canonical state while retaining the current course view.
+        _curriculumRequest++;
+        _curriculumReadRevision++;
+        _previewVerifiedAt = null;
+        courses.recordNativeCurriculum(courseId, null);
+      },
+    );
   }
 
   @override
@@ -907,9 +987,13 @@ final class _RemoteLearningRepository
           cached ??
           await courses.readProtected(
             backend._stageARead
-                ? CoursesRequests.stageAFullCurriculum(courseId)
+                ? CoursesRequests.stageAFullCurriculum(
+                    courseId,
+                    nativeQuizNavigation: true,
+                  )
                 : CoursesRequests.localCurriculum(courseId),
             reportDependencyFailure: !backend._stageARead,
+            requestRevision: _curriculumReadRevision,
           );
       final scope = courses.session.authorizationContext;
       if (backend.productionAccounts && cached == null)
@@ -982,7 +1066,6 @@ final class _RemoteLearningRepository
       _readingLessons = {};
       _incompleteReadingLessons = {};
       _verifiedIncompleteLesson = null;
-      _courseEligible = false;
     }
     _entitledScope = entitledScope;
     return reply;
@@ -1016,19 +1099,10 @@ final class _RemoteLearningRepository
   }
 
   @override
-  Future<AccountsResult<LocalCourseCompletion>?> completion() async {
-    _courseEligible = false;
-    if (!canReadCompletion || !_entitled) return null;
-    final result = await courses.readProtected(
-      CoursesRequests.localCompletion(courseId),
-    );
-    _courseEligible =
-        _entitled &&
-        result is AccountsSuccess<LocalCourseCompletion> &&
-        result.data.canComplete &&
-        !result.data.completed;
-    return result;
-  }
+  Future<AccountsResult<LocalCourseCompletion>?> completion() =>
+      canReadCompletion && _entitled
+      ? courses.readProtected(CoursesRequests.localCompletion(courseId))
+      : Future.value(null);
 
   @override
   Future<AccountsResult<ProtectedLessonResponse>?> lesson(int id) async {
@@ -1049,21 +1123,35 @@ final class _RemoteLearningRepository
   }
 
   @override
-  Future<AccountsResult<LessonCompletionResponse>?> completeLesson(int id) {
+  Future<AccountsResult<LessonCompletionResponse>?> completeLesson(
+    int id,
+  ) async {
     if (!canSubmitLesson ||
         !supportsLesson(id) ||
         _verifiedIncompleteLesson != id ||
         !_incompleteReadingLessons.contains(id)) {
-      return Future.value(null);
+      return null;
     }
-    _verifiedIncompleteLesson = null;
+    final scope = _entitledScope;
+    final status = await completion();
+    if (scope != courses.session.authorizationContext ||
+        !canSubmitLesson ||
+        status is! AccountsSuccess<LocalCourseCompletion> ||
+        status.data.lessons[id]?.canComplete != true)
+      return null;
     return _submit(CoursesRequests.completeLesson(courseId, id));
   }
 
   @override
-  Future<AccountsResult<LocalCourseCompletion>?> completeCourse() {
-    if (!canSubmitCourse || !_courseEligible) return Future.value(null);
-    _courseEligible = false;
+  Future<AccountsResult<LocalCourseCompletion>?> completeCourse() async {
+    if (!canSubmitCourse) return null;
+    final scope = _entitledScope;
+    final status = await completion();
+    if (scope != courses.session.authorizationContext ||
+        !canSubmitCourse ||
+        status is! AccountsSuccess<LocalCourseCompletion> ||
+        !status.data.canComplete)
+      return null;
     return _submit(CoursesRequests.localCompletion(courseId, submit: true));
   }
 

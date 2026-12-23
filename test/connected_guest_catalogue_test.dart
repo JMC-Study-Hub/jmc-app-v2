@@ -14,6 +14,31 @@ const _archive = 'assets/catalogue/jmc_catalogue_snapshot.json';
 
 void main() {
   test(
+    'public images without cache permission share only a pending request',
+    () async {
+      final directory = await Directory.systemTemp.createTemp(
+        'jmc-public-image-policy-',
+      );
+      addTearDown(() => directory.delete(recursive: true));
+      final url = Uri.parse(
+        'https://jmcstudyhub.com/wp-content/uploads/2026/sample.webp',
+      );
+      var downloads = 0;
+      final cache = GuestThumbnailCache(
+        directory: () async => directory,
+        downloadResponse: (_) async {
+          downloads++;
+          return (bytes: Uint8List.fromList([1, 2, 3]), freshness: null);
+        },
+      );
+      await Future.wait([cache.load(url), cache.load(url)]);
+      expect(downloads, 1);
+      expect(await directory.list().isEmpty, isTrue);
+      expect(await cache.load(url), [1, 2, 3]);
+      expect(downloads, 2);
+    },
+  );
+  test(
     'startup exposes the bundled catalogue while one background check runs',
     () async {
       final archive = File(_archive).readAsStringSync();

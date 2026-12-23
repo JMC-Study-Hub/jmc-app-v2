@@ -22,7 +22,7 @@ class GuestMyLearning extends StatelessWidget {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               ColoredBox(
-                color: JmcColors.paleLemon,
+                color: Theme.of(context).colorScheme.primaryContainer,
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(20, 24, 20, 20),
                   child: Column(
@@ -55,7 +55,7 @@ class GuestMyLearning extends StatelessWidget {
                       'Sign in to view your enrolled courses, continue learning, and track your progress.',
                       textAlign: TextAlign.center,
                       style: theme.textTheme.bodyMedium?.copyWith(
-                        color: JmcColors.muted,
+                        color: Theme.of(context).colorScheme.onSurfaceVariant,
                       ),
                     ),
                     if (onSignIn case final signIn?)

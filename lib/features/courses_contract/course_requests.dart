@@ -89,6 +89,7 @@ abstract final class CoursesRequests {
     int quizId, {
     bool academic = false,
     bool stageAReadOnly = false,
+    bool stageCOverview = false,
   }) => CoursesRequest._(
     CoursesOperation.quizOverview,
     '/quizzes/$quizId',
@@ -97,6 +98,7 @@ abstract final class CoursesRequests {
       quizId: quizId,
       academic: academic,
       stageAReadOnly: stageAReadOnly,
+      stageCOverview: stageCOverview,
     ),
     courseId: courseId,
     lessonId: quizId,
@@ -142,18 +144,29 @@ abstract final class CoursesRequests {
     int courseId, {
     bool full = false,
     bool stageA = false,
+    bool nativeQuizNavigation = false,
   }) => CoursesRequest._(
     CoursesOperation.curriculum,
     '/courses/$courseId/curriculum${full ? '/full' : ''}',
-    (adapter) =>
-        adapter.localCurriculum(courseId: courseId, full: full, stageA: stageA),
+    (adapter) => adapter.localCurriculum(
+      courseId: courseId,
+      full: full,
+      stageA: stageA,
+      nativeQuizNavigation: nativeQuizNavigation,
+    ),
     courseId: courseId,
   );
 
   /// Strict Stage A full curriculum; ordinary local academic flows are unchanged.
   static CoursesRequest<LocalCurriculumResponse> stageAFullCurriculum(
-    int courseId,
-  ) => localCurriculum(courseId, full: true, stageA: true);
+    int courseId, {
+    bool nativeQuizNavigation = false,
+  }) => localCurriculum(
+    courseId,
+    full: true,
+    stageA: true,
+    nativeQuizNavigation: nativeQuizNavigation,
+  );
 
   static CoursesRequest<ProtectedLessonResponse> localReadingLesson(
     int courseId,

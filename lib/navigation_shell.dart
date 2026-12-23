@@ -579,6 +579,7 @@ class _NavigationShellState extends State<NavigationShell>
                 ),
               ),
             JmcProfileMenu(
+              name: signedIn ? identity?.displayName : null,
               onSignIn: guestSignIn,
               onSignUp: guestSignUp,
               onSupport: !signedIn
@@ -838,36 +839,39 @@ class _NavigationShellState extends State<NavigationShell>
                               },
                               child: const Text('Clear saved sign-in'),
                             ),
-                          AccountContent(
-                            presentation: accountPresentation,
-                            fixtureSession: session,
-                            accessRecoveryMessage:
-                                connected?.session.accessRecoveryMessage,
-                            identityVerified:
-                                connected == null ||
-                                connected.session.authorizationContext != null,
-                            signOutNotice: _signOutNotice,
-                            onSignOut: _signOut,
-                            onSignIn: widget.guestDemo ? null : _openLogin,
-                            guestDemo: widget.guestDemo,
-                            connected: connected != null,
-                            onSwitchAccount: connected != null
-                                ? _switchAccount
-                                : null,
-                            onRegister: _openRegistration,
-                            onOpenDestination: _openAccountDestination,
-                            onOrderHistory:
-                                fixtureSession != null &&
-                                    session?.status ==
-                                        FixtureSessionStatus.authenticated
-                                ? () => _openOrderHistory(fixtureSession)
-                                : null,
-                            onLiveClassSchedule: () => _openPage(
-                              LiveClassSchedulePage(
-                                showFixtures: widget.fixtureMode,
+                          if (connected?.session.restoring != true ||
+                              session?.identity != null)
+                            AccountContent(
+                              presentation: accountPresentation,
+                              fixtureSession: session,
+                              accessRecoveryMessage:
+                                  connected?.session.accessRecoveryMessage,
+                              identityVerified:
+                                  connected == null ||
+                                  connected.session.authorizationContext !=
+                                      null,
+                              signOutNotice: _signOutNotice,
+                              onSignOut: _signOut,
+                              onSignIn: widget.guestDemo ? null : _openLogin,
+                              guestDemo: widget.guestDemo,
+                              connected: connected != null,
+                              onSwitchAccount: connected != null
+                                  ? _switchAccount
+                                  : null,
+                              onRegister: _openRegistration,
+                              onOpenDestination: _openAccountDestination,
+                              onOrderHistory:
+                                  fixtureSession != null &&
+                                      session?.status ==
+                                          FixtureSessionStatus.authenticated
+                                  ? () => _openOrderHistory(fixtureSession)
+                                  : null,
+                              onLiveClassSchedule: () => _openPage(
+                                LiveClassSchedulePage(
+                                  showFixtures: widget.fixtureMode,
+                                ),
                               ),
                             ),
-                          ),
                           if (connected?.session.accessTokenExpired == true ||
                               connected?.session.authorizationSuspended == true)
                             TextButton(

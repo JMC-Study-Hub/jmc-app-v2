@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'dart:convert';
 
 import 'features/accounts_session/android_secure_session_storage.dart';
 import 'features/accounts_session/connected_learner.dart';
@@ -13,8 +14,11 @@ import 'features/catalogue/course_thumbnail.dart';
 import 'features/catalogue/guest_thumbnail_cache.dart';
 import 'features/catalogue/public_course_details_repository.dart';
 import 'features/remote_demo/remote_demo_backend.dart';
+import 'features/mock_tests/mock_test_repository.dart';
+import 'features/mock_tests/mock_draft_storage.dart';
 import 'features/student_resources/article_repository.dart';
 import 'main.dart' show ApplicationStartup, JmcApp;
+import 'shared/json_client.dart';
 
 Future<void> main() async {
   const designatedPreview = bool.fromEnvironment('JMC_AUTH_DESIGNATED_PREVIEW');
@@ -75,6 +79,31 @@ Future<void> main() async {
   final google = enableGoogle
       ? GoogleAccountsAdapter(backend, production: true)
       : null;
+  const mtp = bool.fromEnvironment('JMC_AUTH_PRODUCTION_MTP');
+  final mockTests =
+      mtp &&
+          designatedPreview &&
+          backend.canCheck &&
+          !kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android
+      ? MockTestRepository(
+          backend.session,
+          (method, uri, bearer, bytes) {
+            const client = JsonClient();
+            return bytes == null
+                ? client.requestResponse(method, uri, bearer: bearer)
+                : client.postExactJsonResponse(
+                    uri,
+                    bytes: utf8.encode(bytes),
+                    bearer: bearer,
+                  );
+          },
+          production: true,
+          mutationsEnabled: true,
+          clearTestDraft: (student, test) =>
+              AndroidMockDraftStorage(student, test, production: true).clear(),
+        )
+      : null;
   runApp(
     buildAuthenticatedApplication(
       ConnectedLearner(
@@ -91,6 +120,7 @@ Future<void> main() async {
         openPreviewTerms: designatedPreview ? _openPreviewTerms : null,
         session: backend.session,
         courses: backend.courses,
+        mockTests: mockTests,
         remoteLearning: backend.learningFor,
         remoteMyLearningAvailable: () => backend.myLearningAvailable,
         capabilityChanges: backend,
@@ -142,8 +172,9 @@ Widget buildAuthenticatedApplication(
         final catalogue = ConnectedGuestCatalogueRepository(
           storage: FileCatalogueStorage.guestDemo(),
           offlineCatalogue: CachedCatalogueRepository.bundled(),
+          enableProductionDiscovery: !localEnvironment,
         );
-        await catalogue.start();
+        if (localEnvironment) await catalogue.start();
         return JmcApp.guestDemo(
           repository: catalogue,
           articles: ArticleRepository.production(),

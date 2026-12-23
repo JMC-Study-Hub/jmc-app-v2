@@ -208,6 +208,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
   Future<AccountsResult<T>?> readProtected<T>(
     CoursesRequest<T> request, {
     bool reportDependencyFailure = true,
+    int requestRevision = 0,
   }) {
     if (!request.operation.requiresActor || request.operation.isWrite) {
       throw ArgumentError('Expected an authenticated read.');
@@ -215,6 +216,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
     return _singleFlight(
       request,
       reportDependencyFailure: reportDependencyFailure,
+      requestRevision: requestRevision,
     );
   }
 
@@ -249,6 +251,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
     ProtectedReadingRequest? reading,
     String? imageKey,
     bool reportDependencyFailure = true,
+    int requestRevision = 0,
   }) {
     final scope = session.accountScope;
     if (_disposed ||
@@ -264,6 +267,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
       reading != null,
       imageKey,
       reportDependencyFailure,
+      requestRevision,
     );
     if (_reads[key] case final pending?) {
       return pending as Future<AccountsResult<T>?>;
@@ -372,34 +376,74 @@ final class SessionCoursesRepository extends ChangeNotifier {
     super.dispose();
   }
 
+  final _completionUncertain = <(int, int, int?)>{};
+  final _completionWrites = <(int, int)>{};
+
+  bool completionNeedsReconciliation(int courseId, [int? lessonId]) =>
+      _completionUncertain.contains((
+        session.presentation.identity?.id,
+        courseId,
+        lessonId,
+      ));
+
   Future<AccountsResult<T>?> submitCompletion<T>(
     CoursesRequest<T> request, {
     bool Function()? academicEligible,
-  }) {
+  }) async {
     if (request.operation != CoursesOperation.completeLesson &&
         request.operation != CoursesOperation.completeCourse) {
       throw ArgumentError('Expected a completion operation.');
     }
+    final actor = session.presentation.identity?.id;
+    final course = request.courseId;
+    final scope = session.authorizationContext;
     if (_disposed ||
         accountOutsideLearningScope ||
-        session.authorizationContext == null)
-      return Future.value(null);
-    return session.writeWithSession(
-      (token) => academicEligible == null
-          ? _read(request, token)
-          : withAcademicWriteAuthorization(
-              session: session,
-              request: _request,
-              bearer: token,
-              resourceId: request.lessonId!,
-              lesson: true,
-              nativeEligible: academicEligible,
-              stillCurrent: () => !_disposed,
-              dispatch: () => _read(request, token),
-            ),
-      reportDependencyFailure:
-          request.operation != CoursesOperation.completeLesson,
-    );
+        scope == null ||
+        actor == null ||
+        course == null ||
+        completionNeedsReconciliation(course, request.lessonId) ||
+        !_completionWrites.add((actor, course)))
+      return null;
+    final key = (actor, course, request.lessonId);
+    Future<AccountsResult<T>> dispatch(String token) async {
+      if (_disposed || session.authorizationContext != scope) {
+        return InvalidAccountsResponse<T>(
+          0,
+          null,
+          InvalidAccountsResponseKind.malformed,
+        );
+      }
+      _completionUncertain.add(key);
+      final response = await _read(request, token);
+      if (response is AccountsSuccess<T> ||
+          (response is AccountsApiFailure<T> &&
+              const {400, 401, 403, 404, 405, 422}.contains(response.status))) {
+        _completionUncertain.remove(key);
+      }
+      return response;
+    }
+
+    try {
+      return await session.writeWithSession(
+        (token) => academicEligible == null
+            ? dispatch(token)
+            : withAcademicWriteAuthorization(
+                session: session,
+                request: _request,
+                bearer: token,
+                resourceId: request.lessonId!,
+                lesson: true,
+                nativeEligible: academicEligible,
+                stillCurrent: () => !_disposed,
+                dispatch: () => dispatch(token),
+              ),
+        reportDependencyFailure:
+            request.operation != CoursesOperation.completeLesson,
+      );
+    } finally {
+      _completionWrites.remove((actor, course));
+    }
   }
 
   Uri videoPlayerPage(int lessonId) =>

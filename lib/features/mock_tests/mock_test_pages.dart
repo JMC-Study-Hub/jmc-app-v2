@@ -492,6 +492,20 @@ class _MockExamPageState extends State<MockExamPage>
     listenable: flow,
     builder: (context, _) {
       final state = flow.state;
+      final activeState =
+          flow.authorized &&
+              !_suspended &&
+              state != null &&
+              !state.finished &&
+              flow.result == null &&
+              (flow.canPresentActiveState ||
+                  flow.repository.dynamicLocalDemo) &&
+              !state.refreshRequired &&
+              flow.overall > 0 &&
+              flow.section > 0 &&
+              state.sections.isNotEmpty
+          ? state
+          : null;
       return Scaffold(
         appBar: AppBar(title: Text(flow.test.title)),
         body: SafeArea(
@@ -526,11 +540,17 @@ class _MockExamPageState extends State<MockExamPage>
                     ],
                   ),
                 ),
+              // Status has a fixed, separate slot during an active attempt.
+              // Busy/ack/error changes cannot insert children before the
+              // question, move the scroll offset, or recreate its editors.
+              if (activeState != null) _activeSyncStatus(context),
               Expanded(
                 child: ListView(
                   padding: const EdgeInsets.all(16),
                   children: [
-                    if (!flow.authorized)
+                    if (activeState != null)
+                      _active(context, activeState)
+                    else if (!flow.authorized)
                       StatusPanel(
                         message: _problem(flow.issue ?? 'ACCESS_DENIED'),
                       )
@@ -562,48 +582,12 @@ class _MockExamPageState extends State<MockExamPage>
                         const LinearProgressIndicator(
                           semanticsLabel: 'Checking examination state',
                         ),
-                      if (flow.issue case final issue?) Text(_problem(issue)),
-                      Semantics(
-                        liveRegion: true,
-                        child: Text(
-                          flow.awaitingReconciliation
-                              ? (flow.busy
-                                    ? 'Checking pending save or examination status…'
-                                    : 'Pending changes need reconciliation.')
-                              : flow.acknowledgedSaveSequence != null &&
-                                    !flow.hasQueuedAnswers
-                              ? 'Autosave acknowledged'
-                              : flow.hasQueuedAnswers
-                              ? 'Changes saved on this device. Waiting to sync.'
-                              : flow.hasNumericalDraft
-                              ? 'Numerical draft awaiting save'
-                              : 'Autosave ready',
-                        ),
-                      ),
-                      if (flow.awaitingReconciliation ||
-                          state?.refreshRequired == true ||
-                          flow.issue != null)
+                      Semantics(liveRegion: true, child: Text(_syncMessage)),
+                      if (_needsCheck)
                         OutlinedButton(
-                          onPressed: flow.busy
-                              ? null
-                              : () {
-                                  if (state == null &&
-                                      flow.awaitingReconciliation) {
-                                    unawaited(flow.open(resume: true));
-                                  } else {
-                                    unawaited(flow.refresh());
-                                  }
-                                },
+                          onPressed: flow.busy ? null : _checkStatus,
                           child: const Text('Check status'),
                         ),
-                      if (state != null &&
-                          (flow.hasVerifiedState ||
-                              flow.repository.dynamicLocalDemo) &&
-                          !state.refreshRequired &&
-                          flow.overall > 0 &&
-                          flow.section > 0 &&
-                          state.sections.isNotEmpty)
-                        _active(context, state),
                     ],
                   ],
                 ),
@@ -614,6 +598,77 @@ class _MockExamPageState extends State<MockExamPage>
       );
     },
   );
+
+  bool get _needsCheck =>
+      (!flow.syncingAnswers && flow.awaitingReconciliation) ||
+      flow.state?.refreshRequired == true ||
+      flow.issue != null;
+
+  String get _syncMessage {
+    if (flow.issue case final issue?) return _problem(issue);
+    if (flow.syncingAnswers) return 'Saving answers…';
+    if (flow.awaitingReconciliation) {
+      return flow.busy
+          ? 'Checking pending save or examination status…'
+          : 'Pending changes need reconciliation.';
+    }
+    if (flow.hasQueuedAnswers) return 'Changes waiting to sync.';
+    if (flow.hasNumericalDraft) return 'Numerical draft awaiting save';
+    if (flow.acknowledgedSaveSequence != null) return 'Autosave acknowledged';
+    return 'Autosave ready';
+  }
+
+  void _checkStatus() {
+    if (flow.state == null && flow.awaitingReconciliation) {
+      unawaited(flow.open(resume: true));
+    } else {
+      unawaited(flow.refresh());
+    }
+  }
+
+  Widget _activeSyncStatus(BuildContext context) {
+    final style = Theme.of(context).textTheme.bodySmall!;
+    final lineHeight = MediaQuery.textScalerOf(
+      context,
+    ).scale(style.fontSize ?? 14);
+    final height = (lineHeight * 3.8).clamp(48.0, double.infinity).toDouble();
+    return SizedBox(
+      height: height,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16),
+        child: Row(
+          children: [
+            Expanded(
+              child: Semantics(
+                liveRegion: _needsCheck && !flow.busy,
+                child: Tooltip(
+                  message: _syncMessage,
+                  child: Text(
+                    _syncMessage,
+                    style: style,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+            // Reserve the same action footprint even when nothing needs
+            // reconciliation. Normal saves never display a recovery button.
+            Visibility(
+              visible: _needsCheck,
+              maintainSize: true,
+              maintainAnimation: true,
+              maintainState: true,
+              child: TextButton(
+                onPressed: flow.busy ? null : _checkStatus,
+                child: const Text('Check status'),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Widget _active(BuildContext context, MockAttempt state) {
     final questions = state.questions;

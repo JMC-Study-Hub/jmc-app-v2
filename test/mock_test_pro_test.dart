@@ -72,7 +72,8 @@ Json question(int id, String kind) => {
   'passage': '',
   'texts': {
     'en': 'Fixture $kind',
-    'hi': 'यह लंबा प्रश्न छोटे स्क्रीन पर भी पढ़ने और उत्तर चुनने के लिए है।',
+    'hi':
+        'à¤¯à¤¹ à¤²à¤‚à¤¬à¤¾ à¤ªà¥à¤°à¤¶à¥à¤¨ à¤›à¥‹à¤Ÿà¥‡ à¤¸à¥à¤•à¥à¤°à¥€à¤¨ à¤ªà¤° à¤­à¥€ à¤ªà¤¢à¤¼à¤¨à¥‡ à¤”à¤° à¤‰à¤¤à¥à¤¤à¤° à¤šà¥à¤¨à¤¨à¥‡ à¤•à¥‡ à¤²à¤¿à¤ à¤¹à¥ˆà¥¤',
   },
   'options': [
     for (final option in [91, 87, 88])
@@ -123,7 +124,7 @@ class MockServer {
   MockServer({this.dynamicLocalDemo = false, this.production = false});
   final bool dynamicLocalDemo;
   final bool production;
-  Completer<void>? saveGate;
+  Completer<void>? saveGate, stateReadGate;
   int section = 41, sequence = 1, current = 0;
   String activeLanguage = 'en';
   bool active = false, ended = false, expired = false, deniedRelease = false;
@@ -276,6 +277,7 @@ class MockServer {
       return ok(state());
     }
     if (path == '/attempts/70') {
+      await stateReadGate?.future;
       if (failedStateReads > 0) {
         failedStateReads--;
         return failure(503, 'DEPENDENCY_UNAVAILABLE');
@@ -498,6 +500,262 @@ void main() {
         1,
       );
       flow.dispose();
+    },
+  );
+
+  testWidgets(
+    'production autosave keeps the numerical editor mounted through POST and GET',
+    (tester) async {
+      final server = MockServer(production: true)..section = 85;
+      addTearDown(server.dispose);
+      await server.login();
+      final flow = server.flow();
+      addTearDown(flow.dispose);
+      await flow.open(resume: false);
+      flow.selectQuestion(105);
+
+      await tester.pumpWidget(MaterialApp(home: MockExamPage(flow: flow)));
+      await tester.pump();
+      final field = find.byType(TextField);
+      await tester.ensureVisible(field);
+      await tester.tap(field);
+      await tester.pumpAndSettle();
+      await tester.enterText(field, '42');
+      await tester.pump();
+      final editor = find.byType(EditableText);
+      final editorState = tester.state<EditableTextState>(editor);
+      final controller = tester.widget<EditableText>(editor).controller;
+      controller.selection = const TextSelection.collapsed(offset: 1);
+      await tester.pump();
+      final scroll = tester.state<ScrollableState>(
+        find
+            .descendant(
+              of: find.byType(ListView),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      final initialScroll = scroll.position.pixels;
+      final questionTop = tester.getTopLeft(field);
+
+      void expectStableEditor() {
+        expect(find.byType(EditableText), findsOneWidget);
+        expect(tester.state<EditableTextState>(editor), same(editorState));
+        expect(tester.widget<EditableText>(editor).focusNode.hasFocus, isTrue);
+        expect(tester.getTopLeft(field), questionTop);
+        expect(scroll.position.pixels, initialScroll);
+        expect(flow.selectedQuestion, 105);
+        expect(flow.editing, isTrue);
+        expect(find.text('Check status').hitTestable(), findsNothing);
+      }
+
+      final post = server.saveGate = Completer<void>();
+      final get = server.stateReadGate = Completer<void>();
+      final editingAtStart = <bool>[];
+      flow.addListener(() {
+        if (flow.syncingAnswers) editingAtStart.add(flow.editing);
+      });
+
+      await tester.pump(MockExamination.saveDebounce);
+      expect(flow.syncingAnswers, isTrue);
+      expect(server.calls.last.$2, '/attempts/70/save');
+      final firstBody = server.calls.last.$3;
+      expectStableEditor();
+      expect(controller.selection.baseOffset, 1);
+
+      post.complete();
+      await tester.pump();
+      expect(server.calls.last.$2, '/attempts/70');
+      expect(flow.hasVerifiedState, isFalse);
+      // A session notification is a real source of intermediate rebuilds.
+      server.session.recheckClockExpiry();
+      server.elapsed = const Duration(seconds: 4);
+      await tester.pump(const Duration(seconds: 1));
+      expectStableEditor();
+      expect(flow.overall, 896);
+      expect(flow.section, 896);
+      expect(controller.selection.baseOffset, 1);
+
+      // Edit while the authoritative GET is delayed; the assigned bytes
+      // cannot be changed by the newer local draft.
+      await tester.enterText(field, '43');
+      await tester.pump();
+      expect(flow.presentationResponse(105)?.text, '43');
+      expect(
+        object(object(jsonDecode(server.draft.data!))['pending'])['bytes'],
+        firstBody,
+      );
+      expectStableEditor();
+      get.complete();
+      await tester.pump();
+      await flow.settled;
+      await tester.pump();
+      expectStableEditor();
+      expect(controller.text, '43');
+      expect(editingAtStart, isNotEmpty);
+      expect(editingAtStart, everyElement(isTrue));
+      expect(flow.debugSyncCounts['background_started'], 1);
+      expect(server.ledger[1], firstBody);
+      expect(server.ledger.keys, [1]);
+      expect(flow.presentationResponse(105)?.text, '43');
+
+      await flow.finish(submit: true);
+      await tester.pump();
+      expect(server.ledger.keys, [1, 2]);
+      final secondItems =
+          object(jsonDecode(server.ledger[2]!))['items'] as List<Object?>;
+      expect(object(secondItems.single)['text'], '43');
+      expect(server.ended, isTrue);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/submit')),
+        hasLength(1),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'production autosave retains its exact journal when the follow-up read fails',
+    (tester) async {
+      final server = MockServer(production: true)..failedStateReads = 2;
+      addTearDown(server.dispose);
+      await server.login();
+      final flow = server.flow();
+      await flow.open(resume: false);
+      flow.queueEdit(100, {
+        'selected': [91],
+      });
+      await tester.pump(MockExamination.saveDebounce);
+      await flow.settled;
+      expect(flow.syncingAnswers, isFalse);
+      expect(flow.editing, isFalse);
+      expect(flow.canPresentActiveState, isFalse);
+      expect(flow.awaitingReconciliation, isTrue);
+      final exact = server.ledger[1];
+      expect(
+        object(object(jsonDecode(server.draft.data!))['pending'])['bytes'],
+        exact,
+      );
+      await tester.pump(const Duration(seconds: 2));
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/save')),
+        hasLength(1),
+      );
+      flow.dispose();
+      final restored = server.flow();
+      addTearDown(restored.dispose);
+      await restored.open(resume: true);
+      expect(restored.awaitingReconciliation, isTrue);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/save')),
+        hasLength(1),
+      );
+      await restored.refresh();
+      expect(restored.awaitingReconciliation, isFalse);
+      expect(server.ledger.keys, [1]);
+      expect(
+        server.calls
+            .where((call) => call.$2.endsWith('/save'))
+            .map((call) => call.$3),
+        [exact, exact],
+      );
+    },
+  );
+
+  testWidgets(
+    'production autosave preserves navigation and palette across a stale save sample',
+    (tester) async {
+      final server = MockServer(production: true);
+      addTearDown(server.dispose);
+      await server.login();
+      final flow = server.flow();
+      addTearDown(flow.dispose);
+      await flow.open(resume: false);
+      await tester.pumpWidget(MaterialApp(home: MockExamPage(flow: flow)));
+      final get = server.stateReadGate = Completer<void>();
+      flow.queueEdit(100, {
+        'selected': [91],
+      });
+      await tester.pump(MockExamination.saveDebounce);
+      expect(server.calls.last.$2, '/attempts/70');
+      final paletteTwo = find.widgetWithText(OutlinedButton, '2');
+      await tester.ensureVisible(paletteTwo);
+      await tester.pump();
+      await tester.tap(paletteTwo);
+      await tester.pump();
+      expect(flow.selectedQuestion, 101);
+      final option = find.widgetWithText(CheckboxListTile, 'Option 88');
+      await tester.ensureVisible(option);
+      await tester.pump();
+      await tester.tap(option);
+      await tester.pump();
+      expect(flow.presentationResponse(101)?.selected, [88]);
+      expect(tester.widget<CheckboxListTile>(option).value, isTrue);
+
+      get.complete();
+      await tester.pump();
+      await flow.settled;
+      await tester.pump();
+      expect(flow.state?.currentQuestion, 100);
+      expect(flow.selectedQuestion, 101);
+      expect(tester.widget<CheckboxListTile>(option).value, isTrue);
+      final currentPalette = tester.widget<OutlinedButton>(paletteTwo);
+      expect(currentPalette.onPressed, isNotNull);
+      expect(
+        currentPalette.style?.backgroundColor?.resolve(<WidgetState>{}),
+        Theme.of(tester.element(paletteTwo)).colorScheme.secondaryContainer,
+      );
+
+      await flow.finish(submit: false);
+      await tester.pump();
+      expect(server.ledger.keys, [1, 2]);
+      expect(server.section, 85);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/next-section')),
+        hasLength(1),
+      );
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    },
+  );
+
+  testWidgets(
+    'production autosave cannot restore content after account revocation',
+    (tester) async {
+      final server = MockServer(production: true);
+      addTearDown(server.dispose);
+      await server.login();
+      final flow = server.flow();
+      addTearDown(flow.dispose);
+      await flow.open(resume: false);
+      await tester.pumpWidget(MaterialApp(home: MockExamPage(flow: flow)));
+      final get = server.stateReadGate = Completer<void>();
+      flow.queueEdit(100, {
+        'selected': [91],
+      });
+      await tester.pump(MockExamination.saveDebounce);
+      expect(flow.syncingAnswers, isTrue);
+      expect(server.calls.last.$2, '/attempts/70');
+      await server.session.signOut();
+      await tester.pump();
+      expect(flow.authorized, isFalse);
+      expect(flow.editing, isFalse);
+      expect(find.byType(RadioListTile<int>), findsNothing);
+      final journal = server.draft.data;
+      get.complete();
+      await tester.pump();
+      await flow.settled;
+      await tester.pump();
+      expect(flow.state, isNull);
+      expect(flow.result, isNull);
+      expect(server.draft.data, journal);
+      expect(find.byType(RadioListTile<int>), findsNothing);
+      expect(
+        server.calls.where((call) => call.$2.endsWith('/save')),
+        hasLength(1),
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
@@ -936,7 +1194,7 @@ void main() {
   test('exact JSON HTTP writes preserve original UTF-8 bytes', () async {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
     addTearDown(() => server.close(force: true));
-    const original = '{ "text": "परीक्षा", "sequence":1 }\n';
+    const original = '{ "text": "à¤ªà¤°à¥€à¤•à¥à¤·à¤¾", "sequence":1 }\n';
     final bytes = utf8.encode(original);
     final request = server.first;
     final response = HttpOverrides.runWithHttpOverrides(
@@ -1280,7 +1538,10 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Overall time'), findsOneWidget);
       expect(find.text('Section time'), findsOneWidget);
-      expect(find.textContaining('यह लंबा प्रश्न'), findsOneWidget);
+      expect(
+        find.textContaining('à¤¯à¤¹ à¤²à¤‚à¤¬à¤¾ à¤ªà¥à¤°à¤¶à¥à¤¨'),
+        findsOneWidget,
+      );
       final questionThree = find.widgetWithText(OutlinedButton, '3');
       await tester.drag(find.byType(ListView), const Offset(0, -1500));
       await tester.pumpAndSettle();

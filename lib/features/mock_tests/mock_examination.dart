@@ -36,6 +36,20 @@ final class MockExamination extends ChangeNotifier {
   Future<void> get settled => _operation?.future ?? Future<void>.value();
   bool _serverWritesDisabled = false;
   bool _leased = false, _finishing = false, _syncSuspended = false;
+  // A routine autosave is not an entry, transition, or recovery operation.
+  // Keep its previously verified question presentation mounted until we
+  // receive the authoritative state (or the operation fails).
+  bool _backgroundSave = false;
+  bool get syncingAnswers => _backgroundSave;
+  bool get canPresentActiveState => hasVerifiedState || _backgroundSave;
+  final _syncCounts = <String, int>{};
+  Map<String, int> get debugSyncCounts => Map.unmodifiable(_syncCounts);
+  void _countSync(String event) {
+    if (kDebugMode) {
+      _syncCounts.update(event, (count) => count + 1, ifAbsent: () => 1);
+    }
+  }
+
   bool get writesAvailable =>
       !_serverWritesDisabled && repository.canWriteTest(test.id);
   String? issue;
@@ -72,8 +86,8 @@ final class MockExamination extends ChangeNotifier {
       writesAvailable &&
       !_finishing &&
       !_syncSuspended &&
-      (!busy || _pending?.kind == 'save') &&
-      (hasVerifiedState || (busy && _pending?.kind == 'save')) &&
+      (!busy || _backgroundSave || _pending?.kind == 'save') &&
+      (hasVerifiedState || (_backgroundSave && issue == null)) &&
       _beginIntent == null &&
       (_pending == null || _pending?.kind == 'save') &&
       _draftAttempt == state?.id &&
@@ -112,7 +126,10 @@ final class MockExamination extends ChangeNotifier {
     if (!repository.serverScoped) _afterStorageWrites(storage.clear).ignore();
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(
+    Future<void> Function() action, {
+    bool backgroundSave = false,
+  }) async {
     if (!authorized || busy) return;
     if (!_leased) {
       final student = actor;
@@ -123,6 +140,10 @@ final class MockExamination extends ChangeNotifier {
       }
       _leased = true;
     }
+    // Set this before notifying, including the interval before a sequence
+    // is assigned. It is only set by the scheduler for a verified attempt.
+    _backgroundSave = backgroundSave;
+    if (backgroundSave) _countSync('background_started');
     busy = true;
     final operation = _operation = Completer<void>();
     issue = null;
@@ -131,6 +152,7 @@ final class MockExamination extends ChangeNotifier {
       await _load();
       if (authorized) await action();
     } on MockFailure catch (failure) {
+      if (_backgroundSave) _countSync('background_failure');
       issue = failure.code;
       if (failure.code == 'MTP_WRITE_DISABLED') {
         _serverWritesDisabled = true;
@@ -166,6 +188,7 @@ final class MockExamination extends ChangeNotifier {
     } on TypeError {
       issue = 'UNVERIFIED_DRAFT';
     } finally {
+      _backgroundSave = false;
       busy = false;
       _operation = null;
       operation.complete();
@@ -409,12 +432,23 @@ final class MockExamination extends ChangeNotifier {
       return;
     final remaining = maxSaveDelay - (_elapsed() - _firstDirty!);
     final delay = remaining < saveDebounce ? remaining : saveDebounce;
-    _syncTimer = Timer(delay, () => unawaited(_run(_flushNext)));
+    _syncTimer = Timer(delay, () {
+      // A timer can fire after session, deadline or capability changes.
+      if (!editing ||
+          busy ||
+          _pending != null ||
+          !hasVerifiedState ||
+          issue == 'DRAFT_STORAGE_UNAVAILABLE')
+        return;
+      unawaited(_run(_flushNext, backgroundSave: true));
+    });
   }
 
   Future<void> _flushNext() async {
     final current = state;
     if (current == null ||
+        !authorized ||
+        _syncSuspended ||
         !writesAvailable ||
         !hasVerifiedState ||
         _pending != null ||
@@ -443,12 +477,14 @@ final class MockExamination extends ChangeNotifier {
       section: owner.id,
       sequence: current.nextSequence!,
     );
+    _countSync('batch_assigned');
     for (final item in batch) {
       _drafts.remove(item['test_question_id']);
     }
     if (_drafts.isEmpty) _firstDirty = null;
     await _persist();
-    if (authorized && overall > 0 && section > 0) await _dispatchSave();
+    if (authorized && !_syncSuspended && overall > 0 && section > 0)
+      await _dispatchSave();
   }
 
   Future<void> open({required bool resume}) => _run(() async {
@@ -785,6 +821,7 @@ final class MockExamination extends ChangeNotifier {
       }
     }
     acknowledgedSaveSequence = pending.sequence;
+    _countSync('save_verified');
     _pending = null;
     await _persist();
   }

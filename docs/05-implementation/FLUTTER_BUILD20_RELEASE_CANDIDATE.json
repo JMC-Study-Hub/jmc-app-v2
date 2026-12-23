@@ -1,0 +1,111 @@
+{
+    "branch":  "build20-general-academic",
+    "versionName":  "0.1.19",
+    "versionCode":  20,
+    "applicationId":  "com.jmcstudyhub.jmc_app_v2.authenticated",
+    "entryPoint":  "lib/main_authenticated.dart",
+    "approvedCertificateSha256":  "63fe3a5271c237f48b8557b2ed7b0fa9a1d69c6beadeb06205ac0b15d1c3803e",
+    "baseline":  {
+                     "commit":  "6997d191c2def0384a077885a10d5143773b56b2",
+                     "tag":  "flutter-v0.1.18-build19",
+                     "apk":  "build/stakeholder-0.1.18/jmc-stakeholder-0.1.18-19-signed.apk",
+                     "apkSha256":  "F1E4AF6ABBB40E553123044E829B3F75D62F41AA0FB5BC7C1041AB554CD3B0E5",
+                     "apkBytes":  59910724
+                 },
+    "backend":  {
+                    "transferSha256":  "f011b2eefb669951d04aab38fd5a4f5a6184ab383e0cccaa5766b81eb457a437",
+                    "releaseSha256":  "c4eb0369c9874e2489d33fac11bea43f78e7d31b1ac9dde9adb04df7fb8fb38c",
+                    "referenceFilesVerified":  16,
+                    "liveCapture":  false
+                },
+    "qualification":  {
+                          "focusedPassed":  8,
+                          "focusedExit":  0,
+                          "cumulativePassed":  727,
+                          "cumulativeFailed":  18,
+                          "cumulativeExit":  1,
+                          "analyzerExit":  0,
+                          "analyzerErrors":  0,
+                          "productionPhysical":  "not executed"
+                      },
+    "release":  {
+                    "status":  "source candidate, operator build and signing pending",
+                    "script":  "scripts/build_stakeholder_release_v20.ps1",
+                    "expectedApk":  "build/stakeholder-0.1.19/jmc-stakeholder-0.1.19-20-signed.apk",
+                    "apkSha256":  null,
+                    "sourceCommit":  null
+                },
+    "inventoryNote":  "The manifest itself is the fifteenth changed path and is excluded from its own hash list.",
+    "files":  [
+                  {
+                      "path":  "docs/05-implementation/FLUTTER_BUILD20_RELEASE_CANDIDATE.md",
+                      "sha256":  "FAF0174DCD66358BBFE0A61FD8F71652C38A7DC82216F1076DC387FE622E206F",
+                      "status":  "added"
+                  },
+                  {
+                      "path":  "lib/features/courses_access/local_learning_controller.dart",
+                      "sha256":  "E51009EAF69D674F496F158AF808924DEA037C56F76ABF1DA881E8BD9DC407B6",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/courses_contract/course_fixture_adapter.dart",
+                      "sha256":  "42370449D3218BFC680A999666CA9717D420C2DF4B0BB7959C21C73EC49A0168",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/courses_contract/course_requests.dart",
+                      "sha256":  "DB8B20952B959AC3B7A021CF5AC3CFCDBA8A6A132FBCC8152363DD0C44E9BF46",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/courses_contract/course_responses.dart",
+                      "sha256":  "DE7344A6B829FEC5ADC0EB70ED9D4BFBC39A74F613115A9CE4165673C60CD088",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/courses_repository/protected_learning_repository.dart",
+                      "sha256":  "E5C4B9F175170BB7C566E84A0E93DD81BF3D5454AF501113BC0359FA8612F2DE",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/courses_repository/session_courses_repository.dart",
+                      "sha256":  "7F6388F748C2841C8C29503729B2375529662D7603D157C66E88E545B517EDCC",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/learner/enrolled_curriculum_page.dart",
+                      "sha256":  "E980F53933B8D0B5F84969C0EBD1AD09BA7CE81AF63904A64AC8746BCF856AF6",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/learner/local_learning_views.dart",
+                      "sha256":  "C0376835F25505355C14AB38B864AF4889A3E300E97E820959C951E79BF27868",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/learner/reading_lesson_preview.dart",
+                      "sha256":  "4211D5DDFEB26D8E2D758BDC1877F8C3EA57DD82EDC3DEF73F6AF0D8E3FC0AFE",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/features/remote_demo/remote_demo_backend.dart",
+                      "sha256":  "CA1D38AB75C33455174C9E793386B904C5B3EF702B6196A419CB42FBF9993B30",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "lib/main_authenticated.dart",
+                      "sha256":  "8FE17E3263D5F679A4DFDA9525CB8C8110ABF8A45BC881F2237AEFAF6799CC28",
+                      "status":  "modified"
+                  },
+                  {
+                      "path":  "scripts/build_stakeholder_release_v20.ps1",
+                      "sha256":  "C3427E23B003D1A8879F60044DE39BD34F3BF7162F67787009C22942D8CEEFC7",
+                      "status":  "added"
+                  },
+                  {
+                      "path":  "test/remote_user_preview_test.dart",
+                      "sha256":  "6BAC00A2643C1EAA51FDF065A59C569890BB91B1ECA40AFA091F0C8803FBFAD4",
+                      "status":  "modified"
+                  }
+              ]
+}

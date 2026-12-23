@@ -52,6 +52,9 @@ Future<void> main() async {
     productionAccounts: designatedPreview,
     enableProductionGoogle: enableGoogle,
     enableStageARead: const bool.fromEnvironment('JMC_AUTH_STAGE_A_READ'),
+    enableGeneralAcademic: const bool.fromEnvironment(
+      'JMC_AUTH_GENERAL_ACADEMIC',
+    ),
     enableProductionVideoPilot: enableVideo,
     enableProductionRichReading: const bool.fromEnvironment(
       'JMC_AUTH_RICH_PILOT',

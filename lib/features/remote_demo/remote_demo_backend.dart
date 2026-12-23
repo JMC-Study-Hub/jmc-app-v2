@@ -121,6 +121,7 @@ final class RemoteDemoBackend extends ChangeNotifier
     this.productionAccounts = false,
     this.enableProductionGoogle = false,
     this.enableStageARead = false,
+    this.enableGeneralAcademic = false,
     bool enableProductionRichReading = false,
     bool enableProductionVideoPilot = false,
   }) : _base = authorizedStagingBase(
@@ -145,6 +146,9 @@ final class RemoteDemoBackend extends ChangeNotifier
   final bool productionAccounts;
   final bool enableProductionGoogle;
   final bool enableStageARead;
+  final bool enableGeneralAcademic;
+
+  bool get _generalAcademic => enableGeneralAcademic && _stageARead;
 
   bool get _stageARead =>
       enableStageARead &&
@@ -174,7 +178,7 @@ final class RemoteDemoBackend extends ChangeNotifier
   static const _pilots = {'jmc_pilot_01': 8993, 'jmc_pilot_02': 8994};
 
   bool get productionRichReading =>
-      _enableProductionRichReading &&
+      (_enableProductionRichReading || _generalAcademic) &&
       designatedPreview &&
       _base?.origin == 'https://jmcstudyhub.com';
 
@@ -208,6 +212,12 @@ final class RemoteDemoBackend extends ChangeNotifier
           allowsLearning: () => myLearningAvailable,
           allowsProtectedRead: designatedPreview ? _allowsScopedRead : null,
           productionRichReading: productionRichReading,
+          generalAcademicCompletion: _generalAcademic,
+          allowsNativeCompletion: (request) =>
+              _learningRepositories[request.courseId]?._hasCompletionDispatch(
+                request.lessonId,
+              ) ==
+              true,
           learningCountsAreCandidates: !designatedPreview,
           clock: _clock,
         );
@@ -244,14 +254,15 @@ final class RemoteDemoBackend extends ChangeNotifier
       _courseCompletionAvailable ||
       _lessonCompletionAvailable;
   bool get _lessonCompletionAvailable =>
-      !designatedPreview &&
       _readingAvailable &&
-      _advertised(learningFlags?.lessonCompletion);
+      (_generalAcademic ||
+          (!designatedPreview && _advertised(learningFlags?.lessonCompletion)));
   bool get _courseCompletionAvailable =>
-      !designatedPreview &&
       _readingAvailable &&
-      _advertised(learningFlags?.courseCompletion);
+      (_generalAcademic ||
+          (!designatedPreview && _advertised(learningFlags?.courseCompletion)));
   bool _completionInFlight = false;
+  final _generalCompletionActors = <int>{};
   int _capabilityRevision = 0;
 
   String? validatePreviewIdentifier(String identifier) =>
@@ -722,8 +733,22 @@ final class RemoteDemoBackend extends ChangeNotifier
       ('GET', 'courses', 'curriculum') ||
       ('GET', 'lessons', null) => _readingAvailable,
       ('GET', 'courses', 'completion') => _completionStatusAvailable,
-      ('POST', 'lessons', 'complete') => _lessonCompletionAvailable,
-      ('POST', 'courses', 'complete') => _courseCompletionAvailable,
+      ('POST', 'lessons', 'complete') =>
+        _lessonCompletionAvailable &&
+            (!_generalAcademic ||
+                !dispatch ||
+                _learningRepositories.values.any(
+                  (repository) => repository._takeCompletionDispatch(
+                    int.parse(uri.pathSegments[4]),
+                  ),
+                )),
+      ('POST', 'courses', 'complete') =>
+        _courseCompletionAvailable &&
+            (!_generalAcademic ||
+                !dispatch ||
+                _learningRepositories[int.parse(uri.pathSegments[4])]
+                        ?._takeCompletionDispatch(null) ==
+                    true),
       _ => false,
     };
   }
@@ -761,7 +786,8 @@ final class _RemoteLearningRepository
         VideoLearningRepository,
         PilotCurriculumNavigation,
         ReadOnlyQuizDiscovery,
-        NativeQuizDiscovery {
+        NativeQuizDiscovery,
+        NativeCompletionLearning {
   _RemoteLearningRepository(this.backend, this.courses, this.courseId)
     : accountScope = courses.session.accountScope!;
 
@@ -789,9 +815,16 @@ final class _RemoteLearningRepository
   DateTime? _previewVerifiedAt;
   int _curriculumRequest = 0;
   int _curriculumReadRevision = 0;
+  int _completionRevision = 0;
+  LocalCourseCompletion? _nativeCompletion;
+  ({int? lesson, ({int scope, int revision}) authorization})?
+  _completionDispatch;
 
   void invalidateAccess({bool retainReader = false}) {
     _curriculumRequest++;
+    _completionRevision++;
+    _nativeCompletion = null;
+    _completionDispatch = null;
     clearVideoEligibility();
     if (retainReader) {
       invalidateReadingAccess();
@@ -821,7 +854,8 @@ final class _RemoteLearningRepository
   bool get canReadProgress => backend._progressAvailable;
   @override
   bool get canReadCompletion =>
-      !backend._stageARead && backend._completionStatusAvailable;
+      (!backend._stageARead || backend._generalAcademic) &&
+      backend._completionStatusAvailable;
   @override
   bool get canSubmitLesson => _entitled && backend._lessonCompletionAvailable;
   @override
@@ -1016,6 +1050,8 @@ final class _RemoteLearningRepository
         if (cached == null) _previewVerifiedAt = backend._clock();
         _entitledScope = scope;
         _recordReadingLessons(result);
+        if (backend._generalAcademic)
+          courses.recordNativeCurriculum(courseId, result);
         return AccountsSuccess(result.status, result.requestId!, (
           courseId: courseId,
           entitled: true,
@@ -1099,10 +1135,226 @@ final class _RemoteLearningRepository
   }
 
   @override
-  Future<AccountsResult<LocalCourseCompletion>?> completion() =>
-      canReadCompletion && _entitled
-      ? courses.readProtected(CoursesRequests.localCompletion(courseId))
-      : Future.value(null);
+  Future<AccountsResult<LocalCourseCompletion>?> completion() async {
+    if (!canReadCompletion || !_entitled) return null;
+    if (!backend._generalAcademic) {
+      return courses.readProtected(CoursesRequests.localCompletion(courseId));
+    }
+    final authorization = _entitledScope;
+    final revision = _completionRevision;
+    final result = await courses.readProtected(
+      CoursesRequests.localCompletion(courseId),
+      reportDependencyFailure: false,
+      requestRevision: revision,
+    );
+    if (!_entitled ||
+        _entitledScope != authorization ||
+        revision != _completionRevision)
+      return null;
+    if (result is AccountsSuccess<LocalCourseCompletion>) {
+      final state = result.data;
+      final wasPending = completionNeedsReconciliation();
+      courses.confirmNativeCompletion(state);
+      if (wasPending && !completionNeedsReconciliation()) {
+        _curriculumRequest++;
+        _curriculumReadRevision++;
+      }
+      _publishCompletion(state);
+    } else if (result?.status == 403 || result?.status == 404) {
+      _revokeNativeAccess();
+    } else {
+      _nativeCompletion = null;
+    }
+    return result;
+  }
+
+  @override
+  LocalCourseCompletion? get nativeCompletionStatus =>
+      _entitled && canRead ? _nativeCompletion : null;
+
+  @override
+  bool completionNeedsReconciliation([int? lessonId]) =>
+      backend._generalAcademic &&
+      courses.completionNeedsReconciliation(courseId, lessonId);
+
+  bool _hasCompletionDispatch(int? lessonId) {
+    final permission = _completionDispatch;
+    return permission != null &&
+        permission.lesson == lessonId &&
+        _entitled &&
+        permission.authorization == _entitledScope &&
+        canRead;
+  }
+
+  bool _takeCompletionDispatch(int? lessonId) {
+    if (!_hasCompletionDispatch(lessonId)) return false;
+    _completionDispatch = null;
+    return true;
+  }
+
+  void _revokeNativeAccess() {
+    invalidateAccess(retainReader: true);
+    courses.recordNativeCurriculum(courseId, null);
+  }
+
+  void _publishCompletion(
+    LocalCourseCompletion state, {
+    NativeCompletionMutation? mutation,
+  }) {
+    _nativeCompletion = state;
+    final current = _previewCurriculum;
+    if (current == null) return;
+    final nextId = mutation == null && state.reconciliationRequired == null
+        ? current.data.nextItemId
+        : state.nextItemId;
+    final nativeItems = {
+      for (final item in mutation?.items ?? const <CurriculumItem>[])
+        item.id: item,
+    };
+    final topics = [
+      for (final topic in current.data.topics)
+        (
+          id: topic.id,
+          title: topic.title,
+          items: List<CurriculumItem>.unmodifiable([
+            for (final old in topic.items)
+              if (mutation == null || nativeItems[old.id]?.type == old.type)
+                _mergeCompletionItem(
+                  old,
+                  nativeItems[old.id],
+                  state.lessons[old.id]?.completed,
+                ),
+          ]),
+        ),
+    ];
+    final items = List<CurriculumItem>.unmodifiable(
+      topics.expand((topic) => topic.items),
+    );
+    final next = items
+        .where(
+          (item) =>
+              item.id == nextId &&
+              item.accessible &&
+              item.mobileAvailable &&
+              item.completed == false,
+        )
+        .firstOrNull;
+    final outline = current.data;
+    final updated = AccountsSuccess<LocalCurriculumResponse>(
+      current.status,
+      current.requestId!,
+      (
+        curriculum: (
+          courseId: courseId,
+          items: items,
+          nextLessonId: next != null && isAccessibleReading(next)
+              ? next.id
+              : null,
+          resumeStrategy: outline.curriculum.resumeStrategy,
+          progressPercent: state.progress.percent,
+        ),
+        topics: List.unmodifiable(topics),
+        progress: state.progress,
+        dripMode: outline.dripMode,
+        nextItemId: next?.id,
+        quizProgress: mutation?.quizProgress ?? outline.quizProgress,
+      ),
+    );
+    _previewCurriculum = updated;
+    _recordReadingLessons(updated);
+    courses.recordNativeCurriculum(courseId, updated);
+  }
+
+  CurriculumItem _mergeCompletionItem(
+    CurriculumItem old,
+    CurriculumItem? native,
+    bool? completed,
+  ) => (
+    id: old.id,
+    topicId: old.topicId,
+    type: old.type,
+    title: native?.title ?? old.title,
+    accessible: native?.accessible ?? old.accessible,
+    reason: native == null ? old.reason : native.reason,
+    unlockMessage: native == null ? old.unlockMessage : native.unlockMessage,
+    mobileAvailable: native == null || old.type == CourseItemType.quiz
+        ? old.mobileAvailable
+        : native.mobileAvailable,
+    completed: native == null ? completed ?? old.completed : native.completed,
+  );
+
+  @override
+  Future<AccountsResult<NativeCompletionMutation>?> submitNativeCompletion({
+    int? lessonId,
+  }) async {
+    final actor = courses.session.presentation.identity?.id;
+    if (!backend._generalAcademic ||
+        actor == null ||
+        !_entitled ||
+        completionNeedsReconciliation() ||
+        (lessonId == null
+            ? !canSubmitCourse
+            : !canSubmitLesson || !supportsLesson(lessonId)) ||
+        !backend._generalCompletionActors.add(actor)) {
+      return const AccountsMutationNotDispatched();
+    }
+    final authorization = _entitledScope;
+    try {
+      final check = await completion();
+      final snapshot = nativeCompletionStatus;
+      if (check is! AccountsSuccess<LocalCourseCompletion> ||
+          !_entitled ||
+          _entitledScope != authorization ||
+          snapshot?.reconciliationRequired != false ||
+          completionNeedsReconciliation() ||
+          !(lessonId == null
+              ? snapshot!.canComplete
+              : supportsLesson(lessonId) &&
+                    snapshot!.lessons[lessonId]?.canComplete == true)) {
+        return const AccountsMutationNotDispatched();
+      }
+      // A snapshot from before dispatch cannot authorize another operation.
+      _completionRevision++;
+      _curriculumRequest++;
+      _curriculumReadRevision++;
+      _completionDispatch = (lesson: lessonId, authorization: authorization!);
+      final result = await courses.submitCompletion(
+        CoursesRequests.nativeCompletion(courseId, lessonId: lessonId),
+      );
+      if (!_entitled || _entitledScope != authorization) return null;
+      _completionRevision++;
+      _curriculumRequest++;
+      _curriculumReadRevision++;
+      if (result is AccountsSuccess<NativeCompletionMutation>) {
+        final state = result.data;
+        _publishCompletion((
+          courseId: courseId,
+          completed: state.formalId > 0,
+          canComplete: false,
+          progress: state.progress,
+          nextItemId: state.nextItemId,
+          reconciliationRequired: null,
+          lessons: Map.unmodifiable({
+            for (final item in state.items.where(
+              (item) => item.type == CourseItemType.lesson,
+            ))
+              item.id: (completed: item.completed == true, canComplete: false),
+          }),
+        ), mutation: state);
+      } else if (result is AccountsApiFailure<NativeCompletionMutation> &&
+          (result.wireCode == 'ACCESS_DENIED' ||
+              result.wireCode == 'NATIVE_ENROLLMENT_CONTEXT_UNVERIFIED' ||
+              result.status == 404)) {
+        _revokeNativeAccess();
+      } else {
+        _nativeCompletion = null;
+      }
+      return result;
+    } finally {
+      _completionDispatch = null;
+      backend._generalCompletionActors.remove(actor);
+    }
+  }
 
   @override
   Future<AccountsResult<ProtectedLessonResponse>?> lesson(int id) async {
@@ -1126,7 +1378,8 @@ final class _RemoteLearningRepository
   Future<AccountsResult<LessonCompletionResponse>?> completeLesson(
     int id,
   ) async {
-    if (!canSubmitLesson ||
+    if (backend._generalAcademic ||
+        !canSubmitLesson ||
         !supportsLesson(id) ||
         _verifiedIncompleteLesson != id ||
         !_incompleteReadingLessons.contains(id)) {
@@ -1144,7 +1397,7 @@ final class _RemoteLearningRepository
 
   @override
   Future<AccountsResult<LocalCourseCompletion>?> completeCourse() async {
-    if (!canSubmitCourse) return null;
+    if (backend._generalAcademic || !canSubmitCourse) return null;
     final scope = _entitledScope;
     final status = await completion();
     if (scope != courses.session.authorizationContext ||

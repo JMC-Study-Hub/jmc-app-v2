@@ -24,6 +24,9 @@ final class LocalLearningController extends ChangeNotifier {
     session.addListener(_sessionChanged);
     repository.courses.addListener(_sessionChanged);
     _observedAuthorization = session.authorizationContext;
+    _enrollmentPage = repository.courses.retainedEnrollmentPage(
+      repository.courseId,
+    );
     _scheduleExpiry();
   }
 
@@ -38,6 +41,12 @@ final class LocalLearningController extends ChangeNotifier {
   ({int scope, int revision})? _pendingRecovery;
   ({int id, bool resume})? _readingRoute;
   bool _recovering = false;
+  int? _enrollmentPage;
+  NativeCompletionLearning? get _native =>
+      repository.courses.generalAcademicCompletion &&
+          repository is NativeCompletionLearning
+      ? repository as NativeCompletionLearning
+      : null;
   bool get _listed =>
       !requiresListedEnrollment ||
       repository.courses.hasRetainedEnrollment(repository.courseId);
@@ -73,11 +82,13 @@ final class LocalLearningController extends ChangeNotifier {
   bool get busy => (_busy || _recovering) && sameAccount;
   LocalCurriculumResponse? get curriculum => !_authorizedCourse
       ? null
-      : useNativeSummary
+      : useNativeSummary || _native != null
       ? repository.courses.cachedNativeCurriculum(repository.courseId)
       : _curriculum;
   LocalCourseCompletion? get completion =>
-      _authorizedCourse && repository.canReadCompletion ? _completion : null;
+      _authorizedCourse && repository.canReadCompletion
+      ? (_native == null ? _completion : _native!.nativeCompletionStatus)
+      : null;
   LearningProgress? get progress => repository.canReadProgress
       ? curriculum?.progress ?? completion?.progress
       : null;
@@ -94,6 +105,7 @@ final class LocalLearningController extends ChangeNotifier {
   String? get notice => sameAccount ? _notice : null;
   String? get completionIssue => _authorizedCourse ? _completionIssue : null;
   int? get nextItemId {
+    if (_native != null) return curriculum?.nextItemId;
     final status = completion;
     return status?.reconciliationRequired != null
         ? status?.nextItemId
@@ -158,7 +170,7 @@ final class LocalLearningController extends ChangeNotifier {
       lesson?.completed == false &&
       !_pendingCompletion(lesson!.id) &&
       completion?.lessons[lesson!.id]?.canComplete == true &&
-      _hasLessonReading(lesson!) &&
+      (_native != null || _hasLessonReading(lesson!)) &&
       _availableReading(lesson!.id, incomplete: true);
 
   bool _pendingCompletion([int? lessonId]) => switch (repository) {
@@ -215,6 +227,15 @@ final class LocalLearningController extends ChangeNotifier {
           _pendingCompletion(lesson!.id) ||
           completion?.reconciliationRequired == true);
   bool get submittingLesson => sameAccount && _submittingLesson;
+  bool _submittingCourse = false;
+  bool get submittingCourse => sameAccount && _submittingCourse;
+  bool get canCheckCourseCompletion =>
+      _native != null &&
+      _authorizedCourse &&
+      !busy &&
+      (_courseCompletionNeedsCheck ||
+          _pendingCompletion() ||
+          completion?.reconciliationRequired != false);
   bool get checkingLessonSubmission =>
       submittingLesson && _lessonCompletionNeedsCheck;
 
@@ -264,7 +285,9 @@ final class LocalLearningController extends ChangeNotifier {
         _invalidateCourse();
       }
       _completion = _data(result);
-      _completionIssue = _completion == null
+      _completionIssue = _native != null
+          ? _nativeCompletionIssue(result)
+          : _completion == null
           ? _failure(result, 'Course progress could not be verified.', false)
           : null;
     });
@@ -304,6 +327,10 @@ final class LocalLearningController extends ChangeNotifier {
 
   Future<void> afterReading() {
     _readingRoute = null;
+    if (_native != null && _authorizedCourse) {
+      _lesson = null;
+      return refreshProgress();
+    }
     final canWrite = repository.canSubmitLesson || repository.canSubmitCourse;
     // Retain the current authorized outline on a read-only return.
     // The next lesson opening still verifies entitlement and item access.
@@ -505,6 +532,7 @@ final class LocalLearningController extends ChangeNotifier {
   Future<void> completeLesson() {
     if (!canCompleteLesson) return Future.value();
     final reading = _lesson!;
+    if (_native != null) return _submitGeneralCompletion(reading.id);
     return _run(() async {
       if (!await _confirmEntitlement(keepReadingOnFailure: true)) return;
       final result = await repository.curriculum();
@@ -592,6 +620,8 @@ final class LocalLearningController extends ChangeNotifier {
   Future<void> checkLessonCompletion() {
     if (!canCheckLessonCompletion) return Future.value();
     final reading = _lesson!;
+    if (_native != null)
+      return _run(() => _reconcileGeneralCompletion(reading.id));
     return _run(() async {
       if (!await _confirmEntitlement(keepReadingOnFailure: true)) return;
       final response = await repository.lesson(reading.id);
@@ -642,6 +672,7 @@ final class LocalLearningController extends ChangeNotifier {
 
   Future<void> completeCourse() {
     if (!canCompleteCourse) return Future.value();
+    if (_native != null) return _submitGeneralCompletion();
     return _run(() async {
       if (!await _confirmEntitlement()) return;
       if (!sameAccount || !active) return;
@@ -694,9 +725,107 @@ final class LocalLearningController extends ChangeNotifier {
     });
   }
 
+  Future<void> _submitGeneralCompletion([int? lessonId]) => _run(
+    () async {
+      final scope = session.authorizationContext;
+      final result = await _native!.submitNativeCompletion(lessonId: lessonId);
+      if (!sameAccount || scope != session.authorizationContext) return;
+      if (result is AccountsSuccess<NativeCompletionMutation>) {
+        if (_lesson case final reading? when reading.id == lessonId) {
+          _markReadingComplete(reading);
+        }
+        _completionIssue = null;
+        _courseCompletionNeedsCheck = false;
+        if (!result.data.alreadyCompleted) {
+          _notice = lessonId == null
+              ? 'Course completion confirmed.'
+              : 'Lesson completion confirmed.';
+        }
+        return;
+      }
+      final code = _wireCode(result);
+      if (const {
+            'ACCESS_DENIED',
+            'NATIVE_ENROLLMENT_CONTEXT_UNVERIFIED',
+          }.contains(code) ||
+          result?.status == 404) {
+        _invalidateCourse();
+        _notice = 'Course access could not be verified.';
+        return;
+      }
+      if (_pendingCompletion(lessonId)) {
+        _lessonCompletionNeedsCheck = lessonId != null;
+        _courseCompletionNeedsCheck = lessonId == null;
+        notifyListeners();
+        await _reconcileGeneralCompletion(lessonId);
+      } else {
+        _notice = switch (code) {
+          'CONTENT_LOCKED_OR_UNSUPPORTED' =>
+            'This lesson is locked or unavailable for completion.',
+          'VIDEO_OR_NATIVE_VALIDATION_DENIED' =>
+            'Complete the required lesson activity before marking it complete.',
+          'COMPLETION_NOT_ALLOWED' =>
+            'Course completion is currently unavailable.',
+          _ =>
+            'Completion is unavailable. Check completion status to update eligibility.',
+        };
+        if (_lesson case final reading?
+            when lessonId != null &&
+                completion?.lessons[lessonId]?.completed == true) {
+          _markReadingComplete(reading);
+          _notice = null;
+        } else if (lessonId != null) {
+          _lessonCompletionNeedsCheck = true;
+        }
+        _completionIssue = _nativeCompletionIssue(result);
+      }
+    },
+    submittingLesson: lessonId != null,
+    submittingCourse: lessonId == null,
+  );
+
+  Future<void> _reconcileGeneralCompletion(int? lessonId) async {
+    final scope = session.authorizationContext;
+    final result = await repository.completion();
+    if (!sameAccount || scope != session.authorizationContext) return;
+    if (_courseAccessDenied(result)) {
+      _invalidateCourse();
+      _notice = 'Course access could not be verified.';
+      return;
+    }
+    final state = completion;
+    if (lessonId != null) {
+      if (_lesson case final reading?
+          when state?.lessons[lessonId]?.completed == true) {
+        _markReadingComplete(reading);
+      } else {
+        _lessonCompletionNeedsCheck =
+            _pendingCompletion(lessonId) ||
+            state?.reconciliationRequired != false;
+      }
+    }
+    _courseCompletionNeedsCheck = _pendingCompletion();
+    _completionIssue = _nativeCompletionIssue(result);
+    _notice =
+        _completionIssue ??
+        (lessonId == null
+            ? null
+            : state?.lessons[lessonId]?.completed == true
+            ? 'Lesson completion confirmed.'
+            : null);
+  }
+
+  String? _nativeCompletionIssue(AccountsResult<Object?>? result) =>
+      completion?.reconciliationRequired == true || _pendingCompletion()
+      ? 'Completion is awaiting confirmation. Check completion status.'
+      : completion?.reconciliationRequired != false
+      ? _failure(result, 'Completion eligibility could not be verified.', false)
+      : null;
+
   Future<void> _run(
     Future<void> Function() operation, {
     bool submittingLesson = false,
+    bool submittingCourse = false,
   }) async {
     if (!sameAccount || _busy || !repository.canRead || !_listed) {
       if (session.coordinateProductionSession && !_disposed && !_busy) {
@@ -712,6 +841,7 @@ final class LocalLearningController extends ChangeNotifier {
     }
     _busy = true;
     _submittingLesson = submittingLesson;
+    _submittingCourse = submittingCourse;
     _notice = null;
     notifyListeners();
     try {
@@ -719,6 +849,7 @@ final class LocalLearningController extends ChangeNotifier {
     } finally {
       _busy = false;
       _submittingLesson = false;
+      _submittingCourse = false;
       if (!_disposed) notifyListeners();
       _scheduleRecovery();
       if (_resumePending) {
@@ -732,6 +863,9 @@ final class LocalLearningController extends ChangeNotifier {
     bool keepReadingOnFailure = false,
     bool reuseCurriculum = false,
   }) async {
+    _enrollmentPage =
+        repository.courses.retainedEnrollmentPage(repository.courseId) ??
+        _enrollmentPage;
     final provider = repository;
     final started = session.authorizationContext;
     final result =
@@ -935,9 +1069,11 @@ final class LocalLearningController extends ChangeNotifier {
         try {
           if (!sameAccount || session.authorizationContext != authorization)
             return;
-          // The designated pilot courses are listed on the first My Learning page.
-          // After a new authorization context, confirm enrolment before fetching content.
-          if (!_listed) await repository.courses.learning(force: false);
+          if (!_listed)
+            await repository.courses.learning(
+              page: _enrollmentPage ?? 1,
+              force: false,
+            );
           if (!sameAccount || session.authorizationContext != authorization)
             return;
           if (!_listed || !repository.canRead) {

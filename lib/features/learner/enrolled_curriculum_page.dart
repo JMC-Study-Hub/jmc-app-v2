@@ -127,6 +127,8 @@ class _CurriculumLayout extends StatelessWidget {
     this.courseCompleted = false,
     this.courseCompletionAction,
     this.courseCompletionIssue,
+    this.courseCompletionBusy = false,
+    this.courseCompletionCheck,
   });
 
   final String courseTitle;
@@ -150,6 +152,8 @@ class _CurriculumLayout extends StatelessWidget {
   final bool courseCompleted;
   final VoidCallback? courseCompletionAction;
   final String? courseCompletionIssue;
+  final bool courseCompletionBusy;
+  final VoidCallback? courseCompletionCheck;
 
   @override
   Widget build(BuildContext context) {
@@ -232,10 +236,17 @@ class _CurriculumLayout extends StatelessWidget {
               const Text(_courseCompletionConfirmed),
             if (courseCompletionIssue case final issue?)
               if (issue != message && !loading) Text(issue),
-            if (courseCompletionAction != null)
+            if (courseCompletionAction != null || courseCompletionBusy)
               OutlinedButton(
                 onPressed: courseCompletionAction,
-                child: const Text('Complete Course'),
+                child: Text(
+                  courseCompletionBusy ? 'Completing…' : 'Complete Course',
+                ),
+              ),
+            if (courseCompletionCheck != null)
+              OutlinedButton(
+                onPressed: courseCompletionCheck,
+                child: const Text('Check completion status'),
               ),
             if (quizEntry case final entry?) entry,
             if (localCurriculum case final native?) ...[
@@ -712,6 +723,8 @@ class _LearningProgressPage extends StatelessWidget {
     this.nativeCompletion,
     this.nativeCourseCompletionEnabled = true,
     this.refresh,
+    this.completionBusy = false,
+    this.checkingCompletion = false,
   });
 
   final String courseTitle;
@@ -727,6 +740,8 @@ class _LearningProgressPage extends StatelessWidget {
   final LocalCourseCompletion? nativeCompletion;
   final bool nativeCourseCompletionEnabled;
   final VoidCallback? refresh;
+  final bool completionBusy;
+  final bool checkingCompletion;
 
   @override
   Widget build(BuildContext context) {
@@ -769,7 +784,11 @@ class _LearningProgressPage extends StatelessWidget {
               if (refresh != null)
                 OutlinedButton(
                   onPressed: refresh,
-                  child: const Text('Refresh learning progress'),
+                  child: Text(
+                    checkingCompletion
+                        ? 'Check completion status'
+                        : 'Refresh learning progress',
+                  ),
                 ),
             ] else if (data == null) ...[
               const Text('Sample progress unavailable.'),
@@ -798,11 +817,15 @@ class _LearningProgressPage extends StatelessWidget {
                   'Course completion dependency unavailable.',
                 _ => 'Fixture course completion status unavailable.',
               }),
-            if (completionAction != null)
+            if (completionAction != null || completionBusy)
               OutlinedButton(
                 onPressed: completionAction,
                 child: Text(
-                  local ? 'Complete Course' : 'Simulate course completion',
+                  completionBusy
+                      ? 'Completing…'
+                      : local
+                      ? 'Complete Course'
+                      : 'Simulate course completion',
                 ),
               ),
             if (completionNotice case final notice?

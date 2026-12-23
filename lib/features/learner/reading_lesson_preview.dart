@@ -250,7 +250,10 @@ class ReadingLessonPreview extends StatelessWidget {
           const Text('Reading text is unavailable.'),
         ],
         const SizedBox(height: 16),
-        ..._lessonStatus(lesson.completed, hasReading),
+        ..._lessonStatus(
+          lesson.completed,
+          hasReading || (local && inlineVideo != null),
+        ),
         if (onPrevious != null || onNext != null) ...[
           const SizedBox(height: 16),
           const Divider(),

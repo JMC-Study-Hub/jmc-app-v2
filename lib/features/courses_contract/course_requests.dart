@@ -213,6 +213,22 @@ abstract final class CoursesRequests {
     courseId: courseId,
   );
 
+  static CoursesRequest<NativeCompletionMutation> nativeCompletion(
+    int courseId, {
+    int? lessonId,
+  }) => CoursesRequest._(
+    lessonId == null
+        ? CoursesOperation.completeCourse
+        : CoursesOperation.completeLesson,
+    lessonId == null
+        ? '/courses/$courseId/complete'
+        : '/lessons/$lessonId/complete',
+    (adapter) =>
+        adapter.nativeCompletion(courseId: courseId, lessonId: lessonId),
+    courseId: courseId,
+    lessonId: lessonId,
+  );
+
   static CoursesRequest<PublicOutlineResponse> outline(int courseId) =>
       CoursesRequest._(
         CoursesOperation.outline,

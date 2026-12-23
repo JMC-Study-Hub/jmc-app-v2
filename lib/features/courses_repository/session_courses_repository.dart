@@ -26,6 +26,8 @@ final class SessionCoursesRepository extends ChangeNotifier {
     this.allowsLearning,
     this.allowsProtectedRead,
     this.productionRichReading = false,
+    this.generalAcademicCompletion = false,
+    this.allowsNativeCompletion,
     this.learningCountsAreCandidates = true,
     DateTime Function()? clock,
   }) : _request = request,
@@ -41,6 +43,8 @@ final class SessionCoursesRepository extends ChangeNotifier {
   final bool Function()? allowsLearning;
   final bool Function(CoursesRequest<Object?> request)? allowsProtectedRead;
   final bool productionRichReading;
+  final bool generalAcademicCompletion;
+  final bool Function(CoursesRequest<Object?> request)? allowsNativeCompletion;
   final void Function(int scope, int page, LearningResponse? data)?
   onLearningPage;
   final VoidCallback? onLearningInvalidated;
@@ -379,12 +383,31 @@ final class SessionCoursesRepository extends ChangeNotifier {
   final _completionUncertain = <(int, int, int?)>{};
   final _completionWrites = <(int, int)>{};
 
-  bool completionNeedsReconciliation(int courseId, [int? lessonId]) =>
-      _completionUncertain.contains((
-        session.presentation.identity?.id,
-        courseId,
-        lessonId,
-      ));
+  bool completionNeedsReconciliation(int courseId, [int? lessonId]) {
+    final actor = session.presentation.identity?.id;
+    if (generalAcademicCompletion) {
+      return _completionUncertain.any(
+        (entry) => entry.$1 == actor && entry.$2 == courseId,
+      );
+    }
+    return _completionUncertain.contains((actor, courseId, lessonId));
+  }
+
+  void confirmNativeCompletion(LocalCourseCompletion state) {
+    if (!generalAcademicCompletion ||
+        state.reconciliationRequired != false ||
+        session.authorizationContext == null)
+      return;
+    final actor = session.presentation.identity?.id;
+    _completionUncertain.removeWhere(
+      (entry) =>
+          entry.$1 == actor &&
+          entry.$2 == state.courseId &&
+          (entry.$3 == null
+              ? state.completed
+              : state.lessons[entry.$3]?.completed == true),
+    );
+  }
 
   Future<AccountsResult<T>?> submitCompletion<T>(
     CoursesRequest<T> request, {
@@ -402,6 +425,8 @@ final class SessionCoursesRepository extends ChangeNotifier {
         scope == null ||
         actor == null ||
         course == null ||
+        (generalAcademicCompletion &&
+            allowsNativeCompletion?.call(request) != true) ||
         completionNeedsReconciliation(course, request.lessonId) ||
         !_completionWrites.add((actor, course)))
       return null;
@@ -414,11 +439,18 @@ final class SessionCoursesRepository extends ChangeNotifier {
           InvalidAccountsResponseKind.malformed,
         );
       }
+      if (generalAcademicCompletion &&
+          allowsNativeCompletion?.call(request) != true) {
+        return const AccountsMutationNotDispatched();
+      }
       _completionUncertain.add(key);
       final response = await _read(request, token);
       if (response is AccountsSuccess<T> ||
           (response is AccountsApiFailure<T> &&
-              const {400, 401, 403, 404, 405, 422}.contains(response.status))) {
+              (const {400, 401, 403, 404, 405, 422}.contains(response.status) ||
+                  (generalAcademicCompletion &&
+                      response.status == 409 &&
+                      response.wireCode == 'COMPLETION_NOT_ALLOWED')))) {
         _completionUncertain.remove(key);
       }
       return response;
@@ -439,6 +471,7 @@ final class SessionCoursesRepository extends ChangeNotifier {
                 dispatch: () => dispatch(token),
               ),
         reportDependencyFailure:
+            !generalAcademicCompletion &&
             request.operation != CoursesOperation.completeLesson,
       );
     } finally {

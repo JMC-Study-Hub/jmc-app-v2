@@ -373,6 +373,74 @@ class CoursesFixtureAdapter {
     return ProtectedReadingImage.parse(data.read<Object?>('image'), metadata);
   });
 
+  CoursesResult<NativeCompletionMutation> nativeCompletion({
+    required int courseId,
+    int? lessonId,
+  }) => _parse((data) {
+    final already = data.read<bool>('already_completed');
+    final state = data.object('state');
+    final id = state.matchId('course_id', courseId);
+    final formal = state.read<int>('formal_id');
+    final allowed = state.read<bool>('can_complete');
+    final progress = _localProgress(state.object('progress'));
+    final next = _completionNext(state);
+    final quizzes = <int, CurriculumQuizProgress>{};
+    final items = state.list('items', (row) {
+      final item = _localCurriculumItem(row, 0, full: true, stageA: true);
+      final quiz = row.nullableObject(
+        'quiz_progress',
+        (fields) => (
+          attempted: fields.read<bool>('attempted'),
+          passed: fields.read<bool>('passed'),
+          completed: fields.read<bool>('completed'),
+          passRequired: fields.read<bool>('pass_required'),
+          nativeAttemptCompleted: fields.read<bool>('native_attempt_completed'),
+        ),
+      );
+      if ((item.type == CourseItemType.quiz) != (quiz != null) ||
+          (quiz != null && quiz.completed != item.completed) ||
+          (item.type == CourseItemType.lesson && item.completed == null)) {
+        throw const FormatException('Invalid native completion item');
+      }
+      if (quiz != null) quizzes[item.id] = quiz;
+      return item;
+    });
+    state.check();
+    if (formal < 0 ||
+        (formal > 0 && allowed) ||
+        items.map((item) => item.id).toSet().length != items.length ||
+        next !=
+            items
+                .where(
+                  (item) =>
+                      item.accessible &&
+                      item.mobileAvailable &&
+                      item.completed == false,
+                )
+                .firstOrNull
+                ?.id ||
+        (lessonId == null
+            ? formal == 0
+            : !items.any(
+                (item) =>
+                    item.id == lessonId &&
+                    item.type == CourseItemType.lesson &&
+                    item.completed == true,
+              ))) {
+      throw const FormatException('Unverified native completion state');
+    }
+    return (
+      alreadyCompleted: already,
+      courseId: id,
+      formalId: formal,
+      canComplete: allowed,
+      progress: progress,
+      nextItemId: next,
+      items: List<CurriculumItem>.unmodifiable(items),
+      quizProgress: Map<int, CurriculumQuizProgress>.unmodifiable(quizzes),
+    );
+  });
+
   CoursesResult<LocalCourseCompletion> localCourseCompletion({
     required int courseId,
     bool confirmedWrite = false,

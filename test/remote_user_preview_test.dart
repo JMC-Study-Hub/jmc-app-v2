@@ -137,6 +137,17 @@ class _PreviewBackend {
   Completer<void>? holdLearning;
   Map<String, Object?> learningCardFields = const {};
   Map<String, Object?>? stageACurriculumOverride;
+  bool generalAcademic = false;
+  bool completionHold = false;
+  bool completionDenied = false;
+  bool lockedLesson = false;
+  String? failCompletionWrite;
+  bool commitBeforeFailure = false;
+  bool replyAlreadyCompleted = false;
+  int? replacementActor;
+  Completer<void>? holdCompletionWrite;
+  Completer<void>? completionDispatched;
+  Completer<void>? holdCompletionRead;
   List<int> extraLearningCourses = const [];
   ({Completer<void> entered, Completer<JsonResponse> response})? holdCurriculum;
   int progressTotal = 1;
@@ -159,6 +170,7 @@ class _PreviewBackend {
     designatedPreview: designatedPreview,
     productionAccounts: productionAccounts,
     enableStageARead: stageA,
+    enableGeneralAcademic: generalAcademic,
     request: request,
     enableProductionRichReading: rich,
     enableProductionVideoPilot: video,
@@ -240,7 +252,10 @@ class _PreviewBackend {
         ...fixture.session(),
         'session_expires_at': '2099-01-02T09:00:00+00:00',
         if (designatedPreview)
-          'user': {'id': pilotId, 'display_name': 'Pilot One'},
+          'user': {
+            'id': replacementActor ?? pilotId,
+            'display_name': 'Pilot One',
+          },
       });
     }
     if (path == 'auth/login/options') {
@@ -295,6 +310,30 @@ class _PreviewBackend {
     }
     expectSync(bearer, fixture.session(rotated: rotated)['access_token']);
     expectSync(body, isNull);
+    if (generalAcademic && path.endsWith('/completion')) {
+      expectSync(
+        (method, uri.hasQuery, uri.hasFragment),
+        ('GET', false, false),
+      );
+      if (completionDenied)
+        return (
+          status: 403,
+          payload: jsonDecode(fixture.jmcError('ACCESS_DENIED')),
+        );
+      final snapshot = _completion();
+      if (holdCompletionRead case final pending?) {
+        holdCompletionRead = null;
+        await pending.future;
+      }
+      return snapshot;
+    }
+    if (generalAcademic && path.endsWith('/complete')) {
+      expectSync(
+        (method, uri.hasQuery, uri.hasFragment),
+        ('POST', false, false),
+      );
+      return _nativeWrite(formal: path.startsWith('courses/'));
+    }
     if (holdCurriculum case final pending?
         when path == 'courses/$course/curriculum/full') {
       holdCurriculum = null;
@@ -340,6 +379,23 @@ class _PreviewBackend {
       ),
       ('POST', 'auth/logout') => _ok(fixture.revoked),
       ('GET', 'learning') => _learning(uri),
+      ('GET', final resource)
+          when generalAcademic &&
+              resource == 'courses/$course/curriculum/full' =>
+        _ok({
+          'course_id': course,
+          'access_mode': 'enrolled',
+          'drip_mode': 'off',
+          'topics': [
+            {
+              'id': 713,
+              'title': 'Verified curriculum',
+              'items': [_nativeItem()],
+            },
+          ],
+          'next_item_id': _nativeNext,
+          'progress': _progress(),
+        }),
       ('GET', final resource)
           when resource == 'courses/$course/curriculum/full' &&
               stageACurriculumOverride != null =>
@@ -451,18 +507,68 @@ class _PreviewBackend {
   JsonResponse _completion() => _ok({
     'course_id': course,
     'completed': courseCompleted,
-    'can_complete': (courseEligibility ?? lessonCompleted) && !courseCompleted,
+    'can_complete':
+        (courseEligibility ?? lessonCompleted) &&
+        !courseCompleted &&
+        !completionHold,
     'progress': _progress(),
-    'reconciliation_required': false,
-    'next_item_id': lessonCompleted ? null : lesson,
+    'reconciliation_required': completionHold,
+    'next_item_id': _nativeNext,
     'lessons': [
       {
         'lesson_id': lesson,
         'completed': lessonCompleted,
-        'can_complete': lessonWrite && !lessonCompleted && !courseCompleted,
+        'can_complete':
+            lessonWrite &&
+            !lessonCompleted &&
+            !courseCompleted &&
+            !completionHold &&
+            !lockedLesson,
       },
     ],
   });
+
+  int? get _nativeNext => lessonCompleted || lockedLesson ? null : lesson;
+
+  Map<String, Object?> _nativeItem() => {
+    ..._item(),
+    'native_type': 'lesson',
+    'access': lockedLesson ? 'locked' : 'available',
+    'mobile_available': !lockedLesson,
+    'lesson_type': lockedLesson ? null : 'reading',
+    'lock_reason': lockedLesson ? 'CONTENT_LOCKED' : null,
+    'unlock_message': lockedLesson ? 'Available after the prerequisite.' : null,
+    'quiz_progress': null,
+  };
+
+  Future<JsonResponse> _nativeWrite({required bool formal}) async {
+    completionDispatched?.complete();
+    await holdCompletionWrite?.future;
+    if (failCompletionWrite == null || commitBeforeFailure) {
+      if (formal) {
+        courseCompleted = true;
+      } else {
+        lessonCompleted = true;
+      }
+    }
+    if (failCompletionWrite case final failure?) {
+      return (
+        status: failure == 'VIDEO_OR_NATIVE_VALIDATION_DENIED' ? 403 : 503,
+        payload: jsonDecode(fixture.jmcError(failure)),
+      );
+    }
+    return _ok({
+      'already_completed': replyAlreadyCompleted,
+      'state': {
+        'course_id': course,
+        'items': [_nativeItem()],
+        'progress': _progress(),
+        'next_item_id': _nativeNext,
+        'formal_id': courseCompleted ? 391 : 0,
+        'can_complete': lessonCompleted && !courseCompleted,
+      },
+    });
+  }
 
   JsonResponse _completeLesson() {
     lessonCompleted = true;
@@ -533,7 +639,352 @@ Future<void> _loginPilot(
   );
 }
 
+class _CompletionLoopbackOverrides extends HttpOverrides {}
+
 void main() {
+  test(
+    'Build 20 general academic sends byte-empty completion POSTs over HTTP',
+    () async {
+      final listener = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => listener.close(force: true));
+      final seen = <String>[];
+      listener.listen((incoming) async {
+        expect(incoming.method, 'POST');
+        expect(incoming.uri.hasQuery, false);
+        expect(incoming.headers.value('authorization'), 'Bearer ${'a' * 64}');
+        for (final header in [
+          'cookie',
+          'content-type',
+          'x-wp-nonce',
+          'x-jmc-reading-format',
+          'x-jmc-reading-image',
+          'x-http-method-override',
+        ]) {
+          expect(incoming.headers.value(header), isNull);
+        }
+        expect(incoming.contentLength, 0);
+        expect(
+          await incoming.fold<int>(0, (size, bytes) => size + bytes.length),
+          0,
+        );
+        seen.add(incoming.uri.path);
+        incoming.response.headers.contentType = ContentType.json;
+        incoming.response.write('{}');
+        await incoming.response.close();
+      });
+      for (final lesson in [71022, null]) {
+        final request = CoursesRequests.nativeCompletion(
+          71021,
+          lessonId: lesson,
+        );
+        final uri = Uri.http(
+          '127.0.0.1:${listener.port}',
+          request.route,
+          request.query.isEmpty ? null : request.query,
+        );
+        final reply = await HttpOverrides.runWithHttpOverrides(
+          () => const JsonClient().requestResponse(
+            request.method,
+            uri,
+            bearer: 'a' * 64,
+            body: request.body,
+          ),
+          _CompletionLoopbackOverrides(),
+        );
+        expect(reply.status, 200);
+      }
+      expect(seen, [
+        '/wp-json/jmc-mobile/v1/lessons/71022/complete',
+        '/wp-json/jmc-mobile/v1/courses/71021/complete',
+      ]);
+    },
+  );
+
+  group('Build 20 general academic', () {
+    late _PreviewBackend server;
+    late RemoteDemoBackend api;
+    late ProtectedLearningRepository repository;
+    late LocalLearningController controller;
+    bool controllerDisposed = false;
+    Iterable<(String, String)> posts() => server.calls.where(
+      (call) => call.$1 == 'POST' && call.$2.endsWith('/complete'),
+    );
+
+    setUp(() async {
+      controllerDisposed = false;
+      server = _PreviewBackend(
+        origin: _designatedOrigin,
+        designatedPreview: true,
+        pilotId: 70123,
+        pilotIdentifier: 'ordinary-student',
+        course: 71021,
+        lesson: 71022,
+      )..generalAcademic = true;
+      api = server.create(stageA: true, productionAccounts: true, video: true);
+      addTearDown(api.session.dispose);
+      await api.check();
+      await _loginPilot(api, identifier: server.pilotIdentifier);
+      expect(api.session.presentation.identity?.id, 70123);
+      expect(api.learningFor(server.course), isNull);
+      await api.courses!.learning();
+      repository = api.learningFor(server.course)!;
+      controller = LocalLearningController(
+        repository,
+        requiresListedEnrollment: true,
+      );
+      addTearDown(() {
+        if (!controllerDisposed) controller.dispose();
+      });
+    });
+
+    test(
+      'native lesson success updates shared curriculum, keeps reading and makes formal eligibility separate',
+      () async {
+        await controller.openLesson(server.lesson);
+        expect(controller.canCompleteLesson, true);
+        expect(
+          await api.courses!.submitCompletion(
+            CoursesRequests.nativeCompletion(
+              server.course,
+              lessonId: server.lesson,
+            ),
+          ),
+          isNull,
+        );
+        expect(
+          (repository as NativeCompletionLearning)
+              .completionNeedsReconciliation(),
+          false,
+        );
+        expect(controller.canCompleteCourse, false);
+        expect(controller.progress?.percent, 0);
+        expect(controller.nextItemId, server.lesson);
+        final reading = controller.lesson!;
+        final outlineReads = server.calls
+            .where((call) => call.$2.endsWith('/curriculum/full'))
+            .length;
+        final readingReads = server.calls
+            .where((call) => call == ('GET', 'lessons/${server.lesson}'))
+            .length;
+        final gate = server.holdCompletionWrite = Completer<void>();
+        final entered = server.completionDispatched = Completer<void>();
+        final first = controller.completeLesson();
+        await entered.future;
+        await controller.completeLesson();
+        expect(controller.submittingLesson, true);
+        expect(controller.lesson?.id, reading.id);
+        gate.complete();
+        await first;
+        expect(posts(), [('POST', 'lessons/${server.lesson}/complete')]);
+        expect(controller.lesson?.contentHtml, reading.contentHtml);
+        expect(controller.lesson?.videoPlayback, reading.videoPlayback);
+        expect(controller.lesson?.completed, true);
+        expect(controller.progress?.percent, 100);
+        expect(controller.nextItemId, isNull);
+        expect(controller.completion?.completed, false);
+        expect(
+          api.courses!
+              .cachedNativeCurriculum(server.course)
+              ?.curriculum
+              .items
+              .single
+              .completed,
+          true,
+        );
+        expect(
+          server.calls
+              .where((call) => call.$2.endsWith('/curriculum/full'))
+              .length,
+          outlineReads,
+        );
+        expect(
+          server.calls
+              .where((call) => call == ('GET', 'lessons/${server.lesson}'))
+              .length,
+          readingReads,
+        );
+        expect(controller.canCompleteCourse, false);
+        server.courseEligibility = false;
+        await controller.refreshProgress();
+        expect(controller.canCompleteCourse, false);
+        server.courseEligibility = true;
+        await controller.refreshProgress();
+        expect(controller.canCompleteCourse, true);
+        server.completionDispatched = null;
+        await controller.completeCourse();
+        expect(controller.completion?.completed, true);
+        expect(controller.canCompleteCourse, false);
+        expect(posts(), [
+          ('POST', 'lessons/${server.lesson}/complete'),
+          ('POST', 'courses/${server.course}/complete'),
+        ]);
+        final reopened = LocalLearningController(repository);
+        addTearDown(reopened.dispose);
+        await reopened.openLesson(server.lesson);
+        expect(reopened.lesson?.completed, true);
+        expect(reopened.canCompleteLesson, false);
+      },
+    );
+
+    test(
+      'unknown commit reads once and holds all course writes until a positive recovery read',
+      () async {
+        await controller.openLesson(server.lesson);
+        server.failCompletionWrite = 'COMMIT_UNKNOWN';
+        server.completionHold = false;
+        final start = server.calls.length;
+        await controller.completeLesson();
+        expect(server.calls.skip(start), [
+          ('GET', 'courses/${server.course}/completion'),
+          ('POST', 'lessons/${server.lesson}/complete'),
+          ('GET', 'courses/${server.course}/completion'),
+        ]);
+        expect(controller.lesson?.completed, false);
+        final native = repository as NativeCompletionLearning;
+        expect(native.completionNeedsReconciliation(), true);
+        expect(
+          await native.submitNativeCompletion(lessonId: server.lesson),
+          isA<AccountsMutationNotDispatched>(),
+        );
+        expect(
+          await native.submitNativeCompletion(),
+          isA<AccountsMutationNotDispatched>(),
+        );
+        server.lessonCompleted = true;
+        server.completionHold = true;
+        await controller.checkLessonCompletion();
+        expect(native.completionNeedsReconciliation(), true);
+        server.completionHold = false;
+        await controller.refreshProgress();
+        expect(native.completionNeedsReconciliation(), false);
+        expect(posts(), hasLength(1));
+      },
+    );
+
+    test(
+      'already-completed and lost committed responses apply native state without replay',
+      () async {
+        await controller.openLesson(server.lesson);
+        server.replyAlreadyCompleted = true;
+        await controller.completeLesson();
+        expect(controller.lesson?.completed, true);
+        expect(controller.notice, isNull);
+        await controller.refreshProgress();
+        expect(controller.canCompleteCourse, true);
+        server.failCompletionWrite = 'COMMIT_UNKNOWN';
+        server.commitBeforeFailure = true;
+        await controller.completeCourse();
+        expect(controller.completion?.completed, true);
+        expect(controller.canCompleteCourse, false);
+        expect(
+          (repository as NativeCompletionLearning)
+              .completionNeedsReconciliation(),
+          false,
+        );
+        expect(posts(), hasLength(2));
+      },
+    );
+
+    test(
+      'locked and revoked access fail closed while quiz admission stays independent',
+      () async {
+        server.lockedLesson = true;
+        await controller.openLesson(server.lesson);
+        expect(controller.lesson, isNull);
+        expect(controller.canCompleteLesson, false);
+        expect(
+          (repository as NativeQuizDiscovery).nativeQuiz(server.lesson),
+          isNull,
+        );
+        server.lockedLesson = false;
+        await controller.openLesson(server.lesson, forceCurriculum: true);
+        expect(controller.canCompleteLesson, true);
+        server.completionDenied = true;
+        await controller.completeLesson();
+        expect(controller.lesson, isNull);
+        expect(api.courses!.cachedNativeCurriculum(server.course), isNull);
+        expect(posts(), isEmpty);
+      },
+    );
+
+    testWidgets(
+      'completion leaves the mounted video and study material in place',
+      (tester) async {
+        controller.dispose();
+        controllerDisposed = true;
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: LocalLearningActions(
+                courseTitle: 'Fixture course',
+                repository: repository,
+                requiresListedEnrollment: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Continue Learning'));
+        await tester.pumpAndSettle();
+        final video = find.byType(ProtectedVimeoView);
+        final action = find.text('Mark as Complete');
+        expect(video, findsOneWidget);
+        final player = tester.state(video);
+        await tester.ensureVisible(action);
+        await tester.tap(action);
+        await tester.pumpAndSettle();
+        expect(tester.state(video), same(player));
+        expect(
+          find.textContaining('Authoritative remote reading'),
+          findsOneWidget,
+        );
+        expect(find.text('Completed'), findsOneWidget);
+        expect(action, findsNothing);
+        expect(posts(), hasLength(1));
+        await tester.pumpWidget(const SizedBox.shrink());
+      },
+    );
+
+    test(
+      'a status response started during the write cannot overwrite the newer mutation snapshot',
+      () async {
+        await controller.openLesson(server.lesson);
+        final gate = server.holdCompletionWrite = Completer<void>();
+        final entered = server.completionDispatched = Completer<void>();
+        final writing = controller.completeLesson();
+        await entered.future;
+        final delayed = server.holdCompletionRead = Completer<void>();
+        final old = repository.completion();
+        await Future<void>.delayed(Duration.zero);
+        gate.complete();
+        await writing;
+        delayed.complete();
+        expect(await old, isNull);
+        expect(controller.progress?.percent, 100);
+        expect(controller.lesson?.completed, true);
+      },
+    );
+
+    test('an in-flight result cannot reach a replacement account', () async {
+      await controller.openLesson(server.lesson);
+      final gate = server.holdCompletionWrite = Completer<void>();
+      final entered = server.completionDispatched = Completer<void>();
+      final writing = controller.completeLesson();
+      await entered.future;
+      await api.session.signOut();
+      server.replacementActor = 70124;
+      await _loginPilot(api, identifier: server.pilotIdentifier);
+      expect(api.session.presentation.identity?.id, 70124);
+      gate.complete();
+      await writing;
+      expect(controller.lesson, isNull);
+      expect(controller.completion, isNull);
+      expect(api.courses!.cachedNativeCurriculum(server.course), isNull);
+      expect(api.learningFor(server.course), isNull);
+      expect(posts(), hasLength(1));
+    });
+  });
+
   test(
     'Stage A authorizes new IDs through current enrolled curriculum and video eligibility',
     () async {

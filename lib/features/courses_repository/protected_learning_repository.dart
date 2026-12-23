@@ -41,6 +41,14 @@ abstract interface class CompletionRecovery {
   bool completionNeedsReconciliation([int? lessonId]);
 }
 
+abstract interface class NativeCompletionLearning
+    implements CompletionRecovery {
+  LocalCourseCompletion? get nativeCompletionStatus;
+  Future<AccountsResult<NativeCompletionMutation>?> submitNativeCompletion({
+    int? lessonId,
+  });
+}
+
 abstract interface class VideoLearningRepository
     implements ProtectedLearningRepository {
   bool canPlayVideo(int id);

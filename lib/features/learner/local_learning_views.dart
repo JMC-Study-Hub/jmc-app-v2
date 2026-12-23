@@ -43,7 +43,9 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
     force: false,
     summary:
         widget.repository.controlledLocal ||
-        widget.repository.courses.productionRichReading,
+        (widget.repository.courses.productionRichReading &&
+            (!widget.repository.courses.generalAcademicCompletion ||
+                widget.enrolledCard)),
   );
 
   @override
@@ -96,7 +98,14 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
     );
     if (!mounted) return;
     setState(() => _navigating = false);
-    if (repository.courses.productionRichReading) return;
+    if (repository.courses.productionRichReading) {
+      if (repository.courses.generalAcademicCompletion &&
+          !widget.enrolledCard &&
+          opensLesson) {
+        await _controller.refreshProgress();
+      }
+      return;
+    }
     if (repository.controlledLocal) {
       await _controller.refresh(force: opensLesson, summary: true);
       return;
@@ -208,6 +217,24 @@ class _LocalLearningActionsState extends State<LocalLearningActions>
                   children: [
                     if (!widget.resumeOnly && !review) curriculumButton,
                     continueButton,
+                    if (widget.repository.courses.generalAcademicCompletion &&
+                        (_controller.canCompleteCourse ||
+                            _controller.submittingCourse))
+                      OutlinedButton(
+                        onPressed: _controller.canCompleteCourse
+                            ? _controller.completeCourse
+                            : null,
+                        child: Text(
+                          _controller.submittingCourse
+                              ? 'Completing…'
+                              : 'Complete Course',
+                        ),
+                      ),
+                    if (_controller.canCheckCourseCompletion)
+                      OutlinedButton(
+                        onPressed: _controller.refreshProgress,
+                        child: const Text('Check completion status'),
+                      ),
                   ],
                 ),
               ),
@@ -341,7 +368,9 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
 
   Future<void> _refresh({bool force = true}) => controller.refresh(
     force: force,
-    summary: controller.repository.courses.productionRichReading,
+    summary:
+        controller.repository.courses.productionRichReading &&
+        !controller.repository.courses.generalAcademicCompletion,
   );
 
   Future<void> _open(Widget page, {bool refreshOnReturn = true}) async {
@@ -531,6 +560,10 @@ class _LocalCurriculumState extends State<_LocalCurriculum> {
             : 'Sign in again and reopen the curriculum.',
         courseCompleted: controller.completion?.completed == true,
         courseCompletionIssue: controller.completionIssue,
+        courseCompletionBusy: controller.submittingCourse,
+        courseCompletionCheck: controller.canCheckCourseCompletion
+            ? controller.refreshProgress
+            : null,
         courseCompletionAction: ready && controller.canCompleteCourse
             ? controller.completeCourse
             : null,
@@ -936,6 +969,7 @@ class _LocalProgressState extends State<_LocalProgress> {
               ? controller.detailedProgress
               : controller.progress,
           nativeCompletion: controller.completion,
+          completionBusy: controller.submittingCourse,
           nativeCourseCompletionEnabled:
               controller.repository.controlledLocal ||
               controller.repository.canSubmitCourse,
@@ -950,6 +984,7 @@ class _LocalProgressState extends State<_LocalProgress> {
           refresh: !controller.busy && controller.sameAccount
               ? controller.refreshProgress
               : null,
+          checkingCompletion: controller.canCheckCourseCompletion,
         ),
       ),
     );

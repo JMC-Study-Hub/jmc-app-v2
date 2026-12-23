@@ -115,6 +115,17 @@ typedef LocalCourseCompletion = ({
   Map<int, ({bool completed, bool canComplete})> lessons,
 });
 
+typedef NativeCompletionMutation = ({
+  bool alreadyCompleted,
+  int courseId,
+  int formalId,
+  bool canComplete,
+  LearningProgress progress,
+  int? nextItemId,
+  List<CurriculumItem> items,
+  Map<int, CurriculumQuizProgress> quizProgress,
+});
+
 bool isAccessibleReading(CurriculumItem item) =>
     item.type == CourseItemType.lesson &&
     item.accessible &&
